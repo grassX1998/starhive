@@ -198,7 +198,7 @@ export async function issueClientTailnetPreAuthKey(input: {
     const role =
       typeof input.workspace.getRoleOf === 'function'
         ? input.workspace.getRoleOf(caller)
-        : input.workspace.isTrustedRole(caller)
+        : input.workspace.isMember(caller)
           ? 'member'
           : 'unknown'
     if (role !== 'root' && role !== 'member') {

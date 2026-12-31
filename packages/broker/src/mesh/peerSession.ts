@@ -47,11 +47,7 @@ import type { TmuxManager } from '../tmux.js'
 import type { Updater } from '../updater.js'
 import { join } from 'node:path'
 
-import {
-  assertPeerRequestAuthorized,
-  createLocalChatMetaResolver,
-  createLocalChatProjectPathResolver,
-} from './peerAuthz.js'
+import { assertPeerRequestAuthorized } from './peerAuthz.js'
 import type { LocalProjectsStore } from './localProjects.js'
 import type { LocalUsageStore } from './localUsage.js'
 
@@ -218,12 +214,6 @@ export class PeerSession {
       peerDeviceId: this.peerDeviceId,
       selfDeviceId: this.runtime.deps.deviceId,
       workspace: ws,
-      ...(brokerRoot !== null
-        ? {
-            resolveChatProjectPath: createLocalChatProjectPathResolver(brokerRoot),
-            resolveChatMeta: createLocalChatMetaResolver(brokerRoot),
-          }
-        : {}),
     })
 
     // mesh.v1 专属 RPC：本地项目、本地用量查询、本地 Web 开关、Tailnet 能力化策略管理、受控 sudo。

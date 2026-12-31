@@ -317,16 +317,10 @@ export class WorkspaceRuntime {
     return this.store.getRole(this.deviceId)
   }
 
-  get canWrite(): boolean { return this.store.isMember(this.deviceId) }
   /** 所有已入域活跃成员平权（root / member 均返回 true；仅 revoked / unknown 返回 false）。 */
-  get isTrusted(): boolean { return this.canWrite }
+  get canWrite(): boolean { return this.store.isMember(this.deviceId) }
   get isRoot(): boolean { return this.role === 'root' }
   get tlsMaterial(): DeviceTlsMaterial | null { return this.tls }
-
-  /** 核验指定设备是否为活跃入域成员（root / member；非 revoked / unknown）。 */
-  isTrustedRole(deviceId: string): boolean {
-    return this.store.isMember(deviceId)
-  }
 
   getRoleOf(deviceId: string): EffectiveRole {
     return this.store.getRole(deviceId)

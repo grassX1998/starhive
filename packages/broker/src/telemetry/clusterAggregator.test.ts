@@ -207,7 +207,6 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
       root: memberRoot,
       deviceId: 'dev-member',
       isMember: (id: string) => roles[id] === 'root' || roles[id] === 'member',
-      isTrustedRole: (id: string) => roles[id] === 'root' || roles[id] === 'member',
       getRoleOf: (id: string) => roles[id] ?? 'unknown',
       getConfig: (key: string) =>
         key === WORKSPACE_BOTS_REGISTRY_KEY

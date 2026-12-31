@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { writeChatMeta } from '../chat/log.js'
-import { CronScheduler } from '../cron/scheduler.js'
 import { buildPrunedLlmMessages } from './contextPruner.js'
 import { HostEventBus } from './eventBus.js'
 import { HostAgentManager } from './manager.js'
@@ -66,30 +65,10 @@ afterEach(() => {
 })
 
 describe('Single-Host Agent: layered memory, anti-storm, reply & confirmations', () => {
-  it('supports layered memory, combined Cron Scout memory, and full device-wide cron management', async () => {
+  it('supports layered global and project memory retrieval via getAgent', async () => {
     const root = makeRoot()
     const projA = '/workspace/alpha'
     const projB = '/workspace/beta'
-    let capturedScoutMemory = ''
-    let managerRef: HostAgentManager | null = null
-
-    const cron = new CronScheduler({
-      brokerRoot: root,
-      getChat: () => null,
-      getHostAgent: () => managerRef,
-      isManagedProject: p => p === projA || p === projB,
-      gateImpl: async () => ({ pass: true, reason: 'ok' }),
-      scoutImpl: async input => {
-        capturedScoutMemory = input.memory
-        return {
-          scoutChatId: 'scout-1',
-          summary: '巡检无异常',
-          findings: [],
-          timedOut: false,
-          aborted: false,
-        }
-      },
-    })
 
     const manager = new HostAgentManager({
       brokerRoot: root,
@@ -99,7 +78,6 @@ describe('Single-Host Agent: layered memory, anti-storm, reply & confirmations',
       listLlmModels: () => [],
       resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
       publishEvent: () => true,
-      getCronBridge: () => cron,
       streamImpl: async () => ({
         text: 'ok',
         toolCalls: [],
@@ -107,42 +85,33 @@ describe('Single-Host Agent: layered memory, anti-storm, reply & confirmations',
         usage: { inputTokens: 10, outputTokens: 5 },
       }),
     })
-    managerRef = manager
 
-    await manager.configureAgent({
-      scope: DEVICE_HOST_SCOPE,
-      memory: '全局红线：所有回复使用中文',
-    })
-    await manager.configureAgent({
-      scope: DEVICE_HOST_SCOPE,
-      memoryTarget: { kind: 'project', projectPath: projA },
-      memory: 'Alpha 红线：禁止引入循环依赖',
-    })
+    manager.memoryStore.upsertTopic(
+      { kind: 'global' },
+      {
+        slug: 'lang-rule',
+        title: '语言规范',
+        summary: '全局红线：所有回复使用中文',
+        origin: 'explicit',
+        body: '全局红线：所有回复使用中文',
+      },
+    )
+    manager.memoryStore.upsertTopic(
+      { kind: 'project', projectPath: projA },
+      {
+        slug: 'arch-rule',
+        title: '架构红线',
+        summary: 'Alpha 红线：禁止引入循环依赖',
+        origin: 'explicit',
+        body: 'Alpha 红线：禁止引入循环依赖',
+      },
+    )
 
     const got = await manager.getAgent(DEVICE_HOST_SCOPE)
     expect(got.memory).toContain('所有回复使用中文')
     expect(got.projectMemories?.[projA]).toContain('禁止引入循环依赖')
 
-    // 设备级调用方可以直接创建并运行项目级 Cron
-    const job = cron.upsert(
-      {
-        scope: { kind: 'project', projectPath: projA },
-        name: 'Alpha 夜间架构巡检',
-        enabled: true,
-        trigger: { kind: 'schedule', expr: '0 3 * * *' },
-        action: { mode: 'report_only', engine: 'agy', promptTemplate: '检查循环依赖' },
-      },
-      DEVICE_HOST_SCOPE,
-    )
-    expect(cron.list(DEVICE_HOST_SCOPE).jobs).toHaveLength(1)
-    expect((await manager.listAgents()).agents[0]?.enabledCronsCount).toBe(1)
-
-    await cron.runNow(job.id, DEVICE_HOST_SCOPE)
-    expect(capturedScoutMemory).toContain('所有回复使用中文')
-    expect(capturedScoutMemory).toContain('禁止引入循环依赖')
-
     manager.stop()
-    await cron.stop()
   })
 
   it('implements 4-layer anti-storm coalescing: priority folding, in-flight batching, and circuit breaker', async () => {

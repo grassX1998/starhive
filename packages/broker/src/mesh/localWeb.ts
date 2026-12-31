@@ -605,7 +605,7 @@ export class LocalWebService implements WebConfigController {
               getPairingAdvertiseInfo: () => this.resolvePairingAdvertiseInfo(),
             }),
             onTailnetPolicyPublished: async res => {
-              if (!ws.isTrusted) return
+              if (!ws.canWrite) return
               try {
                 await ws.putConfig(WORKSPACE_TAILNET_POLICY_KEY, {
                   model: res.state.model,

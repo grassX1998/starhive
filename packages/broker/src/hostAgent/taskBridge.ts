@@ -56,7 +56,8 @@ export interface HostTaskBridgeDeps {
   onTriggerTaskMonitorRepo?: (repoRoot: string) => void; logger?: Logger
   listManagedProjects: () => string[]
   confirmations?: TaskConfirmationStore
-  countEnabledCrons: (scope?: HostAgentScope) => number
+  /** 已退场旧 Cron 计数钩子（保留可选占位以兼容未触碰的 chat 测试调用点，运行期恒为 0）。 */
+  countEnabledCrons?: (scope?: HostAgentScope) => number
   countActiveTriggers?: () => number
   isIgnoredChat?: (chatId: string) => boolean
   getExtraActiveChatIds?: () => ReadonlySet<string>
@@ -121,14 +122,12 @@ export class HostTaskBridge {
   }
 
   async buildStateBoard(scope: HostAgentScope, projectPathFilter?: string, opts?: { includeAllBots?: boolean }): Promise<HostAgentStateBoard> {
-    const filter = projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : scope.kind === 'project' ? normalizeProjectPath(scope.projectPath) : undefined
     const ownerBucket = opts?.includeAllBots ? (this.deps.botOwnership !== undefined ? 'all:summary' : 'all:device') : (this.deps.botOwnership?.botId ?? 'device')
     const key = `${ownerBucket}|${scope.kind === 'project' ? `p:${normalizeProjectPath(scope.projectPath)}` : 'd'}|${projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : ''}`
     const board = await this.sharedCache.getOrBuildBoard(key, () => this.buildStateBoardUncached(scope, projectPathFilter, opts))
-    const enabledCronsCount = filter !== undefined ? this.deps.countEnabledCrons({ kind: 'project', projectPath: filter }) : this.deps.countEnabledCrons(DEVICE_HOST_SCOPE)
     const activeTriggersCount = this.deps.countActiveTriggers?.()
-    if (board.enabledCronsCount === enabledCronsCount && board.activeTriggersCount === activeTriggersCount) return board
-    return { ...board, enabledCronsCount, ...(activeTriggersCount !== undefined ? { activeTriggersCount } : {}) }
+    if (board.activeTriggersCount === activeTriggersCount) return board
+    return { ...board, ...(activeTriggersCount !== undefined ? { activeTriggersCount } : {}) }
   }
 
   private async buildStateBoardUncached(scope: HostAgentScope, projectPathFilter?: string, opts?: { includeAllBots?: boolean }): Promise<HostAgentStateBoard> {
@@ -288,7 +287,6 @@ export class HostTaskBridge {
     }
 
     const filteredConfirmations = effectiveFilter !== undefined ? allConfirmations.filter(c => normalizeProjectPath(c.taskRef.projectPath) === effectiveFilter) : allConfirmations
-    const enabledCronsCount = effectiveFilter !== undefined ? this.deps.countEnabledCrons({ kind: 'project', projectPath: effectiveFilter }) : this.deps.countEnabledCrons(DEVICE_HOST_SCOPE)
 
     let projectOverviews: HostAgentProjectOverview[] | undefined
     if (scope.kind === 'device' && effectiveFilter === undefined) {
@@ -296,7 +294,6 @@ export class HostTaskBridge {
         .filter(([projectPath]) => !isHiddenSystemWorkspacePath(projectPath, this.deps.brokerRoot))
         .sort((a, b) => a[0].localeCompare(b[0]))
         .map(([projectPath, stats]) => {
-          const pScope: HostAgentScope = { kind: 'project', projectPath }
           const vcs = projectVcsMap.get(projectPath)
           return {
             projectPath,
@@ -304,7 +301,7 @@ export class HostTaskBridge {
             activeTasks: stats.activeTasks,
             blockedDecisions: stats.blockedDecisions,
             unconfirmedTasks: stats.unconfirmedTasks,
-            enabledCrons: this.deps.countEnabledCrons(pScope),
+            enabledCrons: 0,
             ...(vcs !== undefined
               ? {
                   vcsKind: vcs.vcsKind,
@@ -321,7 +318,7 @@ export class HostTaskBridge {
     const recentAutoArchived = !skipBotPrivateState && this.deps.readArchiveDigests !== undefined ? buildRecentAutoArchivedTasks({ digests: this.deps.readArchiveDigests(), metas, nowMs: this.now().getTime(), ...(effectiveFilter !== undefined ? { projectPathFilter: effectiveFilter } : {}) }) : []
     return {
       generatedAt: nowIso, scope, activeTasks: activeTasks.slice(0, 200), pendingDecisions: pendingDecisions.slice(0, 100),
-      pendingTaskConfirmations: filteredConfirmations.slice(0, 200), enabledCronsCount,
+      pendingTaskConfirmations: filteredConfirmations.slice(0, 200), enabledCronsCount: 0,
       ...(activeTriggersCount !== undefined ? { activeTriggersCount } : {}),
       ...(projectOverviews !== undefined ? { projectOverviews: projectOverviews.slice(0, 200) } : {}),
       ...(recentAutoArchived.length > 0 ? { recentAutoArchived } : {}),

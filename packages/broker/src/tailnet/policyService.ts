@@ -148,13 +148,13 @@ export class BrokerTailnetPolicyService {
     atomicWriteJsonSync(this.historyPath, { version: 1, revisions: trimmed } satisfies StoredPolicyHistoryFile)
   }
 
-  /** 强制校验管理角色权限（仅 Root / Trusted 节点允许写操作）。 */
+  /** 强制校验活跃入域成员权限（root / member 允许写操作）。 */
   private assertCanMutate(callerDeviceId: string): void {
     if (this.workspace === null) return
-    if (!this.workspace.isTrustedRole(callerDeviceId)) {
+    if (!this.workspace.isMember(callerDeviceId)) {
       throw new BrokerRequestError(
         'UNAUTHORIZED',
-        `设备 ${callerDeviceId} 非管理角色（仅 Root / Trusted 节点有权限修改域内网络策略）`,
+        `设备 ${callerDeviceId} 已吊销或未入域（仅活跃入域成员有权限修改域内网络策略）`,
       )
     }
   }
@@ -565,8 +565,8 @@ export class BrokerTailnetPolicyService {
     })
     this.saveHistory()
 
-    // 若本机同时具备 Trusted 管理角色，直接同步写入 Workspace NS2 供全网对等节点收敛。
-    if (this.workspace !== null && this.workspace.isTrusted) {
+    // 若本机为活跃入域成员，直接同步写入 Workspace NS2 供全网对等节点收敛。
+    if (this.workspace !== null && this.workspace.canWrite) {
       try {
         await this.workspace.putConfig(WORKSPACE_TAILNET_POLICY_KEY, {
           model: req.model,

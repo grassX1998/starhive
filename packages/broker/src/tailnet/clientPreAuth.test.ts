@@ -185,7 +185,7 @@ describe('tailnet.issueClientPreAuthKey RPC & control metadata resolution', () =
     }
     const workspace = {
       getRoleOf: (id: string) => roleMap[id] ?? 'unknown',
-      isTrustedRole: (id: string) => roleMap[id] === 'root' || roleMap[id] === 'member',
+      isMember: (id: string) => roleMap[id] === 'root' || roleMap[id] === 'member',
       getConfig: () => undefined,
     } as unknown as WorkspaceRuntime
 
@@ -334,7 +334,7 @@ describe('starhive-pair-v2 codec, LAN filtering & createWorkspaceInvite', () => 
       root,
       workspaceId: 'ws_abcdefghijklmnopqrstuvwxyz',
       deviceId: 'dev-local',
-      isTrusted: true,
+      canWrite: true,
       issueInviteCode: () => ({
         workspaceId: 'ws_abcdefghijklmnopqrstuvwxyz',
         inviteCode: 'AbCdEf0123456789-_AbCd',
@@ -428,7 +428,7 @@ describe('starhive-pair-v2 codec, LAN filtering & createWorkspaceInvite', () => 
     }
     const workspace = {
       root: makeTempDir('starhive-ctrl-degrade-'),
-      isTrusted: true,
+      canWrite: true,
       isRoot: false,
       issueInviteCode: () => issued,
     } as unknown as WorkspaceRuntime

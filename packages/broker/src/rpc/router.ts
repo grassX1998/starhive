@@ -26,7 +26,7 @@ import {
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { BotManager } from '../bot/manager.js'
-import { runSanitizedShellCheck } from '../cron/gateRunner.js'
+import { runSanitizedShellCheck } from '../flow/shellCheck.js'
 import type { ChatManager } from '../chat/manager.js'
 import { probeAllLocalEngineAuth } from '../engines/auth.js'
 import type { EngineLoginManager, EngineManager, SystemEngineProbe } from '../engines/index.js'

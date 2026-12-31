@@ -11,7 +11,7 @@ import {
 import { computeDirFingerprint as defaultComputeDirFingerprint } from '../chat/storage/nonGitSnapshot.js'
 import {
   buildSanitizedGateEnv, resolveGitBaseline as defaultResolveGitBaseline, runSanitizedShellCheck,
-} from '../cron/gateRunner.js'
+} from './shellCheck.js'
 import {
   buildFindingOutputProtocol, extractFindingsWithStatus, hasFindingOutputProtocol, type ParsedScoutFinding,
 } from './findingProtocol.js'

@@ -9,7 +9,7 @@ import {
 import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
-import { waitForTaskCompletion } from '../cron/scoutRunner.js'
+import { waitForTaskCompletion } from '../flow/taskCompletion.js'
 import { ScenarioFlowEngine } from '../flow/engine.js'
 import {
   buildAutoDispatchFindingMeta,
@@ -193,7 +193,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
             ? {
                 botId: bot.id,
                 botKind: bot.kind,
-                isTrustedNode: input.workspace.isTrusted,
+                isTrustedNode: input.workspace.canWrite,
                 store: flowStoreRef,
                 engine: flowEngineRef,
                 listAllBots: () =>
@@ -539,7 +539,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   }
   const resolveDeviceWorkspace = () => ensureDeviceWorkspace(input.root, input.git)
   const telemetryRpc = new BotTelemetryRpcHandler({ brokerRoot: input.root, inboxStore: findingInboxStore, dedupeStore: findingDedupeStore, resolveLocalBotTarget: telemetryRoutingContext.resolveLocalBotTarget, resolveDeviceWorkspace })
-  const telemetryAggregator = new TelemetryClusterAggregator({ brokerRoot: input.root, selfDeviceId: input.selfDeviceId, isTrustedNode: () => input.workspace.isTrusted, getPeerRole: id => input.workspace.getRoleOf(id), getPeerPool: input.getPeerPool, listBots: telemetryRoutingContext.listBots, resolveLocalBotTarget: telemetryRoutingContext.resolveLocalBotTarget, inboxStore: findingInboxStore, dedupeStore: findingDedupeStore, memoryStore: manager.memoryStore, resolveDeviceWorkspace, logger: input.logger })
+  const telemetryAggregator = new TelemetryClusterAggregator({ brokerRoot: input.root, selfDeviceId: input.selfDeviceId, isTrustedNode: () => input.workspace.canWrite, getPeerRole: id => input.workspace.getRoleOf(id), getPeerPool: input.getPeerPool, listBots: telemetryRoutingContext.listBots, resolveLocalBotTarget: telemetryRoutingContext.resolveLocalBotTarget, inboxStore: findingInboxStore, dedupeStore: findingDedupeStore, memoryStore: manager.memoryStore, resolveDeviceWorkspace, logger: input.logger })
   manager.attachTelemetryRuntime(telemetryRpc, telemetryAggregator)
 
   return {

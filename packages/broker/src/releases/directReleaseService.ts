@@ -344,10 +344,10 @@ export class BrokerDirectReleaseService {
   }
 
   private assertCanWrite(): void {
-    if (this.workspace !== null && !this.workspace.isTrusted) {
+    if (this.workspace !== null && !this.workspace.canWrite) {
       throw new BrokerRequestError(
         'UNAUTHORIZED',
-        '当前节点非管理角色（untrusted），仅 Root / Trusted 管理节点有权限修改发布源或触发更新',
+        '当前节点已吊销或未入域，无权修改发布源或触发更新',
       )
     }
   }
@@ -409,7 +409,7 @@ export class BrokerDirectReleaseService {
           : { ...current.devices, [target]: enabled },
     }
     this.localAutoUpdate = next
-    if (this.workspace !== null && this.workspace.isTrusted) {
+    if (this.workspace !== null && this.workspace.canWrite) {
       await this.workspace.putConfig(WORKSPACE_AUTO_UPDATE_KEY, next)
     }
     this.emitAutoUpdateChanged(next)
@@ -430,7 +430,7 @@ export class BrokerDirectReleaseService {
       atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
     }
 
-    if (this.workspace !== null && this.workspace.isTrusted) {
+    if (this.workspace !== null && this.workspace.canWrite) {
       await persistReleaseSourceToWorkspace(this.workspace, next, patch, {
         proxyChanged,
         fallbackProxiesChanged,

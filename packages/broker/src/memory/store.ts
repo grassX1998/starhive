@@ -561,7 +561,7 @@ export class HierarchicalMemoryStore {
   }
 
   /**
-   * 从 NS2 快照（兼容 v1 与 v2）预热 Bot 本地分层记忆。
+   * 从 NS2 `BotMemoryBundleV2` 快照预热 Bot 本地分层记忆。
    * 仅当本地该 Bot 尚无 topic 且无 coreRules 时导入（或 `force=true`）。
    */
   importBotMemorySnapshot(
@@ -575,19 +575,7 @@ export class HierarchicalMemoryStore {
         return false
       }
     }
-    if (snapshot.version === 1) {
-      const trimmed = snapshot.memory.trim()
-      if (trimmed.length === 0) return false
-      this.upsertTopic(scope, {
-        slug: 'legacy-notes',
-        title: '历史 Bot 记忆',
-        summary: '从旧版 Bot 记忆快照自动迁移的长期约束与偏好',
-        origin: 'explicit',
-        confidence: 0.9,
-        body: trimmed,
-      })
-      return true
-    }
+    if (snapshot.version !== 2) return false
 
     if (snapshot.coreRules.length === 0 && snapshot.topics.length === 0) {
       return false

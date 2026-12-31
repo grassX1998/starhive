@@ -271,7 +271,7 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
     const memberOrch = new ZeroHubEngineOrchestrator({ workspace: memberWs, router })
     await expect(memberOrch.ensure('dev-ok', 'agy')).resolves.toBeDefined()
 
-    const revokedWs = { ...memberWs, canWrite: false, isTrusted: false } as unknown as WorkspaceRuntime
+    const revokedWs = { ...memberWs, canWrite: false } as unknown as WorkspaceRuntime
     const revokedOrch = new ZeroHubEngineOrchestrator({ workspace: revokedWs, router })
     await expect(revokedOrch.ensure('dev-ok', 'agy')).rejects.toMatchObject({
       code: 'UNAUTHORIZED',

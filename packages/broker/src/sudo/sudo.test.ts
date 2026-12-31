@@ -642,9 +642,7 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
   it('blocks revoked peers from sudo.exec and sudo.audit in peerAuthz while allowing active member peers', () => {
     const fakeWorkspace = {
       canWrite: true,
-      isTrusted: true,
       isMember: (id: string) => id === 'dev-root' || id === 'dev-member',
-      isTrustedRole: (id: string) => id === 'dev-root' || id === 'dev-member',
       getRoleOf: (id: string) => (id === 'dev-root' ? 'root' : id === 'dev-member' ? 'member' : 'revoked'),
     } as never
 

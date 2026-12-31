@@ -78,7 +78,7 @@ export function createZeroHubEngineRuntime(params: {
     agentConfig !== null
       ? new ZeroHubEngineAutoUpdater({
           getConfig: () => agentConfig.getConfig(),
-          canWrite: () => workspace.isTrusted,
+          canWrite: () => workspace.canWrite,
           checkEngineUpdates: () => orchestrator.checkEngineUpdates(),
           updateEngineVersions: req => orchestrator.updateEngineVersions(req),
           onUpdated: rev => uiHub.agentConfigChanged(rev),
@@ -373,10 +373,10 @@ export function createZeroHubWebController(
           setAutoUpdate: (target, enabled) => directReleases.setAutoUpdate(target, enabled),
           listUpdates: query => directReleases.listUpdates(query),
           createDirectUpdate: async (target, version, options): Promise<{ update: UpdateRecord }> => {
-            if (!workspace.isTrusted) {
+            if (!workspace.canWrite) {
               throw new BrokerRequestError(
                 'UNAUTHORIZED',
-                '当前节点为非管理角色（untrusted），无权触发设备直连热更新',
+                '当前节点已吊销或未入域，无权触发设备直连热更新',
               )
             }
             if (target === 'gateway') {
