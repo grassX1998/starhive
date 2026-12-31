@@ -989,7 +989,7 @@ describe('TaskTriggerEngine', () => {
           baseRef: 'master',
           branch: 'feat/next',
           fetchRemote: true,
-          deliveryOverride: { mode: 'autopilot', autoMerge: true, autoFixCi: true, autoFixConflict: true, draft: false, maxAutoMergeFiles: 20, maxAutoMergeDiffLines: 1000 },
+          deliveryOverride: { mode: 'autopilot', autoMerge: true, autoFixCi: true, autoFixConflict: true, draft: false },
           notifyOn: 'terminal',
           carryUncommitted: 'patch',
           handoffNotes: '继续执行',

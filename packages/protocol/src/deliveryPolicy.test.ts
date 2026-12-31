@@ -2,17 +2,15 @@ import { describe, expect, it } from 'vitest'
 
 import {
   ChatSummaryChangeTracker,
-  DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES,
-  DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES,
   TASKS_V1_ONLY_OPS,
   applyTaskIntentToDeliveryPolicy,
   chatStreamEventSchema,
   deriveDefaultRecyclePolicy,
   deriveTaskDeliveryMode,
-  evaluateBlastRadius,
   evaluateHighRiskPaths,
   flowApprovalPolicySchema,
   matchHighRiskGlob,
+  nodeDeliveryDefaultsSchema,
   projectDeliveryDefaultsSchema,
   resolveEffectiveDeliveryPolicy,
   taskCreateBodySchema,
@@ -217,59 +215,61 @@ describe('high-risk path matching', () => {
   })
 })
 
-describe('Blast Radius policy inheritance & autoRepairGuardrails schema', () => {
-  it('resolves maxAutoMergeFiles/DiffLines across 4 layers, applies external defaults, and treats 0 as disabled', () => {
-    const extDefault = resolveEffectiveDeliveryPolicy(undefined, undefined, undefined, {
-      triggerOrigin: 'external',
+describe('legacy Blast Radius stripping & autoRepairGuardrails schema', () => {
+  it('silently strips legacy maxAutoMergeFiles/maxAutoMergeDiffLines while keeping strict rejection for unknown keys', () => {
+    expect(
+      projectDeliveryDefaultsSchema.parse({
+        mode: 'autopilot',
+        autoMerge: true,
+        maxAutoMergeFiles: 20,
+        maxAutoMergeDiffLines: 1000,
+      }),
+    ).toEqual({
+      mode: 'autopilot',
+      autoMerge: true,
     })
-    expect(extDefault.maxAutoMergeFiles).toBe(DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES)
-    expect(extDefault.maxAutoMergeDiffLines).toBe(DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES)
 
-    const disabledByOverride = resolveEffectiveDeliveryPolicy(
-      { maxAutoMergeFiles: 10, maxAutoMergeDiffLines: 300 },
-      { maxAutoMergeFiles: 0, maxAutoMergeDiffLines: 0 },
-      { maxAutoMergeFiles: 15, maxAutoMergeDiffLines: 500 },
-      { triggerOrigin: 'external' },
-    )
-    expect(disabledByOverride.maxAutoMergeFiles).toBe(0)
-    expect(disabledByOverride.maxAutoMergeDiffLines).toBe(0)
+    expect(
+      nodeDeliveryDefaultsSchema.parse({
+        mode: 'prompt',
+        maxAutoMergeFiles: 0,
+        maxAutoMergeDiffLines: 500,
+      }),
+    ).toEqual({
+      mode: 'prompt',
+    })
 
-    const inheritedFromNode = resolveEffectiveDeliveryPolicy(
-      undefined,
-      undefined,
-      { maxAutoMergeFiles: 8, maxAutoMergeDiffLines: 250 },
-    )
-    expect(inheritedFromNode.maxAutoMergeFiles).toBe(8)
-    expect(inheritedFromNode.maxAutoMergeDiffLines).toBe(250)
-  })
+    expect(
+      taskDeliveryOverrideSchema.parse({
+        mode: 'autopilot',
+        draft: false,
+        maxAutoMergeFiles: 10,
+        maxAutoMergeDiffLines: 200,
+      }),
+    ).toEqual({
+      mode: 'autopilot',
+      draft: false,
+    })
 
-  it.each([
-    {
-      name: 'within limits passes',
-      input: { changedFilesCount: 20, totalDiffLines: 1000, maxAutoMergeFiles: 20, maxAutoMergeDiffLines: 1000 },
-      exceeded: false,
-    },
-    {
-      name: 'exceeds file limit',
-      input: { changedFilesCount: 21, totalDiffLines: 100, maxAutoMergeFiles: 20, maxAutoMergeDiffLines: 1000 },
-      exceeded: true,
-      contains: '21',
-    },
-    {
-      name: 'exceeds diff line limit',
-      input: { changedFilesCount: 3, totalDiffLines: 1001, maxAutoMergeFiles: 20, maxAutoMergeDiffLines: 1000 },
-      exceeded: true,
-      contains: '1001',
-    },
-    {
-      name: 'explicit 0 disables both limits',
-      input: { changedFilesCount: 99, totalDiffLines: 9999, maxAutoMergeFiles: 0, maxAutoMergeDiffLines: 0 },
-      exceeded: false,
-    },
-  ])('evaluateBlastRadius: $name', ({ input, exceeded, contains }) => {
-    const res = evaluateBlastRadius(input)
-    expect(res.exceeded).toBe(exceeded)
-    if (contains !== undefined) expect(res.reason).toContain(contains)
+    expect(
+      flowApprovalPolicySchema.parse({
+        mode: 'auto_if_trusted',
+        maxAutoDispatchesPerDay: 3,
+        deliveryOverride: { mode: 'autopilot', maxAutoMergeFiles: 20, maxAutoMergeDiffLines: 1000 },
+      }),
+    ).toEqual({
+      mode: 'auto_if_trusted',
+      maxAutoDispatchesPerDay: 3,
+      deliveryOverride: { mode: 'autopilot' },
+    })
+
+    expect(
+      taskDeliveryOverrideSchema.safeParse({
+        mode: 'autopilot',
+        maxAutoMergeFiles: 20,
+        unexpectedLegacyKey: true,
+      }).success,
+    ).toBe(false)
   })
 
   it('validates autoRepairGuardrails in flowApprovalPolicySchema', () => {
@@ -277,7 +277,7 @@ describe('Blast Radius policy inheritance & autoRepairGuardrails schema', () => 
       flowApprovalPolicySchema.safeParse({
         mode: 'auto_if_trusted',
         maxAutoDispatchesPerDay: 3,
-        deliveryOverride: { mode: 'autopilot', maxAutoMergeFiles: 20, maxAutoMergeDiffLines: 1000 },
+        deliveryOverride: { mode: 'autopilot' },
         autoRepairGuardrails: {
           maxConsecutiveAutoRepairs: 2,
           signatureCooldownHours: 24,

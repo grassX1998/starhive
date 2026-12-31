@@ -1081,6 +1081,17 @@ describe('broker scm.v1 模块', () => {
     await scm.nodeDeliveryPut(undefined)
     expect(await scm.nodeDeliveryGet()).toEqual({})
 
+    // 3.6) 读盘静默剥离已移除的旧 Blast Radius 字段（3 天滚动升级防崩）
+    await writeFile(
+      join(brokerRoot, 'state', 'scm-node-delivery.json'),
+      JSON.stringify({
+        deliveryDefaults: { mode: 'autopilot', maxAutoMergeFiles: 20, maxAutoMergeDiffLines: 1000 },
+      }),
+    )
+    expect(await scm.nodeDeliveryGet()).toEqual({ deliveryDefaults: { mode: 'autopilot' } })
+    await scm.nodeDeliveryPut(undefined)
+    expect(await scm.nodeDeliveryGet()).toEqual({})
+
     // 4) 若用户在已有 remote 后显式关闭 ciMonitorEnabled，则尊重用户设置不再自动翻回 true
     await scm.projectPut(repoDir, {
       remoteName: 'origin',
