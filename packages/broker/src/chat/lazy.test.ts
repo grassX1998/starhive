@@ -1,14 +1,11 @@
-import { createServer as createHttpServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { brotliCompressSync, gzipSync } from 'node:zlib'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { BROKER_FEATURES, type ChatStreamEvent } from '@starhive/protocol'
+import { type ChatStreamEvent } from '@starhive/protocol'
 
-import { gatewayRequest } from '../http.js'
 import { silentLogger } from '../log.js'
 import { createZeroHubTestNode, type ZeroHubTestNode } from '../test/zeroHubTestHarness.js'
 import { delay, waitFor } from '../test-helpers.js'
@@ -414,41 +411,6 @@ describe('chat.lazy.v1 host buffering, blob offloading & history compaction', ()
     expect(diff.patch).toBeUndefined()
     const dText = await readChatBlobChunk(root, CHAT_ID, diff.patchRef.blobId, 0, 65536)
     expect(dText.data.toString('utf8')).toBe(bigPatch)
-  })
-
-  it('supports HTTP br/gzip decompression with maxBytes guard', async () => {
-    // gatewayRequest 解压 br / gzip 并限制 maxBytes 防解压炸弹
-    const payload = JSON.stringify({ hello: 'compressed-world-'.repeat(100) })
-    const server = createHttpServer((req, res) => {
-      if (req.url === '/br') {
-        const out = brotliCompressSync(Buffer.from(payload))
-        res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'br' })
-        res.end(out)
-        return
-      }
-      if (req.url === '/gz') {
-        const out = gzipSync(Buffer.from(payload))
-        res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip' })
-        res.end(out)
-        return
-      }
-      res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'br' })
-      res.end(brotliCompressSync(Buffer.alloc(64 * 1024, 0x41)))
-    })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-    const addr = server.address() as { port: number }
-    try {
-      const brRes = await gatewayRequest(`http://127.0.0.1:${addr.port}/br`)
-      expect(brRes.body.toString('utf8')).toBe(payload)
-      const gzRes = await gatewayRequest(`http://127.0.0.1:${addr.port}/gz`)
-      expect(gzRes.body.toString('utf8')).toBe(payload)
-      await expect(
-        gatewayRequest(`http://127.0.0.1:${addr.port}/bomb`, { maxBytes: 4096 }),
-      ).rejects.toThrow(/response too large/)
-    } finally {
-      await new Promise<void>(resolve => server.close(() => resolve()))
-    }
-    expect(BROKER_FEATURES).toContain('chat.lazy.v1')
   })
 
   it('negotiates chat.lazy.v1 in Zero-Hub and delivers reasoning_start and blob refs without unsupported_event gap', async () => {

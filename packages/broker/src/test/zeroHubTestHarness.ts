@@ -95,7 +95,7 @@ export function createZeroHubPeerClient(runtime: DeviceRuntime, options?: ZeroHu
   return new ZeroHubPeerClient(runtime, options)
 }
 
-export interface ZeroHubTestNodeOptions extends Omit<Partial<BrokerClientOptions>, 'credentials' | 'gatewayUrl'> {
+export interface ZeroHubTestNodeOptions extends Omit<Partial<BrokerClientOptions>, 'deviceId'> {
   prefix?: string
   deviceId?: string
   label?: string
@@ -140,8 +140,7 @@ export async function createZeroHubTestNode(options: ZeroHubTestNodeOptions = {}
 
   const client = new BrokerClient({
     ...brokerOpts,
-    credentials: { deviceId: workspace.deviceId, deviceSecret: '', gatewayUrl: '' },
-    gatewayUrl: '',
+    deviceId: workspace.deviceId,
     root, home, tmuxSocket,
     version: brokerOpts.version ?? '0.0.0-test',
     logger,
@@ -152,7 +151,7 @@ export async function createZeroHubTestNode(options: ZeroHubTestNodeOptions = {}
     mesh: {
       peerPort: 0, peerHosts: ['127.0.0.1'], webSupported: false, controlSocket: false,
       autoDetectTailnetProvider: false, releaseAutoCheck: false,
-      ...brokerOpts.mesh, zeroHub: true, peerEnabled: true, workspace,
+      ...brokerOpts.mesh, peerEnabled: true, workspace,
     },
   })
   client.start()

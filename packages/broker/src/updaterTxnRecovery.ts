@@ -176,37 +176,6 @@ export async function downloadDirectWithFetchImpl(input: {
   await writeFile(input.dest, body, { mode: 0o600 })
 }
 
-/** 供注入自定义 `fetchImpl` 时执行的 gateway 制品下载辅助函数。 */
-export async function downloadGatewayWithFetchImpl(input: {
-  fetchImpl: typeof fetch
-  url: string
-  dest: string
-  headers: Record<string, string>
-  timeoutMs: number
-  maxBytes: number
-  signal?: AbortSignal
-}): Promise<void> {
-  const response = await raceWithAbort(
-    input.fetchImpl(input.url, {
-      headers: input.headers,
-      redirect: 'follow',
-      signal: composeAbortSignal(input.timeoutMs, input.signal),
-    }),
-    input.signal,
-  )
-  if (!response.ok) throw new Error(`GET ${input.url} returned HTTP ${response.status}`)
-  const declared = Number.parseInt(response.headers.get('content-length') ?? '', 10)
-  if (Number.isSafeInteger(declared) && declared > input.maxBytes) {
-    throw new Error(`artifact too large: ${declared} bytes`)
-  }
-  const body = Buffer.from(await raceWithAbort(response.arrayBuffer(), input.signal))
-  if (body.byteLength > input.maxBytes) {
-    throw new Error(`artifact too large: ${body.byteLength} bytes`)
-  }
-  input.signal?.throwIfAborted()
-  await writeFile(input.dest, body, { mode: 0o600 })
-}
-
 export function redactDirectDownloadError(
   message: string,
   input: { token?: string; proxyUrl?: string; fallbackProxyUrls?: readonly string[] },

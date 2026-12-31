@@ -66,7 +66,7 @@ function makeDeviceRuntime(input: {
     engines: null,
     systemEngines: null,
     agentConfig: null,
-    updater: { start: vi.fn(), startDirect: vi.fn(), isUpdating: () => false } as never,
+    updater: { startDirect: vi.fn(), isUpdating: () => false } as never,
     projects: {
       list: () => [],
       add: vi.fn(() => ({ project: { path: '/tmp/p', addedAt: new Date().toISOString() } })),

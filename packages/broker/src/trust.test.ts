@@ -51,7 +51,7 @@ describe('trust store', () => {
   })
 })
 
-describe('CLI parsing (trust / enroll --trust / drain-ms)', () => {
+describe('CLI parsing (trust / drain-ms)', () => {
   it('trust add <pubkey.pem> --root', () => {
     const command = parseCliArgs(['trust', 'add', '/tmp/key.pem', '--root', '/data/root'])
     expect(command.name).toBe('trust')
@@ -59,21 +59,11 @@ describe('CLI parsing (trust / enroll --trust / drain-ms)', () => {
     expect(command.root).toBe('/data/root')
   })
 
-  it('enroll --trust 与 run --drain-ms', () => {
-    const enroll = parseCliArgs([
-      'enroll',
-      '--gateway',
-      'http://127.0.0.1:1',
-      '--token',
-      't',
-      '--trust',
-      '/tmp/key.pem',
-    ])
-    expect(enroll.trustKeyFile).toBe('/tmp/key.pem')
-
+  it('run --drain-ms 与参数校验', () => {
     const run = parseCliArgs(['run', '--drain-ms', '250'])
     expect(run.drainTimeoutMs).toBe(250)
     expect(() => parseCliArgs(['run', '--drain-ms', '0'])).toThrow(/--drain-ms/)
     expect(() => parseCliArgs(['trust', 'add'])).toThrow(/requires a public key/)
+    expect(() => parseCliArgs(['enroll', '--root', '/tmp/r'])).toThrow(/unknown command/)
   })
 })

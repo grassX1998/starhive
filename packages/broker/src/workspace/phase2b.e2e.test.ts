@@ -226,8 +226,7 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
     let workerExitCode: number | null = null
 
     const workerBroker = new BrokerClient({
-      credentials: { deviceId: 'dev-worker', deviceSecret: '', gatewayUrl: '' },
-      gatewayUrl: '',
+      deviceId: 'dev-worker',
       tmuxSocket: uniqueTmuxSocket('p2b-worker'),
       root: rootWorker,
       hostname: 'glu-worker',
@@ -241,7 +240,6 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
         workerExitCode = code
       },
       mesh: {
-        zeroHub: true,
         peerEnabled: true,
         peerPort: 0,
         peerHosts: ['127.0.0.1'],
@@ -260,8 +258,7 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
     cleanups.push(() => workerBroker.stop())
 
     const adminBroker = new BrokerClient({
-      credentials: { deviceId: 'dev-admin', deviceSecret: '', gatewayUrl: '' },
-      gatewayUrl: '',
+      deviceId: 'dev-admin',
       tmuxSocket: uniqueTmuxSocket('p2b-admin'),
       root: rootAdmin,
       hostname: 'macbook-root',
@@ -271,7 +268,6 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
       toolsDetector: async () => ({ codex: false }),
       tailnetDetector: async () => ({ ip: '127.0.0.1', name: 'macbook-root' }),
       mesh: {
-        zeroHub: true,
         peerEnabled: true,
         peerPort: 0,
         peerHosts: ['127.0.0.1'],

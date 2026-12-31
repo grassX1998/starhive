@@ -365,61 +365,19 @@ describe('meshHandlers role boundary contract (aligned with peerAuthz)', () => {
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
   })
 
-  it.each([
-    { role: 'root' as const, deviceId: 'dev-root', allowed: true },
-    { role: 'member' as const, deviceId: 'dev-member', allowed: true },
-    { role: 'revoked' as const, deviceId: 'dev-revoked', allowed: false },
-  ])('enforces role boundary on router broker.update for $role ($deviceId) -> allowed=$allowed', async ({ role, deviceId, allowed }) => {
+  it('rejects retired router broker.update with UNSUPPORTED_BY_DEVICE', async () => {
     const frame = {
       t: 'req',
       id: 'bu-1',
       op: 'broker.update',
       body: { updateId: 'upd-1', version: '2.0.0' },
     } as BrokerRequestFrame
-    const start = vi.fn()
-    const routerCtx = {
-      peer: { deviceId, role, isLocal: false },
-      updater: { start },
-    } as unknown as BrokerDispatchContext
-    const ws = createWorkspaceStub()
-    const peerAuthzCall = () =>
-      assertPeerRequestAuthorized({
-        frame,
-        peerDeviceId: deviceId,
-        selfDeviceId: 'dev-self',
-        workspace: ws,
-      })
-
-    if (allowed) {
-      expect(peerAuthzCall).not.toThrow()
-      await expect(dispatchBrokerRequest(frame, routerCtx)).resolves.toEqual({})
-      expect(start).toHaveBeenCalledWith({ updateId: 'upd-1', version: '2.0.0' })
-    } else {
-      expect(peerAuthzCall).toThrowError(expect.objectContaining({ code: 'UNAUTHORIZED' }))
-    }
-  })
-
-  it('maps UpdateGuardError on router broker.update and logs warn', async () => {
-    const warn = vi.fn()
     const routerCtx = {
       peer: { deviceId: 'dev-root', role: 'root', isLocal: false },
-      logger: { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() },
-      updater: {
-        start: vi.fn(() => {
-          throw new UpdateGuardError('BAD_REQUEST', UPDATE_GUARD_REASON_PREFIXES.DOWNGRADE_REJECTED, 'no downgrade')
-        }),
-      },
+      updater: { startDirect: vi.fn() },
     } as unknown as BrokerDispatchContext
-    const frame = {
-      t: 'req',
-      id: 'bu-guard',
-      op: 'broker.update',
-      body: { updateId: 'upd-down', version: '1.0.0' },
-    } as BrokerRequestFrame
     await expect(dispatchBrokerRequest(frame, routerCtx)).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: expect.stringContaining(UPDATE_GUARD_REASON_PREFIXES.DOWNGRADE_REJECTED),
+      code: 'UNSUPPORTED_BY_DEVICE',
     })
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining(UPDATE_GUARD_REASON_PREFIXES.DOWNGRADE_REJECTED))
   })
 })

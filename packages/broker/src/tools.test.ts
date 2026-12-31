@@ -4,8 +4,6 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { silentLogger } from './log.js'
-import { collectBrokerHelloBody } from './rpc/helloAndHeartbeat.js'
 import { createZeroHubTestNode, type ZeroHubTestNode } from './test/zeroHubTestHarness.js'
 import { detectTools } from './tools.js'
 
@@ -89,21 +87,6 @@ describe('broker toolsEnv 与工具探测', () => {
     nodes.push(node)
 
     expect(node.runtime.deps.toolsEnv).toBe(env)
-    const hello = await collectBrokerHelloBody({
-      negotiated: node.client.negotiatedFeatures,
-      version: '0.0.0-test',
-      hostname: 'test-node',
-      os: process.platform,
-      arch: process.arch,
-      home: node.home,
-      toolsEnv: node.runtime.deps.toolsEnv,
-      toolsTimeoutMs: 3_000,
-      tailnetTimeoutMs: 1_000,
-      tailnetDetector: async () => null,
-      engines: null,
-      pendingUpdateReceipt: null,
-      logger: silentLogger,
-    })
-    expect(hello.tools).toEqual({ codex: true, agy: true })
+    expect(await detectTools({ env: node.runtime.deps.toolsEnv })).toEqual({ codex: true, agy: true })
   })
 })

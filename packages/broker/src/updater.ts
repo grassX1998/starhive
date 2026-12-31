@@ -4,30 +4,16 @@ import { join } from 'node:path'
 import { unlinkSync } from 'node:fs'
 
 import {
-  getCurrentRef,
-  isInFlightTxnPhase,
-  prepareSwitch,
-  readTxn,
-  releasesDir,
-  sameRelease,
-  switchCurrent,
-  TxnInProgressError,
-  txnPath,
+  getCurrentRef, isInFlightTxnPhase, prepareSwitch, readTxn,
+  releasesDir, sameRelease, switchCurrent, TxnInProgressError, txnPath,
 } from '@starhive/launcher/txn'
 import {
-  artifactKindOfName,
-  artifactManifestSchema,
-  DEFAULT_ARTIFACT_PLATFORM,
-  normalizePlatform,
-  type BrokerDirectUpdateBody,
-  type BrokerEvtBody,
-  type UpdatePhase,
+  artifactKindOfName, DEFAULT_ARTIFACT_PLATFORM, normalizePlatform,
+  type BrokerDirectUpdateBody, type BrokerEvtBody, type UpdatePhase,
 } from '@starhive/protocol'
 import { extractTarGzStrict, verifyArtifact } from '@starhive/release'
 
-import type { Credentials } from './enroll.js'
 import type { ExecManager } from './exec.js'
-import { downloadToFile } from './http.js'
 import { silentLogger, type Logger } from './log.js'
 import { AutoUpdateGuardStore } from './releases/autoUpdateState.js'
 import { fetchBrokerReleaseHttp } from './releases/httpClient.js'
@@ -41,11 +27,10 @@ import {
 } from './updaterGuard.js'
 import {
   DEFAULT_EXIT_CLEANUP_TIMEOUT_MS, DEFAULT_STALE_PREPARED_TXN_MS,
-  downloadDirectWithFetchImpl, downloadGatewayWithFetchImpl, notifyLauncherExiting,
+  downloadDirectWithFetchImpl, notifyLauncherExiting,
   parseCurrentLaunchGen, raceWithAbort, reclaimStalePreparedTxn,
   redactDirectDownloadError, runBoundedCleanup, sleepWithSignal,
 } from './updaterTxnRecovery.js'
-import { brokerArtifactUrls } from './url.js'
 import { getBrokerVersion } from './version.js'
 
 export {
@@ -89,14 +74,11 @@ export interface UpdaterHostAgentDrain {
 
 export interface UpdaterOptions {
   root: string
-  gatewayUrl: string
-  credentials: Pick<Credentials, 'deviceId' | 'deviceSecret'>
   send: UpdaterSink
   exec: Pick<ExecManager, 'activeCount' | 'killAll'>
   terminal: Pick<TerminalManager, 'closeAll'>
   /** 可选：Host Agent 排空与断点冻结钩子（与 exec 共享 drainMs 预算）。 */
   hostAgent?: UpdaterHostAgentDrain
-  ca?: string
   platform?: string
   getDirectReleaseToken?: () => string | undefined
   getDirectReleaseApiBaseUrl?: () => string | undefined
@@ -117,13 +99,6 @@ export interface UpdaterOptions {
   exit?: (code: number) => void
 }
 
-export interface StartUpdateInput {
-  updateId: string
-  version: string
-  allowDowngrade?: boolean
-  expectedFromVersion?: string
-}
-
 export type StartUpdateResult = 'started' | 'duplicate'
 
 export interface StartDirectUpdateOptions {
@@ -132,8 +107,7 @@ export interface StartDirectUpdateOptions {
 }
 
 export interface Updater {
-  start(input: StartUpdateInput): StartUpdateResult
-  /** Zero-Hub 直连更新：直接从给定 URL 下载签名三件套，经相同 Ed25519/SHA-256 验签与热切换流程升级。 */
+  /** Zero-Hub 直连更新：直接从给定 URL 下载签名三件套，经 Ed25519/SHA-256 验签与热切换流程升级。 */
   startDirect(input: BrokerDirectUpdateBody, opts?: StartDirectUpdateOptions): StartUpdateResult
   isUpdating(): boolean
   activeUpdateId(): string | null
@@ -141,7 +115,7 @@ export interface Updater {
 
 interface UpdateState {
   updateId: string; version: string; from: string; fromVersion: string; to: string; phase: UpdatePhase; finished: boolean; hostAgentDrained: boolean
-  allowDowngrade?: boolean; direct?: BrokerDirectUpdateBody; deferIfHostBusy?: boolean; onDeferred?: (reason: string) => void
+  allowDowngrade?: boolean; direct: BrokerDirectUpdateBody; deferIfHostBusy?: boolean; onDeferred?: (reason: string) => void
 }
 
 /** 版本号进入目录名与 URL，只允许安全字符，杜绝 `..`/路径分隔符。 */
@@ -178,7 +152,6 @@ export function createUpdater(options: UpdaterOptions): Updater {
   const stalePreparedTxnMs = timeouts.stalePreparedTxnMs ?? DEFAULT_STALE_PREPARED_TXN_MS
   const fetchImpl = options.fetchImpl
   const exit = options.exit ?? ((code: number) => process.exit(code))
-  const authHeader = `Bearer ${options.credentials.deviceId}.${options.credentials.deviceSecret}`
   const localPlatform =
     options.platform ??
     normalizePlatform(process.platform, process.arch) ??
@@ -197,19 +170,14 @@ export function createUpdater(options: UpdaterOptions): Updater {
 
   function progress(state: UpdateState, phase: UpdatePhase, detail?: string): void {
     try {
-      options.send.progress({
-        updateId: state.updateId,
-        phase,
-        ...(detail !== undefined ? { detail } : {}),
-      })
+      options.send.progress({ updateId: state.updateId, phase, ...(detail !== undefined ? { detail } : {}) })
     } catch (error) {
       logger.warn(`failed to send update.progress: ${describeError(error)}`)
     }
   }
 
   function downloadsDir(updateId: string): string {
-    const digest = createHash('sha256').update(updateId).digest('hex').slice(0, 16)
-    return join(options.root, 'state', 'downloads', digest)
+    return join(options.root, 'state', 'downloads', createHash('sha256').update(updateId).digest('hex').slice(0, 16))
   }
 
   async function cleanupDownloads(state: UpdateState): Promise<void> {
@@ -264,70 +232,37 @@ export function createUpdater(options: UpdaterOptions): Updater {
     }
   }
 
-  async function downloadOne(
-    url: string,
-    dest: string,
-    signal: AbortSignal,
-    opts?: { direct?: { proxyUrl?: string } },
-  ): Promise<void> {
+  async function downloadOne(url: string, dest: string, signal: AbortSignal, proxyUrl?: string): Promise<void> {
     signal.throwIfAborted()
-    if (opts?.direct !== undefined) {
-      const token = options.getDirectReleaseToken?.()?.trim()
-      const headers: Record<string, string> = {
-        'user-agent': 'starhive-broker',
-        accept: 'application/octet-stream',
-      }
-      const allowLoopbackHttp = options.allowInsecureLoopbackDirectToken === true
-      if (
-        token !== undefined &&
-        token !== '' &&
-        isTrustedDirectReleaseTokenUrl(url, options.getDirectReleaseApiBaseUrl?.(), { allowLoopbackHttp })
-      ) {
-        headers.authorization = `Bearer ${token}`
-      }
-      const proxyUrl = opts.direct.proxyUrl
-      const fallbackProxyUrls = options.getDirectReleaseFallbackProxyUrls?.()
-      try {
-        if (fetchImpl !== undefined) {
-          await downloadDirectWithFetchImpl({
-            fetchImpl, url, dest, headers, timeoutMs: timeouts.downloadMs, maxBytes: MAX_DOWNLOAD_BYTES, signal,
-          })
-          return
-        }
-        const res = await fetchBrokerReleaseHttp({
-          url, headers, timeoutMs: timeouts.downloadMs,
-          idleTimeoutMs: Math.min(timeouts.downloadIdleMs, timeouts.downloadMs),
-          maxRetries: 2, retryDelayMs: 2_000, maxBytes: MAX_DOWNLOAD_BYTES, signal,
-          ...(proxyUrl !== undefined && proxyUrl !== '' ? { proxyUrl } : {}),
-          ...(fallbackProxyUrls !== undefined && fallbackProxyUrls.length > 0 ? { fallbackProxyUrls } : {}),
-        })
-        if (res.status < 200 || res.status >= 300) throw new Error(`GET ${url} returned HTTP ${res.status}`)
-        signal.throwIfAborted()
-        await writeFile(dest, res.body, { mode: 0o600 })
+    const token = options.getDirectReleaseToken?.()?.trim()
+    const headers: Record<string, string> = { 'user-agent': 'starhive-broker', accept: 'application/octet-stream' }
+    const allowLoopbackHttp = options.allowInsecureLoopbackDirectToken === true
+    if (token !== undefined && token !== '' && isTrustedDirectReleaseTokenUrl(url, options.getDirectReleaseApiBaseUrl?.(), { allowLoopbackHttp })) {
+      headers.authorization = `Bearer ${token}`
+    }
+    const fallbackProxyUrls = options.getDirectReleaseFallbackProxyUrls?.()
+    try {
+      if (fetchImpl !== undefined) {
+        await downloadDirectWithFetchImpl({ fetchImpl, url, dest, headers, timeoutMs: timeouts.downloadMs, maxBytes: MAX_DOWNLOAD_BYTES, signal })
         return
-      } catch (error) {
-        throw new Error(redactDirectDownloadError(describeError(error), {
-          ...(token !== undefined ? { token } : {}),
-          ...(proxyUrl !== undefined ? { proxyUrl } : {}),
-          ...(fallbackProxyUrls !== undefined ? { fallbackProxyUrls } : {}),
-        }))
       }
-    }
-
-    const headers: Record<string, string> = { authorization: authHeader }
-    if (fetchImpl !== undefined) {
-      await downloadGatewayWithFetchImpl({
-        fetchImpl, url, dest, headers, timeoutMs: timeouts.downloadMs, maxBytes: MAX_DOWNLOAD_BYTES, signal,
+      const res = await fetchBrokerReleaseHttp({
+        url, headers, timeoutMs: timeouts.downloadMs,
+        idleTimeoutMs: Math.min(timeouts.downloadIdleMs, timeouts.downloadMs),
+        maxRetries: 2, retryDelayMs: 2_000, maxBytes: MAX_DOWNLOAD_BYTES, signal,
+        ...(proxyUrl !== undefined && proxyUrl !== '' ? { proxyUrl } : {}),
+        ...(fallbackProxyUrls !== undefined && fallbackProxyUrls.length > 0 ? { fallbackProxyUrls } : {}),
       })
-      return
+      if (res.status < 200 || res.status >= 300) throw new Error(`GET ${url} returned HTTP ${res.status}`)
+      signal.throwIfAborted()
+      await writeFile(dest, res.body, { mode: 0o600 })
+    } catch (error) {
+      throw new Error(redactDirectDownloadError(describeError(error), {
+        ...(token !== undefined ? { token } : {}),
+        ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+        ...(fallbackProxyUrls !== undefined ? { fallbackProxyUrls } : {}),
+      }))
     }
-    await downloadToFile(url, dest, {
-      headers,
-      ...(options.ca !== undefined ? { ca: options.ca } : {}),
-      timeoutMs: timeouts.downloadMs,
-      maxBytes: MAX_DOWNLOAD_BYTES,
-      signal,
-    })
   }
 
   async function downloadArtifacts(state: UpdateState, signal: AbortSignal): Promise<{
@@ -341,53 +276,15 @@ export function createUpdater(options: UpdaterOptions): Updater {
     const tgzPath = join(dir, 'artifact.tgz')
     const sigPath = join(dir, 'artifact.manifest.sig')
 
-    if (state.direct !== undefined) {
-      const directOpts = {
-        direct: {
-          ...(state.direct.proxyUrl !== undefined ? { proxyUrl: state.direct.proxyUrl } : {}),
-        },
-      }
-      try {
-        // 先顺序下载极小的 manifest 与 sig，再下载大体积 tgz，避免三路并发打满低速 DERP 代理。
-        await downloadOne(state.direct.manifestUrl, manifestPath, signal, directOpts)
-        await downloadOne(state.direct.sigUrl, sigPath, signal, directOpts)
-        await downloadOne(state.direct.tgzUrl, tgzPath, signal, directOpts)
-      } catch (error) {
-        throw new UpdateStepError('downloading', `direct download failed: ${describeError(error)}`)
-      }
-      const manifestBytes = await readFile(manifestPath)
-      const sig = (await readFile(sigPath, 'utf8')).trim()
-      return { tgzPath, manifestBytes, sig }
-    }
-
-    if (options.gatewayUrl.trim() === '') {
-      throw new UpdateStepError('downloading', 'gatewayUrl is not configured; use direct release update')
-    }
-
-    // 先取 manifest 定版本，再按 version + platform 取 tgz/sig，避免中途有新制品上传时三件对不上。
-    const initial = brokerArtifactUrls(options.gatewayUrl, state.version, localPlatform)
     try {
-      await downloadOne(initial.manifest, manifestPath, signal)
+      // 先顺序下载极小的 manifest 与 sig，再下载大体积 tgz，避免三路并发打满低速 DERP 代理。
+      await downloadOne(state.direct.manifestUrl, manifestPath, signal, state.direct.proxyUrl)
+      await downloadOne(state.direct.sigUrl, sigPath, signal, state.direct.proxyUrl)
+      await downloadOne(state.direct.tgzUrl, tgzPath, signal, state.direct.proxyUrl)
     } catch (error) {
-      throw new UpdateStepError('downloading', `download failed: ${describeError(error)}`)
+      throw new UpdateStepError('downloading', `direct download failed: ${describeError(error)}`)
     }
-
-    let manifestBytes: Buffer
-    try {
-      manifestBytes = await readFile(manifestPath)
-      const parsed = artifactManifestSchema.safeParse(
-        JSON.parse(manifestBytes.toString('utf8')) as unknown,
-      )
-      if (!parsed.success) {
-        throw new UpdateStepError('downloading', 'manifest is not a valid artifact manifest')
-      }
-      const urls = brokerArtifactUrls(options.gatewayUrl, parsed.data.version, localPlatform)
-      await Promise.all([downloadOne(urls.tgz, tgzPath, signal), downloadOne(urls.sig, sigPath, signal)])
-    } catch (error) {
-      if (error instanceof UpdateStepError) throw error
-      throw new UpdateStepError('downloading', `download failed: ${describeError(error)}`)
-    }
-
+    const manifestBytes = await readFile(manifestPath)
     const sig = (await readFile(sigPath, 'utf8')).trim()
     return { tgzPath, manifestBytes, sig }
   }
@@ -590,12 +487,12 @@ export function createUpdater(options: UpdaterOptions): Updater {
     }
   }
 
-  function startWithState(input: StartUpdateInput, direct?: BrokerDirectUpdateBody, directOpts?: StartDirectUpdateOptions): StartUpdateResult {
+  function startDirect(direct: BrokerDirectUpdateBody, directOpts?: StartDirectUpdateOptions): StartUpdateResult {
     if (current !== null) {
-      if (!current.finished && current.updateId === input.updateId) return 'duplicate'
+      if (!current.finished && current.updateId === direct.updateId) return 'duplicate'
       throw new UpdateInProgressError(current.updateId)
     }
-    if (!VERSION_PATTERN.test(input.version)) throw new UpdateInvalidError(`invalid update version: ${input.version}`)
+    if (!VERSION_PATTERN.test(direct.version)) throw new UpdateInvalidError(`invalid update version: ${direct.version}`)
     try {
       let existingTxn = readTxn(options.root)
       if (existingTxn !== null && existingTxn.phase === 'prepared' && tryReclaimStalePrepared()) {
@@ -609,23 +506,23 @@ export function createUpdater(options: UpdaterOptions): Updater {
     const from = getCurrentRef(options.root)
     if (from === null) throw new UpdateInvalidError('cannot determine current release (no current symlink)')
     const fromVersion = resolveEffectiveCurrentVersion(options.currentVersion, from, getBrokerVersion)
-    const allowDowngrade = input.allowDowngrade === true || direct?.allowDowngrade === true
-    const expectedFromVersion = direct?.expectedFromVersion ?? input.expectedFromVersion
+    const allowDowngrade = direct.allowDowngrade === true
+    const expectedFromVersion = direct.expectedFromVersion
     evaluateIncomingUpdateGuard({
-      currentVersion: fromVersion, targetVersion: input.version, allowDowngrade, switchGuard, nowMs: now().getTime(),
+      currentVersion: fromVersion, targetVersion: direct.version, allowDowngrade, switchGuard, nowMs: now().getTime(),
       ...(expectedFromVersion !== undefined ? { expectedFromVersion } : {}),
       ...(options.switchCooldownMs !== undefined ? { cooldownMs: options.switchCooldownMs } : {}),
     })
-    const to = artifactRef(input.version)
+    const to = artifactRef(direct.version)
     const state: UpdateState = {
-      updateId: input.updateId, version: input.version, from, fromVersion, to, phase: 'prepared', finished: false, hostAgentDrained: false,
+      updateId: direct.updateId, version: direct.version, from, fromVersion, to, phase: 'prepared', finished: false, hostAgentDrained: false,
+      direct,
       ...(allowDowngrade ? { allowDowngrade: true } : {}),
-      ...(direct !== undefined ? { direct } : {}),
       ...(directOpts?.deferIfHostBusy === true ? { deferIfHostBusy: true } : {}),
       ...(directOpts?.onDeferred !== undefined ? { onDeferred: directOpts.onDeferred } : {}),
     }
     try {
-      prepareSwitch({ root: options.root, from, to, txnId: input.updateId, meta: { updateId: input.updateId, version: input.version } })
+      prepareSwitch({ root: options.root, from, to, txnId: direct.updateId, meta: { updateId: direct.updateId, version: direct.version } })
     } catch (error) {
       if (error instanceof TxnInProgressError) throw new UpdateInProgressError(error.existing.txnId)
       throw new UpdateInvalidError(`cannot prepare update transaction: ${describeError(error)}`)
@@ -636,8 +533,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
   }
 
   return {
-    start: input => startWithState(input),
-    startDirect: (input, opts) => startWithState({ updateId: input.updateId, version: input.version }, input, opts),
+    startDirect,
     isUpdating: () => current !== null && !current.finished,
     activeUpdateId: () => (current !== null && !current.finished ? current.updateId : null),
   }
