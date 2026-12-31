@@ -258,6 +258,7 @@ export function ChatInteractionDock({
       {focusedSlot?.kind === 'plan' && plan !== undefined ? (
         <div className="cdock">
           <PlanCard
+            key={plan.request.requestId}
             request={plan.request}
             disabled={offline || !synced}
             submitting={submittingPlan === plan.request.requestId}
@@ -270,6 +271,7 @@ export function ChatInteractionDock({
       {focusedSlot?.kind === 'proposal' && proposal !== undefined ? (
         <div className="cdock">
           <ProposalCard
+            key={proposal.request.requestId}
             request={proposal.request}
             engineLabel={KIND_LABEL[engine]}
             features={features}
@@ -282,13 +284,15 @@ export function ChatInteractionDock({
         </div>
       ) : null}
       {focusedSlot?.kind === 'approval' ? (
-        <ApprovalBar
-          approvals={pendingApprovals}
-          disabled={offline || !synced}
-          reconnected={reconnected && synced}
-          submittingRequestId={submittingApproval}
-          onDecide={onDecide}
-        />
+        <div className="cdock">
+          <ApprovalBar
+            approvals={pendingApprovals}
+            disabled={offline || !synced}
+            reconnected={reconnected && synced}
+            submittingRequestId={submittingApproval}
+            onDecide={onDecide}
+          />
+        </div>
       ) : null}
       {focusedSlot === undefined ? (
         expiredProposal !== undefined ? (

@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import WebSocket from 'ws'
 
+import { WorkspaceBotRegistryService } from '../bot/registry.js'
 import { silentLogger } from '../log.js'
 import { generateDeviceIdentity } from '../workspace/crypto.js'
 import { MEMBER_BUNDLE_VERSION } from '../workspace/memberBundle.js'
@@ -157,7 +159,7 @@ describe('createDesktopHost pairing atomicity & polling error separation', () =>
         res.end(
           JSON.stringify({
             status: 'approved',
-            role: 'untrusted',
+            role: 'member',
             snapshot: adminWs.store.getSnapshot(),
             trustKeys: [],
           }),
@@ -172,7 +174,7 @@ describe('createDesktopHost pairing atomicity & polling error separation', () =>
     const peerPort = (peerServer.address() as { port: number }).port
 
     const token = encodePairingToken({
-      v: 1,
+      v: 2,
       workspaceId: adminWs.workspaceId,
       inviteCode: 'INVITE123456',
       endpoints: [{ host: '127.0.0.1', port: peerPort }],
@@ -216,5 +218,137 @@ describe('createDesktopHost pairing atomicity & polling error separation', () =>
     // Snapshot did not contain the newly generated client identity, so onPersistIdentity wasn't even reached!
     expect(onPersistSpy).not.toHaveBeenCalled()
     expect(generateDeviceIdentity).toBeDefined()
+  })
+
+  it('pushes bots.changed over /ws/ui when NS2 bots.registry syncs or resets after startup and on paired activation', async () => {
+    const { root, webDir, peerRoot } = setupDirs()
+    const { runtime: adminWs } = WorkspaceRuntime.initRoot({
+      root: peerRoot,
+      label: 'admin-node',
+      webPassphrase: 'passphrase-for-test-1234',
+      logger: silentLogger,
+    })
+    cleanups.push(() => adminWs.close())
+
+    const clientIdentity = generateDeviceIdentity()
+    const { snapshot: initialSnap } = await adminWs.approveDevice({
+      deviceId: clientIdentity.deviceId,
+      signPubKey: clientIdentity.sign.pubKey,
+      boxPubKey: clientIdentity.box.pubKey,
+      role: 'member',
+      deviceKind: 'client',
+      label: 'desktop-client',
+    })
+
+    // 1. 预置客户端磁盘旧快照（仅含初始 bot:starhive），模拟冷启后本地 /ws/ui 先连上再发生 NS2 同步
+    const preloaded = WorkspaceRuntime.importSnapshot({
+      root,
+      identity: clientIdentity,
+      snapshot: initialSnap,
+      persistIdentity: false,
+      logger: silentLogger,
+    })
+    preloaded.close()
+
+    const host = await createDesktopHost({
+      root,
+      webDir,
+      version: '0.28.0',
+      desktopSecret: DESKTOP_SECRET,
+      initialIdentity: clientIdentity,
+      logger: silentLogger,
+    })
+    cleanups.push(() => host.close())
+
+    const wsUrl = `ws://127.0.0.1:${host.port}/ws/ui?features=chat.v2,chat.v3,tasks.v1,hostAgent.v1,bot.v1`
+    const ws = new WebSocket(wsUrl, {
+      headers: {
+        cookie: `starhive_desktop_session=${DESKTOP_SECRET}`,
+        origin: host.origin,
+      },
+    })
+    cleanups.push(() => {
+      ws.close()
+    })
+
+    const receivedFrames: Array<Record<string, unknown>> = []
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve())
+      ws.once('error', reject)
+    })
+    ws.on('message', raw => {
+      receivedFrames.push(JSON.parse(raw.toString()) as Record<string, unknown>)
+    })
+
+    const waitForBotsChangedWith = async (botId: string): Promise<void> => {
+      await vi.waitFor(() => {
+        const hit = receivedFrames.some(
+          frame =>
+            frame.t === 'evt' &&
+            frame.op === 'bots.changed' &&
+            Array.isArray((frame.body as { bots?: Array<{ id: string }> } | undefined)?.bots) &&
+            (frame.body as { bots: Array<{ id: string }> }).bots.some(b => b.id === botId),
+        )
+        expect(hit).toBe(true)
+      })
+    }
+
+    // 2. 远端节点新增 Scenario Bot 并通过 NS2 sync.delta 同步到 desktopHost
+    const adminBots = new WorkspaceBotRegistryService(adminWs)
+    await adminBots.upsertBot({
+      id: 'bot:scn_mind_journal',
+      kind: 'scenario',
+      name: '灵感随记',
+      avatar: '📓',
+      hostDeviceId: adminWs.deviceId,
+    })
+    const delta = adminWs.store.exportEntriesByKeys('ns2', ['bots.registry'])
+    await host.getWorkspaceRuntime()!.handleSyncMessage(adminWs.deviceId, {
+      type: 'sync.delta',
+      workspaceId: adminWs.workspaceId,
+      delta,
+    })
+    await waitForBotsChangedWith('bot:scn_mind_journal')
+
+    // 3. 模拟 onSnapshotReset（全量快照重置）后仍可广播最新 bots.changed
+    await adminBots.upsertBot({
+      id: 'bot:scn_snapshot_reset',
+      kind: 'scenario',
+      name: '快照重置验证',
+      hostDeviceId: adminWs.deviceId,
+    })
+    const desktopRt = host.getWorkspaceRuntime()!
+    const syncEngine = desktopRt.syncEngine as unknown as {
+      pendingSnapshotReqPeers: Map<string, number>
+    }
+    syncEngine.pendingSnapshotReqPeers.set(adminWs.deviceId, Date.now() + 60_000)
+    await desktopRt.handleSyncMessage(adminWs.deviceId, {
+      type: 'sync.snapshotRes',
+      workspaceId: adminWs.workspaceId,
+      snapshot: adminWs.store.getSnapshot(),
+    })
+    await waitForBotsChangedWith('bot:scn_snapshot_reset')
+
+    // 4. 模拟通过 import-bundle 热激活新工作区后主动推送 bots.changed
+    await adminBots.upsertBot({
+      id: 'bot:scn_bundle_hot',
+      kind: 'scenario',
+      name: '热导入同步验证',
+      hostDeviceId: adminWs.deviceId,
+    })
+    const bundleRes = await fetch(`${host.origin}/api/desktop/pair/import-bundle`, {
+      method: 'POST',
+      headers: authedHeaders(host.origin),
+      body: JSON.stringify({
+        bundleJson: JSON.stringify({
+          version: MEMBER_BUNDLE_VERSION,
+          identity: clientIdentity,
+          snapshot: adminWs.store.getSnapshot(),
+          trustKeys: [],
+        }),
+      }),
+    })
+    expect(bundleRes.status).toBe(200)
+    await waitForBotsChangedWith('bot:scn_bundle_hot')
   })
 })

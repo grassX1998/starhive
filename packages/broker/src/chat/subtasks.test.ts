@@ -32,7 +32,7 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
       await ensureChatDir(root, parentChatId)
       await writeChatMeta(root, {
         chatId: parentChatId,
-        engine: 'claude',
+        engine: 'agy',
         cwd: projectA,
         mode: 'default',
         title: '主任务 A',
@@ -72,9 +72,6 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
         },
         env: {},
         setupScriptTimeoutMs: 5000,
-        systemEnginesAllowed: () => true,
-        lazyEventsAllowed: () => true,
-        tasksAllowed: () => true,
         notifyChatsChanged: vi.fn(),
         runtimes: new Map(),
         listSummaryCache: new Map(),
@@ -239,10 +236,15 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
         expect(detailRes.summary.parentTask?.parent.chatId).toBe(parentChatId)
         expect(detailRes.changedFiles).toEqual(['src/sdk.ts'])
 
-        // 父任务 meta.json 已落盘出边，且只包含 1 条去重后的 Subtask
+        // 父任务 meta.json 已落盘出边，且只包含 1 条去重后的 Subtask；子任务写入隔离 orchestrator
         const updatedParent = await readChatMeta(root, parentChatId)
         expect(updatedParent?.subtasks).toHaveLength(1)
         expect(updatedParent?.subtasks?.[0]?.target.chatId).toBe(childChatId)
+        const childMeta = await readChatMeta(root, childChatId)
+        expect(childMeta?.orchestrator).toMatchObject({
+          hostId: `subtask:${parentChatId}`,
+        })
+        expect(childMeta?.orchestrator?.botId).toBeUndefined()
 
         // 原始首条 prompt + 一次 send_to_subtask 共发送两次
         expect(sentToHost.filter(item => item.chatId === childChatId)).toHaveLength(2)
@@ -330,7 +332,7 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
       await ensureChatDir(root, parentChatId)
       await writeChatMeta(root, {
         chatId: parentChatId,
-        engine: 'claude',
+        engine: 'agy',
         cwd: projectA,
         mode: 'default',
         title: '主任务管理子任务',
@@ -389,10 +391,6 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
         env: {},
         setupScriptTimeoutMs: 5000,
         archiveRemoteCheckTimeoutMs: 500,
-        systemEnginesAllowed: () => true,
-        lazyEventsAllowed: () => true,
-        // 故意设为 false 验证 Zero-Hub / 未协商网关场景下 subtask.archive 依然可用
-        tasksAllowed: () => false,
         onChatInterrupt,
         notifyChatsChanged: vi.fn(),
         runtimes,
@@ -813,7 +811,7 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
       await ensureChatDir(root, localChildId)
       await writeChatMeta(root, {
         chatId: parentChatId,
-        engine: 'claude',
+        engine: 'agy',
         cwd: wtParent,
         mode: 'default',
         title: '主任务',
@@ -847,7 +845,7 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
       })
       await writeChatMeta(root, {
         chatId: localChildId,
-        engine: 'claude',
+        engine: 'agy',
         cwd: wtLocalChild,
         mode: 'default',
         title: '本地子任务',
@@ -916,9 +914,6 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
         env: {},
         setupScriptTimeoutMs: 5000,
         archiveRemoteCheckTimeoutMs: 500,
-        systemEnginesAllowed: () => true,
-        lazyEventsAllowed: () => true,
-        tasksAllowed: () => true,
         notifyChatsChanged: vi.fn(),
         runtimes: new Map(),
         listSummaryCache: new Map(),

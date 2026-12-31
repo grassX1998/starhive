@@ -309,7 +309,7 @@ describe('chat.lazy.v1 前端懒加载与缓存', () => {
     const inputRef = makeBlobRef('in-blob', '{"Path":"x.ts"}')
     const outputRef = makeBlobRef('out-blob', 'very long output')
 
-    let state = createChatState({ deviceId: 'd-1', chatId: 'c-1', engine: 'claude', mode: 'default' })
+    let state = createChatState({ deviceId: 'd-1', chatId: 'c-1', engine: 'agy', mode: 'default' })
     const events: Array<{ seq: number; event: ChatStreamEvent }> = [
       { seq: 1, event: { type: 'reasoning_start', blockId: 'b1' } },
       { seq: 2, event: { type: 'reasoning_end', blockId: 'b1', durationMs: 3200, textRef } },

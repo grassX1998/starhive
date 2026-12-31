@@ -4,12 +4,11 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  realpathSync,
   renameSync,
   statSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 
 import {
   sudoAuditEntrySchema,
@@ -23,9 +22,37 @@ import {
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { redactUrlCredentials } from '../shared/redact.js'
 import {
-  collectCanonicalSensitiveRootsSync,
+  isInsideSensitiveRoot,
   resolveWithNearestExistingRealpathSync,
 } from '../shared/sensitivePaths.js'
+import {
+  collectSudoProtectedDirs,
+  SENSITIVE_RELATIVE_PATH_SEGMENTS,
+} from './protectedPaths.js'
+import {
+  evaluateRemoteStructuredPolicy,
+  isLegacyUnrestrictedRemoteBlocked,
+  matchesAllowedCommand,
+  resolveEffectiveRemoteProfile,
+} from './remoteRules.js'
+
+export {
+  brokerMacosAuthDir,
+  brokerMacosAuthTokenPath,
+  brokerSystemdAuthDropInDir,
+  brokerSystemdAuthDropInPath,
+  DEFAULT_BROKER_LAUNCHD_PLIST_PATH,
+  DEFAULT_SUDOD_AUDIT_DIR,
+  DEFAULT_SUDOD_AUDIT_PATH,
+  DEFAULT_SUDOD_AUTH_TOKEN_PATH,
+  DEFAULT_SUDOD_CONFIG_DIR,
+  DEFAULT_SUDOD_LAUNCHD_PLIST_PATH,
+  DEFAULT_SUDOD_POLICY_PATH,
+  DEFAULT_SUDOD_SYSTEMD_DROPIN_DIR,
+  DEFAULT_SUDOD_SYSTEMD_UNIT_PATH,
+  ETC_SUDOERS_DIR,
+  ETC_SUDOERS_PATH,
+} from './protectedPaths.js'
 
 export const DEFAULT_SUDO_TIMEOUT_MS = 60_000
 export const DEFAULT_SUDO_MAX_TIMEOUT_MS = 300_000
@@ -33,7 +60,8 @@ const AUDIT_MAX_BYTES = 5 * 1024 * 1024
 
 export const DEFAULT_SUDO_POLICY: SudoPolicy = {
   enabled: false,
-  allowRemote: true,
+  allowRemote: false,
+  remoteProfile: 'none',
   defaultTimeoutMs: DEFAULT_SUDO_TIMEOUT_MS,
   maxTimeoutMs: DEFAULT_SUDO_MAX_TIMEOUT_MS,
 }
@@ -46,8 +74,7 @@ export function sudoAuditFilePath(root: string): string {
   return join(resolve(root), 'state', 'sudo-audit.jsonl')
 }
 
-export function loadSudoPolicy(root: string): SudoPolicy {
-  const filePath = sudoPolicyFilePath(root)
+export function loadSudoPolicyFromFile(filePath: string): SudoPolicy {
   if (!existsSync(filePath)) return { ...DEFAULT_SUDO_POLICY }
   try {
     const raw = JSON.parse(readFileSync(filePath, 'utf8')) as unknown
@@ -64,12 +91,19 @@ export function loadSudoPolicy(root: string): SudoPolicy {
   return { ...DEFAULT_SUDO_POLICY }
 }
 
-export function saveSudoPolicy(root: string, policy: SudoPolicy): SudoPolicy {
+export function loadSudoPolicy(root: string): SudoPolicy {
+  return loadSudoPolicyFromFile(sudoPolicyFilePath(root))
+}
+
+export function saveSudoPolicyToFile(filePath: string, policy: SudoPolicy, mode = 0o600): SudoPolicy {
   const validated = sudoPolicySchema.parse(policy)
-  const filePath = sudoPolicyFilePath(root)
   mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 })
-  atomicWriteJsonSync(filePath, validated, 0o600)
+  atomicWriteJsonSync(filePath, validated, mode)
   return validated
+}
+
+export function saveSudoPolicy(root: string, policy: SudoPolicy): SudoPolicy {
+  return saveSudoPolicyToFile(sudoPolicyFilePath(root), policy, 0o600)
 }
 
 export function summarizeSudoPolicy(policy: SudoPolicy): SudoPolicySummary {
@@ -78,6 +112,10 @@ export function summarizeSudoPolicy(policy: SudoPolicy): SudoPolicySummary {
   return {
     allowedCommandsCount: policy.allowedCommands?.length ?? 0,
     deniedPatternsCount: policy.deniedPatterns?.length ?? 0,
+    remoteProfile: resolveEffectiveRemoteProfile(policy),
+    remoteRulesCount: policy.remoteRules?.length ?? 0,
+    remoteAllowedServicesCount: policy.remoteAllowedServices?.length ?? 0,
+    legacyUnrestrictedRemoteBlocked: isLegacyUnrestrictedRemoteBlocked(policy),
     defaultTimeoutMs,
     maxTimeoutMs,
   }
@@ -102,94 +140,8 @@ export function redactSudoText(input: string): string {
 export interface PolicyEvaluation {
   allowed: boolean
   reason?: string
-}
-
-const TRUSTED_SYSTEM_BIN_DIRS = [
-  '/usr/local/sbin',
-  '/usr/local/bin',
-  '/usr/sbin',
-  '/usr/bin',
-  '/sbin',
-  '/bin',
-] as const
-
-/** 系统二进制符号链接允许解析到的受信任系统目录（如 Ubuntu uutils `/usr/lib/cargo/bin/coreutils/*`、`/usr/libexec/*`）。 */
-const TRUSTED_SYSTEM_REALPATH_DIRS = [
-  ...TRUSTED_SYSTEM_BIN_DIRS,
-  '/usr/lib',
-  '/usr/libexec',
-  '/lib',
-] as const
-
-function hasPathSeparator(value: string): boolean {
-  return value.includes('/') || value.includes('\\')
-}
-
-function matchTrustedDir(filePath: string, dirs: readonly string[]): string | null {
-  const norm = resolve(filePath)
-  for (const dir of dirs) {
-    if (norm.startsWith(`${dir}/`)) return dir
-  }
-  return null
-}
-
-function isNonUserWritablePath(targetPath: string, requireRegularFile: boolean): boolean {
-  try {
-    const st = statSync(targetPath)
-    if (requireRegularFile && !st.isFile()) return false
-    if (!requireRegularFile && !st.isDirectory()) return false
-    // 必须归属 root（uid=0），且禁止 group/other 写权限，防止非特权用户篡改可执行文件或其父目录。
-    if (st.uid !== 0) return false
-    if ((st.mode & 0o022) !== 0) return false
-    return true
-  } catch {
-    return false
-  }
-}
-
-function areAncestorsNonUserWritable(filePath: string, rootDir: string): boolean {
-  let cur = dirname(resolve(filePath))
-  while (true) {
-    if (!isNonUserWritablePath(cur, false)) return false
-    if (cur === rootDir) return true
-    const parent = dirname(cur)
-    if (parent === cur) return false
-    cur = parent
-  }
-}
-
-function isTrustedAbsoluteExecutable(bin: string, allowedItem: string): boolean {
-  if (!isAbsolute(bin) || !isAbsolute(allowedItem)) return false
-  if (matchTrustedDir(bin, TRUSTED_SYSTEM_BIN_DIRS) === null) return false
-  let realBin: string
-  let realItem: string
-  try {
-    realBin = realpathSync(bin)
-    realItem = realpathSync(allowedItem)
-  } catch {
-    return false
-  }
-  if (realBin !== realItem) return false
-  const realRoot = matchTrustedDir(realBin, TRUSTED_SYSTEM_REALPATH_DIRS)
-  if (realRoot === null) return false
-  if (!isNonUserWritablePath(realBin, true)) return false
-  if (!areAncestorsNonUserWritable(realBin, realRoot)) return false
-  if (!isNonUserWritablePath(dirname(resolve(bin)), false)) return false
-  return true
-}
-
-function matchesAllowedCommand(bin: string, allowed: readonly string[]): boolean {
-  if (bin.length === 0) return false
-  for (const item of allowed) {
-    if (!hasPathSeparator(item)) {
-      // 白名单项为裸命令名时，强制要求 bin 不含路径分隔符且严格相等，阻断 /tmp/evil/<cmd> 等 basename 绕过。
-      if (!hasPathSeparator(bin) && bin === item) return true
-      continue
-    }
-    // 白名单项为绝对路径时，对 bin 执行 realpath 校验并限制位于受信任系统目录且非用户可写。
-    if (isTrustedAbsoluteExecutable(bin, item)) return true
-  }
-  return false
+  matchedRule?: string
+  denialCode?: string
 }
 
 function matchesPattern(text: string, pattern: string): boolean {
@@ -206,12 +158,28 @@ function matchesPattern(text: string, pattern: string): boolean {
   return text.includes(pattern)
 }
 
-function isPathInsideAnyDir(candidate: string, stateDirs: readonly string[]): boolean {
+function isFilesystemRoot(p: string): boolean {
+  return dirname(p) === p
+}
+
+function touchesSensitiveDir(
+  candidate: string,
+  stateDirs: readonly string[],
+  forbidAncestors = false,
+  allowRootMountArg = false,
+): boolean {
   const norm = resolve(candidate)
   const real = resolveWithNearestExistingRealpathSync(norm)
+  const skipRootAncestor = allowRootMountArg && isFilesystemRoot(norm) && isFilesystemRoot(real)
   for (const dir of stateDirs) {
-    const prefix = dir.endsWith(sep) ? dir : `${dir}${sep}`
-    if (norm === dir || norm.startsWith(prefix) || real === dir || real.startsWith(prefix)) {
+    if (isInsideSensitiveRoot(dir, norm) || isInsideSensitiveRoot(dir, real)) {
+      return true
+    }
+    if (
+      forbidAncestors &&
+      !skipRootAncestor &&
+      (isInsideSensitiveRoot(norm, dir) || isInsideSensitiveRoot(real, dir))
+    ) {
       return true
     }
   }
@@ -219,9 +187,49 @@ function isPathInsideAnyDir(candidate: string, stateDirs: readonly string[]): bo
 }
 
 function expandHomePrefix(token: string, home: string): string {
-  if (token === '~') return home
+  if (token === '~' || token === '$HOME' || token === '${HOME}') return home
   if (token.startsWith('~/')) return join(home, token.slice(2))
+  if (token.startsWith('$HOME/')) return join(home, token.slice('$HOME/'.length))
+  if (token.startsWith('${HOME}/')) return join(home, token.slice('${HOME}/'.length))
   return token
+}
+
+/** 切目录/改根/改仓库根目录类旗标（提取目标目录加入 `candidateCwds` 并在多基址下校验）。 */
+const CHANGE_DIR_FLAGS = new Set([
+  '-C',
+  '--directory',
+  '--chdir',
+  '-D',
+  '--root',
+  '--prefix',
+  '--git-dir',
+  '--work-tree',
+])
+
+const ATTACHED_CHANGE_DIR_PREFIXES = ['-C', '-D'] as const
+
+function extractChangeDirTarget(rawTokens: readonly string[], index: number): string | null {
+  const raw = rawTokens[index]!
+  if (raw === 'cd' && index + 1 < rawTokens.length) {
+    const next = rawTokens[index + 1]!
+    return next.startsWith('-') ? null : next
+  }
+  if (CHANGE_DIR_FLAGS.has(raw) && index + 1 < rawTokens.length) {
+    return rawTokens[index + 1]!
+  }
+  const eqIdx = raw.indexOf('=')
+  if (eqIdx > 0 && eqIdx < raw.length - 1) {
+    const flag = raw.slice(0, eqIdx)
+    if (CHANGE_DIR_FLAGS.has(flag)) {
+      return raw.slice(eqIdx + 1)
+    }
+  }
+  for (const prefix of ATTACHED_CHANGE_DIR_PREFIXES) {
+    if (raw.startsWith(prefix) && raw.length > prefix.length) {
+      return raw.slice(prefix.length)
+    }
+  }
+  return null
 }
 
 function extractPathCandidatesFromArg(arg: string): string[] {
@@ -231,6 +239,10 @@ function extractPathCandidatesFromArg(arg: string): string[] {
   const eqIdx = trimmed.indexOf('=')
   if (eqIdx > 0 && eqIdx < trimmed.length - 1) {
     out.push(trimmed.slice(eqIdx + 1))
+  }
+  // 拆解短选项粘连形式（如 -C/、-f/etc/starhive-sudod/auth.token、-D/var/log/starhive-sudod）
+  if (/^-[A-Za-z].+/.test(trimmed) && (trimmed.includes('/') || trimmed.includes('..') || trimmed.includes('~'))) {
+    out.push(trimmed.slice(2))
   }
   if (!trimmed.startsWith('-') || trimmed.includes('/') || trimmed.includes('..')) {
     out.push(trimmed)
@@ -277,14 +289,24 @@ function tokenizeShellCommand(shell: string): string[] {
   return tokens
 }
 
-function commandTextReferencesDir(commandText: string, dir: string): boolean {
-  let idx = commandText.indexOf(dir)
+function commandTextReferencesSegment(commandText: string, segment: string, requireLeadingBoundary: boolean): boolean {
+  let idx = commandText.indexOf(segment)
   while (idx !== -1) {
-    const after = commandText[idx + dir.length]
-    if (after === undefined || after === sep || after === '/' || /[\s"'`;&|<>)=:]/.test(after)) {
-      return true
-    }
-    idx = commandText.indexOf(dir, idx + 1)
+    const before = idx > 0 ? commandText[idx - 1] : undefined
+    const after = commandText[idx + segment.length]
+    const leadingOk =
+      !requireLeadingBoundary ||
+      before === undefined ||
+      before === sep ||
+      before === '/' ||
+      /[\s"'`;&|<>)=:]/.test(before)
+    const trailingOk =
+      after === undefined ||
+      after === sep ||
+      after === '/' ||
+      /[\s"'`;&|<>)=:]/.test(after)
+    if (leadingOk && trailingOk) return true
+    idx = commandText.indexOf(segment, idx + 1)
   }
   return false
 }
@@ -294,12 +316,17 @@ function referencesSensitiveDir(
   commandText: string,
   stateDirs: readonly string[],
   home: string,
+  allowRootMountArg: boolean,
 ): boolean {
   for (const dir of stateDirs) {
-    if (commandTextReferencesDir(commandText, dir)) return true
+    if (commandTextReferencesSegment(commandText, dir, false)) return true
   }
+  for (const relSeg of SENSITIVE_RELATIVE_PATH_SEGMENTS) {
+    if (commandTextReferencesSegment(commandText, relSeg, true)) return true
+  }
+
   const baseCwd = req.cwd !== undefined ? resolve(req.cwd) : process.cwd()
-  if (req.cwd !== undefined && isPathInsideAnyDir(baseCwd, stateDirs)) {
+  if (req.cwd !== undefined && touchesSensitiveDir(baseCwd, stateDirs, false, false)) {
     return true
   }
 
@@ -309,35 +336,58 @@ function referencesSensitiveDir(
 
   for (let i = 0; i < rawTokens.length; i += 1) {
     const raw = rawTokens[i]!
-    if (raw === 'cd' && i + 1 < rawTokens.length) {
-      const nextDir = expandHomePrefix(rawTokens[i + 1]!, home)
-      if (nextDir.length > 0 && !nextDir.startsWith('-')) {
+    const changeDirTarget = extractChangeDirTarget(rawTokens, i)
+    if (changeDirTarget !== null) {
+      const nextDir = expandHomePrefix(changeDirTarget, home)
+      if (nextDir.length > 0) {
         for (const cwd of [...candidateCwds]) {
           const resolvedDir = resolve(cwd, nextDir)
-          if (isPathInsideAnyDir(resolvedDir, stateDirs)) return true
+          // 切目录目标本身不得指向敏感目录或其祖先（包括 `/`）
+          if (touchesSensitiveDir(resolvedDir, stateDirs, raw !== 'cd', false)) return true
           if (!candidateCwds.includes(resolvedDir)) candidateCwds.push(resolvedDir)
         }
       }
     }
+
     for (const candidate of extractPathCandidatesFromArg(raw)) {
       const expanded = expandHomePrefix(candidate, home)
       if (expanded.length === 0) continue
+      const isBareRoot = expanded === '/'
       for (const cwd of candidateCwds) {
         const resolved = resolve(cwd, expanded)
-        if (isPathInsideAnyDir(resolved, stateDirs)) return true
+        if (touchesSensitiveDir(resolved, stateDirs, true, allowRootMountArg && isBareRoot)) {
+          return true
+        }
+      }
+      // 强制隐式 `/` 基址校验：阻断相对路径配合任意切目录参数（如 `tar -C / ... etc/starhive-sudod/sudo-policy.json`）绕过
+      if (!expanded.startsWith('/')) {
+        const resolvedFromRoot = resolve('/', expanded)
+        if (!isFilesystemRoot(resolvedFromRoot) && touchesSensitiveDir(resolvedFromRoot, stateDirs, true, false)) {
+          return true
+        }
+        // 隐式 `home` 基址内部校验：阻断相对 home 敏感路径（如 `.local/share/starhive-broker2/state/...`）
+        const resolvedFromHome = resolve(home, expanded)
+        if (touchesSensitiveDir(resolvedFromHome, stateDirs, false, false)) {
+          return true
+        }
       }
     }
   }
   return false
 }
 
+function isLocalBenignRootMountCommand(req: SudoExecRequest): boolean {
+  if (req.argv === undefined || req.argv.length === 0) return false
+  return matchesAllowedCommand(req.argv[0]!, ['df', '/usr/bin/df', '/bin/df'])
+}
+
 /**
- * 在目标节点评估本地策略：
+ * 在目标节点评估本地/远程策略：
  * 1. 必须已显式开启 `enabled: true`；
- * 2. 远端调用必须满足 `allowRemote: true`；
- * 3. 禁止借 sudo 访问 `<brokerRoot>/state`、`~/.local/share/starhive-net`、`~/.config/starhive-hub` 等敏感凭据目录（按 `req.cwd` 与 realpath 解析类路径参数）；
- * 4. 若配置了 `allowedCommands` 白名单，则拒绝 `--shell` 并校验可执行文件名；
- * 5. 若命中 `deniedPatterns`，直接拒绝。
+ * 2. 远端调用默认拒绝（`allowRemote` 默认 `false`），开启后强制校验结构化白名单（`remoteProfile` / `remoteRules`），空白名单 Fail-Closed；
+ * 3. 多基址（含隐式 `'/'` 与 `home`）敏感目录护栏，阻断 `<brokerRoot>/state`、`/etc/starhive-sudod`、`/var/log/starhive-sudod`、`10-sudod-auth.conf`、`/etc/sudoers*`、systemd unit/plist、`starhive-net`、`starhive-hub` 及其祖先目录；
+ * 4. 本机若配置了 `allowedCommands` 白名单，拒绝 `--shell` 并校验可执行文件名/受信任绝对路径；
+ * 5. 本机与远程均受 `deniedPatterns` 约束。
  */
 export function evaluateSudoPolicy(
   policy: SudoPolicy,
@@ -345,45 +395,77 @@ export function evaluateSudoPolicy(
   isRemote: boolean,
   brokerRoot: string,
   home: string = homedir(),
+  extraSensitiveDirs: readonly string[] = [],
+  platform: NodeJS.Platform = process.platform,
 ): PolicyEvaluation {
   if (!policy.enabled) {
     return {
       allowed: false,
+      denialCode: 'SUDO_DISABLED',
       reason:
-        '当前节点未启用免密 sudo（enabled=false）。请在该节点终端运行：sudo node <root>/current/main.mjs sudo setup',
+        '当前节点未启用免密 sudo（enabled=false）。请在该节点终端运行：sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo setup',
     }
   }
   if (isRemote && !policy.allowRemote) {
     return {
       allowed: false,
-      reason: '目标节点已配置为仅允许本机执行 sudo（allowRemote=false），拒绝远程调用',
+      denialCode: 'REMOTE_DISABLED',
+      reason:
+        '目标节点已配置为仅允许本机执行 sudo（allowRemote=false），拒绝远程调用。如需启用受控远程白名单，请在目标节点运行：sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo setup --allow-remote --remote-profile readonly-diag',
     }
+  }
+
+  let matchedRule: string | undefined
+  let allowRootMountArg = !isRemote && isLocalBenignRootMountCommand(req)
+
+  if (isRemote) {
+    const remoteDecision = evaluateRemoteStructuredPolicy(policy, req, platform)
+    if (!remoteDecision.allowed) {
+      return {
+        allowed: false,
+        ...(remoteDecision.denialCode !== undefined ? { denialCode: remoteDecision.denialCode } : {}),
+        ...(remoteDecision.reason !== undefined ? { reason: remoteDecision.reason } : {}),
+      }
+    }
+    matchedRule = remoteDecision.matchedRule
+    allowRootMountArg = remoteDecision.allowRootMountArg === true
   }
 
   const commandText = formatSudoCommand(req)
-  const sensitiveDirs = collectCanonicalSensitiveRootsSync(home, [join(resolve(brokerRoot), 'state')])
-  if (referencesSensitiveDir(req, commandText, sensitiveDirs, home)) {
+  const sensitiveDirs = collectSudoProtectedDirs({
+    brokerRoot,
+    brokerHome: home,
+    extraSensitiveDirs,
+  })
+  if (referencesSensitiveDir(req, commandText, sensitiveDirs, home, allowRootMountArg)) {
     return {
       allowed: false,
-      reason: '安全护栏拒绝：禁止通过 sudo 访问 Starhive 敏感凭据目录（<root>/state、starhive-net、starhive-hub）',
+      denialCode: 'SENSITIVE_PATH_FORBIDDEN',
+      reason:
+        '安全护栏拒绝：禁止通过 sudo 访问 Starhive 敏感凭据与策略目录、sudoers、认证 drop-in 或其祖先目录',
     }
   }
 
-  const allowed = policy.allowedCommands
-  if (allowed !== undefined && allowed.length > 0) {
-    if (req.argv === undefined || req.argv.length === 0) {
-      return {
-        allowed: false,
-        reason: '当前节点启用了 allowedCommands 白名单，拒绝 --shell 脚本模式（请使用 -- <cmd> [args...]）',
+  if (!isRemote) {
+    const allowed = policy.allowedCommands
+    if (allowed !== undefined && allowed.length > 0) {
+      if (req.argv === undefined || req.argv.length === 0) {
+        return {
+          allowed: false,
+          denialCode: 'LOCAL_SHELL_FORBIDDEN_WITH_WHITELIST',
+          reason:
+            '当前节点启用了 allowedCommands 白名单，拒绝 --shell 脚本模式（请使用 -- <cmd> [args...]）',
+        }
       }
-    }
-    const bin = req.argv[0] ?? ''
-    const permitted = matchesAllowedCommand(bin, allowed)
-    if (!permitted) {
-      return {
-        allowed: false,
-        reason: `命令 "${bin}" 不在当前节点 allowedCommands 白名单内`,
+      const bin = req.argv[0] ?? ''
+      if (!matchesAllowedCommand(bin, allowed)) {
+        return {
+          allowed: false,
+          denialCode: 'LOCAL_COMMAND_NOT_ALLOWED',
+          reason: `命令 "${bin}" 不在当前节点 allowedCommands 白名单内`,
+        }
       }
+      matchedRule = `local-whitelist:${bin}`
     }
   }
 
@@ -393,18 +475,21 @@ export function evaluateSudoPolicy(
       if (matchesPattern(commandText, pattern)) {
         return {
           allowed: false,
+          denialCode: 'DENIED_PATTERN',
           reason: `命令命中当前节点拒绝模式 "${pattern}"`,
         }
       }
     }
   }
 
-  return { allowed: true }
+  return {
+    allowed: true,
+    ...(matchedRule !== undefined ? { matchedRule } : {}),
+  }
 }
 
-/** 强制追加脱敏后的审计记录至 `<root>/state/sudo-audit.jsonl`，超限自动轮转。 */
-export function appendSudoAudit(root: string, entry: SudoAuditEntry): void {
-  const filePath = sudoAuditFilePath(root)
+/** 强制追加脱敏后的审计记录至指定文件，超限自动轮转。 */
+export function appendSudoAuditToFile(filePath: string, entry: SudoAuditEntry): void {
   mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 })
   try {
     if (existsSync(filePath) && statSync(filePath).size >= AUDIT_MAX_BYTES) {
@@ -427,9 +512,13 @@ export function appendSudoAudit(root: string, entry: SudoAuditEntry): void {
   }
 }
 
-/** 读取最近 N 条审计记录（按时间倒序返回，最新在前）。 */
-export function readSudoAudit(root: string, limit = 20): SudoAuditEntry[] {
-  const filePath = sudoAuditFilePath(root)
+/** 强制追加脱敏后的审计记录至 `<root>/state/sudo-audit.jsonl`，超限自动轮转。 */
+export function appendSudoAudit(root: string, entry: SudoAuditEntry): void {
+  appendSudoAuditToFile(sudoAuditFilePath(root), entry)
+}
+
+/** 读取指定审计文件最近 N 条记录（按时间倒序返回，最新在前）。 */
+export function readSudoAuditFromFile(filePath: string, limit = 20): SudoAuditEntry[] {
   if (!existsSync(filePath)) return []
   const clamped = Math.max(1, Math.min(200, Math.floor(limit)))
   let text = ''
@@ -449,4 +538,9 @@ export function readSudoAudit(root: string, limit = 20): SudoAuditEntry[] {
     }
   }
   return entries
+}
+
+/** 读取最近 N 条审计记录（按时间倒序返回，最新在前）。 */
+export function readSudoAudit(root: string, limit = 20): SudoAuditEntry[] {
+  return readSudoAuditFromFile(sudoAuditFilePath(root), limit)
 }

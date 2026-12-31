@@ -1,12 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
-import { link, mkdir, open, readFile, readdir, rename, rm, stat, unlink } from 'node:fs/promises'
+import { link, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import {
   CHAT_ENGINES, TASK_INTENTS, TASK_RECYCLE_POLICIES, chatWorktreeSchema, chatTaskWorkspaceSchema,
-  isChatModeFor, isSystemEngine, linkedSubtaskRefSchema, parentTaskLinkSchema, taskOrchestratorRefSchema,
-  type ChatEngine, type LinkedSubtaskRef, type TaskIntent, type TaskRecyclePolicy,
+  defaultChatModeFor, isChatModeFor, isRetiredEngine, linkedSubtaskRefSchema,
+  parentTaskLinkSchema, taskOrchestratorRefSchema,
+  type ChatEngine, type LinkedSubtaskRef, type RetiredEngineName, type TaskIntent, type TaskRecyclePolicy,
 } from '@starhive/protocol'
 
 import { KeyedLock } from '../shared/keyed-lock.js'
@@ -53,7 +54,7 @@ const BROKER_OWNED_META_FIELDS = [
   'authMode',
   'providerId',
   'title',
-  'cronScout', 'cronActionMode', 'deliveryOverride', 'triggerOrigin', 'notifyOn', 'taskIntent', 'recyclePolicy', 'managedMissionId', 'pendingMissionStartAuth', 'missionId', 'findingMeta', 'sourceTrust', 'taintSources', 'stagingDrafts',
+  'cronScout', 'cronActionMode', 'deliveryOverride', 'triggerOrigin', 'notifyOn', 'taskIntent', 'recyclePolicy', 'managedMissionId', 'pendingMissionStartAuth', 'missionId', 'findingMeta', 'blueprintRef', 'sourceTrust', 'taintSources', 'stagingDrafts',
 ] as const
 
 export interface PersistHostMetaOptions {
@@ -272,7 +273,11 @@ export async function withChatMetaLock<T>(
  * `isChatModeFor` 上崩溃。三个托管引擎的形状不变。
  */
 export function serializeChatMeta(meta: ChatMeta): Record<string, unknown> {
-  if (!isSystemEngine(meta.engine)) return { ...meta }
+  if (meta.retiredEngine !== undefined) {
+    const { retiredEngine, ...rest } = meta
+    return { ...rest, engine: retiredEngine }
+  }
+  if (meta.engine !== 'agy') return { ...meta }
   const { engine, ...rest } = meta
   return { ...rest, engineExt: engine }
 }
@@ -294,7 +299,7 @@ export async function writeChatMeta(root: string, meta: ChatMeta): Promise<void>
     const serialized = serializeChatMeta(meta)
     const merged: Record<string, unknown> =
       existing === null ? serialized : { ...existing, ...serialized }
-    if (isSystemEngine(meta.engine)) delete merged.engine
+    if (meta.engine === 'agy') delete merged.engine
     else delete merged.engineExt
     await writeJsonAtomic(paths.metaPath, merged)
   })
@@ -404,7 +409,7 @@ export async function persistHostChatMeta(
     if (hostMeta.planFiles !== undefined) merged.planFiles = hostMeta.planFiles
     if (hostMeta.forkFrom !== undefined) merged.forkFrom = hostMeta.forkFrom
     else delete merged.forkFrom
-    if (isSystemEngine(hostMeta.engine)) {
+    if (hostMeta.engine === 'agy') {
       merged.engineExt = hostMeta.engine
       delete merged.engine
     } else {
@@ -432,9 +437,17 @@ function normalizeMeta(value: unknown): ChatMeta | null {
   for (const key of required) {
     if (typeof record[key] !== 'string' || (record[key] as string).length === 0) return null
   }
-  // A4：系统引擎写在 engineExt；只接受已知引擎（未知引擎的对话跳过）。
-  const engine = record.engine ?? record.engineExt
-  if (typeof engine !== 'string' || !(CHAT_ENGINES as readonly string[]).includes(engine)) {
+  // A4：系统引擎写在 engineExt；已下线引擎（opencode/omo）在 3 天滚动窗口内以只读历史对话保留，其余未知引擎跳过。
+  const rawEngine = record.engine ?? record.engineExt
+  if (typeof rawEngine !== 'string') return null
+  let engine: ChatEngine
+  let retiredEngine: RetiredEngineName | undefined
+  if ((CHAT_ENGINES as readonly string[]).includes(rawEngine)) {
+    engine = rawEngine as ChatEngine
+  } else if (isRetiredEngine(rawEngine)) {
+    engine = 'codex'
+    retiredEngine = rawEngine
+  } else {
     return null
   }
   const baseSeq = typeof record.baseSeq === 'number' ? record.baseSeq : 0
@@ -449,10 +462,16 @@ function normalizeMeta(value: unknown): ChatMeta | null {
     ? record.pendingNativeConfirms.filter((item): item is string => typeof item === 'string')
     : []
   const rawMode = record.mode as string
-  const mode = engine === 'dsh' && !isChatModeFor('dsh', rawMode) ? 'default' : rawMode
+  const mode =
+    retiredEngine !== undefined
+      ? defaultChatModeFor(engine)
+      : !isChatModeFor(engine, rawMode)
+        ? (engine === 'dsh' ? 'default' : defaultChatModeFor(engine))
+        : rawMode
   const meta: ChatMeta = {
     chatId: record.chatId as string,
-    engine: engine as ChatEngine,
+    engine,
+    ...(retiredEngine !== undefined ? { retiredEngine } : {}),
     cwd: record.cwd as string,
     mode,
     createdAt: record.createdAt as string,
@@ -553,8 +572,6 @@ function normalizeMeta(value: unknown): ChatMeta | null {
   if (record.cronScout === true) meta.cronScout = true
   if (record.cronActionMode === 'plan' || record.cronActionMode === 'report_only' || record.cronActionMode === 'task') {
     meta.cronActionMode = record.cronActionMode
-  } else if (record.cronActionMode === 'proposal') {
-    meta.cronActionMode = 'plan'
   }
   if (record.notifyOn === 'terminal' || record.notifyOn === 'every_turn' || record.notifyOn === 'silent') meta.notifyOn = record.notifyOn
   if (record.deliveryOverride !== null && typeof record.deliveryOverride === 'object') meta.deliveryOverride = record.deliveryOverride as ChatMeta['deliveryOverride']
@@ -591,21 +608,6 @@ export async function withFamilyLock<T>(
   return familyLock.run(`${root}::${familyRoot}`, action)
 }
 
-export function opencodeFamilyDir(root: string, familyRoot: string): string {
-  return join(chatPaths(root, familyRoot).dir, 'opencode')
-}
-
-export async function ensureOpencodeFamilyDir(root: string, familyRoot: string): Promise<string> {
-  const dir = opencodeFamilyDir(root, familyRoot)
-  await mkdir(dir, { recursive: true, mode: 0o700 })
-  await Promise.all(
-    ['config', 'data', 'state', 'cache'].map(sub =>
-      mkdir(join(dir, sub), { recursive: true, mode: 0o700 }),
-    ),
-  )
-  return dir
-}
-
 export async function removeChatFiles(root: string, chatId: string): Promise<void> {
   const meta = await readChatMeta(root, chatId)
   const familyRoot = meta?.familyRoot ?? chatId
@@ -619,13 +621,7 @@ export async function removeChatFiles(root: string, chatId: string): Promise<voi
       else throw error
     }
     const removeFiles = async (): Promise<void> => {
-      for (const path of [
-        paths.eventsPath,
-        paths.snapshotPath,
-        paths.metaPath,
-        paths.anchorsPath,
-        `${metaLockPath(paths.metaPath)}.evict`,
-      ]) {
+      for (const path of [paths.eventsPath, paths.snapshotPath, paths.metaPath, paths.anchorsPath, `${metaLockPath(paths.metaPath)}.evict`]) {
         try {
           await unlink(path)
         } catch (error) {
@@ -637,13 +633,7 @@ export async function removeChatFiles(root: string, chatId: string): Promise<voi
     }
     if (dirExists) {
       await withMetaPathLock(paths.metaPath, removeFiles)
-    }
-
-    // OpenCode fork 家族数据：只有当家族内已无任何成员（meta.json）时才清理 <familyRoot>/opencode/。
-    const remaining = await listChatMetas(root)
-    const familyStillActive = remaining.some(item => (item.familyRoot ?? item.chatId) === familyRoot)
-    if (!familyStillActive) {
-      await rm(opencodeFamilyDir(root, familyRoot), { recursive: true, force: true })
+      await rmdir(paths.dir).catch(() => undefined)
     }
   })
 }

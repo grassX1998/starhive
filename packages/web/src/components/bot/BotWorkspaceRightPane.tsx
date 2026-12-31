@@ -1,14 +1,10 @@
 import {
-  cronJobToScenarioFlow,
   filterBotOwnedSubtasks,
   inferBotKindFromId,
   listActiveScenarioBotIdsFromBots,
   type BotDefinition,
   type BotScopedSubtasks,
   type BotUiPageDefinition,
-  type CronJob,
-  type CronJobUpsertInput,
-  type CronRunRecord,
   type DeviceSummary,
   type HostAgentAutoArchivedTask,
   type HostAgentCompressionStats,
@@ -29,13 +25,13 @@ import type { UiConnection } from '../../conn/UiConnection'
 import type { BatchArchiveProgress } from '../hostAgent/batchArchiveMerged'
 import styles from '../hostAgent/HostWorkspace.module.css'
 import { buildTriggerTaskTitleMap } from '../hostAgent/taskTriggerFormat'
-import type { BotOnboardingBridge } from './BotRightCanvasOverview'
-import { BotDefaultOverviewPage } from './display/BotDefaultOverviewPage'
+import { BotDefaultOverviewPage, type BotOnboardingBridge } from './display/BotDefaultOverviewPage'
 import { BotDisplayShell, type BotDisplayTabId } from './display/BotDisplayShell'
 import { useBotDisplayPages } from './display/useBotDisplayPages'
 import { useBotIdeas } from './display/useBotIdeas'
 import { useBotTelemetry } from './display/useBotTelemetry'
 import { createIdeaImageBridge } from './display/useIdeaImages'
+import { buildBotUiHostMeta } from './pages'
 
 export type { BotScopedSubtasks }
 
@@ -50,7 +46,7 @@ export function filterBotDispatchedSubtasks(
   return filterBotOwnedSubtasks(board, {
     botId,
     botKind,
-    ...(allBots !== undefined
+    ...(allBots !== undefined && allBots.length > 0
       ? { listActiveScenarioBotIds: () => listActiveScenarioBotIdsFromBots(allBots) }
       : {}),
   })
@@ -80,10 +76,9 @@ export interface BotWorkspaceRightPaneProps {
   onRequestMemoryInspect?: () => void
   headerActions?: ReactNode
   subtasks: BotScopedSubtasks
+  deemphasizeAlerts?: boolean
   recentAutoArchived?: readonly HostAgentAutoArchivedTask[]
   compression?: HostAgentCompressionStats | undefined
-  crons: readonly CronJob[]
-  recentRuns: readonly CronRunRecord[]
   triggers?: readonly TaskTriggerRecord[]
   triggerRecentRuns?: readonly TaskTriggerRunRecord[]
   triggerTaskMeta?: Readonly<Record<string, TaskTriggerTaskMeta>>
@@ -112,10 +107,6 @@ export interface BotWorkspaceRightPaneProps {
   onOpenSettings?: () => void
   onboarding?: BotOnboardingBridge
   canWrite?: boolean
-  onUpsertCron: (job: CronJobUpsertInput) => Promise<boolean>
-  onToggleCron: (jobId: string, enabled: boolean) => Promise<boolean>
-  onDeleteCron: (jobId: string) => Promise<boolean>
-  onRunCronNow: (jobId: string) => Promise<boolean>
   onUpsertFlow?: (flow: ScenarioFlowUpsertInput) => Promise<boolean>
   onToggleFlow?: (flowId: string, enabled: boolean) => Promise<boolean>
   onDeleteFlow?: (flowId: string) => Promise<boolean>
@@ -146,10 +137,22 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
     [bot.hostDeviceId, scopedProjects],
   )
 
-  const unifiedFlows = useMemo<readonly ScenarioFlow[]>(() => {
-    if (props.flows !== undefined) return props.flows
-    return props.crons.map(job => cronJobToScenarioFlow(job, bot.id, bot.hostDeviceId))
-  }, [bot.hostDeviceId, bot.id, props.crons, props.flows])
+  const loadMission = useMemo(
+    () =>
+      props.connection !== undefined &&
+      props.connection !== null &&
+      props.connectionOpen !== false &&
+      typeof props.connection.scm?.missionGet === 'function'
+        ? (missionChatId: string, targetDeviceId?: string) =>
+            props.connection!.scm.missionGet(targetDeviceId ?? bot.hostDeviceId, missionChatId)
+        : undefined,
+    [bot.hostDeviceId, props.connection, props.connectionOpen],
+  )
+
+  const unifiedFlows = useMemo<readonly ScenarioFlow[]>(
+    () => props.flows ?? [],
+    [props.flows],
+  )
 
   const attentionCount =
     subtasks.decisions.length +
@@ -189,27 +192,23 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
         hostDeviceId: bot.hostDeviceId,
         botId: bot.id,
         ...(hostDeviceHome !== undefined ? { hostHome: hostDeviceHome } : {}),
+        ...(props.onToast !== undefined ? { onNotice: props.onToast } : {}),
       }),
-    [bot.hostDeviceId, bot.id, hostDeviceHome, props.connection],
+    [bot.hostDeviceId, bot.id, hostDeviceHome, props.connection, props.onToast],
   )
 
   const hostMeta = useMemo(
-    () => ({
-      tasks: subtasks.tasks,
-      decisions: subtasks.decisions,
-      confirmations: subtasks.confirmations,
-      flows: unifiedFlows,
-      triggers,
-      devices: devices.map(d => ({
-        deviceId: d.deviceId,
-        hostname: d.hostname,
-        status: d.status,
-        os: d.os,
-        arch: d.arch,
-      })),
-      scopedProjects: scopedProjects.map(p => ({ deviceId: p.deviceId, path: p.path })),
-      memorySummary: props.memorySummary ?? '',
-    }),
+    () =>
+      buildBotUiHostMeta({
+        tasks: subtasks.tasks,
+        decisions: subtasks.decisions,
+        confirmations: subtasks.confirmations,
+        flows: unifiedFlows,
+        triggers,
+        devices,
+        scopedProjects,
+        ...(props.memorySummary !== undefined ? { memorySummary: props.memorySummary } : {}),
+      }),
     [
       devices,
       props.memorySummary,
@@ -223,20 +222,13 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
   )
 
   const resolveFlowName = useCallback(
-    (flowId: string): string | undefined => {
-      const flow = unifiedFlows.find(f => f.id === flowId)
-      if (flow !== undefined) return flow.name
-      const cron = props.crons.find(c => c.id === flowId || `cron_${c.id}` === flowId)
-      return cron?.name
-    },
-    [props.crons, unifiedFlows],
+    (flowId: string): string | undefined => unifiedFlows.find(f => f.id === flowId)?.name,
+    [unifiedFlows],
   )
 
   const handleSandboxRunFlow = useCallback(
-    (flowId: string): Promise<unknown> => {
-      if (props.onRunFlowNow !== undefined) return props.onRunFlowNow(flowId)
-      return props.onRunCronNow(flowId.replace(/^cron_/, ''))
-    },
+    (flowId: string): Promise<unknown> =>
+      props.onRunFlowNow !== undefined ? props.onRunFlowNow(flowId) : Promise.resolve(false),
     [props],
   )
 
@@ -248,6 +240,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
     hostDeviceId: bot.hostDeviceId,
     online,
     canWrite,
+    devices,
     activeTabId,
     onSelectTab: handleSelectTab,
     hostMeta,
@@ -303,10 +296,10 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
             hostName={hostName}
             hostOffline={hostOffline}
             subtasks={subtasks}
+            {...(props.deemphasizeAlerts !== undefined ? { deemphasizeAlerts: props.deemphasizeAlerts } : {})}
             {...(props.recentAutoArchived !== undefined ? { recentAutoArchived: props.recentAutoArchived } : {})}
             unifiedFlows={unifiedFlows}
             flowRuns={props.flowRuns ?? []}
-            crons={props.crons}
             triggers={triggers}
             {...(props.triggerRecentRuns !== undefined ? { triggerRecentRuns: props.triggerRecentRuns } : {})}
             triggerTaskTitles={triggerTaskTitles}
@@ -337,18 +330,9 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
               ? { onCancelTriggersBatch: props.onCancelTriggersBatch }
               : {})}
             onUpsertFlow={props.onUpsertFlow ?? (async () => false)}
-            onToggleFlow={
-              props.onToggleFlow ??
-              ((flowId, enabled) => props.onToggleCron(flowId.replace(/^cron_/, ''), enabled))
-            }
-            onDeleteFlow={
-              props.onDeleteFlow ??
-              (flowId => props.onDeleteCron(flowId.replace(/^cron_/, '')))
-            }
-            onRunFlowNow={
-              props.onRunFlowNow ??
-              (flowId => props.onRunCronNow(flowId.replace(/^cron_/, '')))
-            }
+            onToggleFlow={props.onToggleFlow ?? (async () => false)}
+            onDeleteFlow={props.onDeleteFlow ?? (async () => false)}
+            onRunFlowNow={props.onRunFlowNow ?? (async () => false)}
             {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
             {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
             {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
@@ -359,6 +343,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
             ideasState={ideasState}
             {...(ideaImageBridge !== undefined ? { ideaImageBridge } : {})}
             telemetryState={telemetryState}
+            {...(loadMission !== undefined ? { loadMission } : {})}
           />
         }
       />

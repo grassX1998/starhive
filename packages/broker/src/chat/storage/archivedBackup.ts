@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { cp, lstat, mkdir, readdir, readFile, rename, rm } from 'node:fs/promises'
+import { cp, lstat, mkdir, readdir, readFile, rename, rm, rmdir } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { chatStateDir } from '../socket-path.js'
@@ -215,3 +215,61 @@ export async function pruneExpiredArchivedBackups(
   }
   return { pruned, kept }
 }
+
+/** 空会话目录定期反熵清理宽限期（默认 1 小时，避免干扰正在创建中的任务目录）。 */
+export const EMPTY_CHAT_DIR_GRACE_MS = 60 * 60 * 1000
+
+export interface PruneEmptyChatDirsOptions {
+  nowMs?: number
+  graceMs?: number
+  isActiveChat?: (chatId: string) => boolean
+}
+
+/**
+ * 定期反熵清理 `state/chats/<chatId>` 下超过宽限期且非活跃的空目录（历史异常回滚或崩溃残留）。
+ * 仅使用非递归 `rmdir`，若目录非空由 OS 原子返回 `ENOTEMPTY` 并安全忽略。
+ */
+export async function pruneEmptyChatDirs(
+  root: string,
+  options: PruneEmptyChatDirsOptions = {},
+): Promise<{ pruned: string[]; kept: string[] }> {
+  const chatsDir = join(root, 'state', 'chats')
+  let entries
+  try {
+    entries = await readdir(chatsDir, { withFileTypes: true })
+  } catch {
+    return { pruned: [], kept: [] }
+  }
+  const nowMs = options.nowMs ?? Date.now()
+  const graceMs = Math.max(0, options.graceMs ?? EMPTY_CHAT_DIR_GRACE_MS)
+  const pruned: string[] = []
+  const kept: string[] = []
+  for (const item of entries) {
+    if (!item.isDirectory() || item.isSymbolicLink()) continue
+    const chatId = item.name
+    if (options.isActiveChat?.(chatId) === true) {
+      kept.push(chatId)
+      continue
+    }
+    const dirPath = join(chatsDir, chatId)
+    const st = await lstat(dirPath).catch(() => null)
+    if (st === null || st.isSymbolicLink() || !st.isDirectory()) continue
+    if (nowMs - st.mtimeMs < graceMs) {
+      kept.push(chatId)
+      continue
+    }
+    const children = await readdir(dirPath).catch(() => null)
+    if (children === null || children.length > 0) {
+      kept.push(chatId)
+      continue
+    }
+    try {
+      await rmdir(dirPath)
+      pruned.push(chatId)
+    } catch {
+      kept.push(chatId)
+    }
+  }
+  return { pruned, kept }
+}
+

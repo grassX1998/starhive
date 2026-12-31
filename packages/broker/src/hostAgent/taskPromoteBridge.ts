@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import type {
+  ChatAttachment,
   HostAgentScope,
   TaskDeliveryOverride,
   TaskIntent,
@@ -21,6 +22,7 @@ import {
   issueMissionStartAuthToken,
 } from '../mission/ownerPlanBinding.js'
 import { canAccessHostTask, isBotUiWorkspaceTask } from './botUiWorkspaceAuth.js'
+import { validateHostForwardedAttachments } from './taskAttachments.js'
 import { persistTaskNotifyPolicy } from './taskBridgeHelpers.js'
 
 export interface HostTaskControlBridgeDeps {
@@ -42,6 +44,7 @@ export interface HostPromoteTaskWorkspaceInput {
   branch?: string
   fetchRemote?: boolean
   deliveryOverride?: TaskDeliveryOverride
+  notifyOn?: TaskNotifyPolicy
   carryUncommitted?: TaskPromoteUncommittedStrategy | 'drop'
   handoffNotes?: string
   message?: string
@@ -62,6 +65,7 @@ export interface HostSendToTaskInput {
   authorizeMissionStart?: boolean
   origin?: 'user' | 'event'
   issuedByBotId?: string
+  attachments?: readonly ChatAttachment[]
 }
 
 export async function promoteTaskWorkspaceImpl(
@@ -131,6 +135,10 @@ export async function promoteTaskWorkspaceImpl(
     clientProto: 3,
   })) as TaskPromoteWorkspaceResponse
 
+  if (res.promoted && input.notifyOn !== undefined) {
+    await persistTaskNotifyPolicy(deps.brokerRoot, input.chatId, input.notifyOn)
+  }
+
   deps.invalidateStateBoardCache()
   return { ok: true, ...res }
 }
@@ -158,6 +166,7 @@ export async function sendToTaskImpl(
 
   const humanConfirmed = input.origin === 'user'
   const effectiveIntent: TaskIntent = input.taskIntent ?? meta.taskIntent ?? 'execute'
+  const validatedAttachments = await validateHostForwardedAttachments(input.attachments)
 
   // 1. 全量前置校验（任何写盘之前，避免半成功残留与矛盾组合）
   if (input.authorizeMissionStart === true) {
@@ -236,7 +245,13 @@ export async function sendToTaskImpl(
     await chat.dispatch('chat.send', {
       chatId: input.chatId,
       clientMessageId: `host-send-${randomUUID().slice(0, 12)}`,
-      input: { kind: 'prompt', text: input.text },
+      input: {
+        kind: 'prompt',
+        text: input.text,
+        ...(validatedAttachments !== undefined && validatedAttachments.length > 0
+          ? { attachments: validatedAttachments }
+          : {}),
+      },
       ...(input.delivery === 'steer' || input.delivery === 'queue'
         ? { delivery: input.delivery }
         : {}),

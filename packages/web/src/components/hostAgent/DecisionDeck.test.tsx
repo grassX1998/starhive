@@ -395,4 +395,104 @@ describe('DecisionDeck', () => {
       expect(onAnswerApproval).toHaveBeenCalledWith('chat-med', 'req-med', 'once', undefined)
     })
   })
+
+  it('支持 kind=promotion 工作区晋升决策卡的一键确认（含脏工作区 patch 分支）、退回修改与仅关闭', async () => {
+    const promoDecision: HostAgentPendingDecision = {
+      chatId: 'plan-promo-1',
+      taskTitle: '重构控制面',
+      projectPath: '/workspace/starhive',
+      kind: 'promotion',
+      requestId: 'prom_abc123',
+      summary: '申请晋升至隔离 Worktree：方案已定稿',
+      promotionTargetMode: 'worktree',
+      promotionBaseRef: 'master',
+      promotionBranch: 'fix/promo-ctrl',
+      promotionSuggestedMessage: '按方案实施并运行全量验证',
+      createdAt: '2026-12-31T08:00:00.000Z',
+    }
+    const onApprovePromotion = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        dirtyBlocked: { dirtyFiles: 2, message: '主目录存在未提交改动' },
+      })
+      .mockResolvedValueOnce({ ok: true })
+    const onRespondPromotion = vi.fn(async () => true)
+
+    const { rerender } = render(
+      <DecisionDeck
+        decisions={[promoDecision]}
+        disabled={false}
+        onAnswerApproval={vi.fn(async () => true)}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onCancelQuestion={vi.fn(async () => true)}
+        onApprovePromotion={onApprovePromotion}
+        onRespondPromotion={onRespondPromotion}
+      />,
+    )
+
+    expect(screen.getByTestId('decision-card-plan-promo-1:prom_abc123')).toHaveTextContent('晋升工作区')
+    expect(screen.getByTestId('decision-card-plan-promo-1:prom_abc123')).toHaveTextContent('fix/promo-ctrl')
+
+    // 首次确认命中脏工作区门禁，展示 patch 迁移按钮，再次点击携带 patch 成功晋升
+    fireEvent.click(screen.getByTestId('promotion-approve-btn-prom_abc123'))
+    await waitFor(() =>
+      expect(screen.getByTestId('promotion-dirty-warning-prom_abc123')).toBeInTheDocument(),
+    )
+    fireEvent.click(screen.getByTestId('promotion-dirty-patch-prom_abc123'))
+    await waitFor(() =>
+      expect(onApprovePromotion).toHaveBeenNthCalledWith(2, promoDecision, {
+        carryUncommitted: 'patch',
+      }),
+    )
+
+    // 退回修改与仅关闭交互
+    const secondPromo: HostAgentPendingDecision = { ...promoDecision, requestId: 'prom_abc456' }
+    rerender(
+      <DecisionDeck
+        decisions={[secondPromo]}
+        disabled={false}
+        onAnswerApproval={vi.fn(async () => true)}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onCancelQuestion={vi.fn(async () => true)}
+        onApprovePromotion={onApprovePromotion}
+        onRespondPromotion={onRespondPromotion}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('promotion-reject-btn-prom_abc456'))
+    fireEvent.change(screen.getByTestId('promotion-reject-input-prom_abc456'), {
+      target: { value: '请补充异常回滚设计' },
+    })
+    fireEvent.click(screen.getByTestId('promotion-reject-btn-prom_abc456'))
+    await waitFor(() =>
+      expect(onRespondPromotion).toHaveBeenCalledWith(
+        'plan-promo-1',
+        'prom_abc456',
+        'reject',
+        '请补充异常回滚设计',
+      ),
+    )
+
+    const thirdPromo: HostAgentPendingDecision = { ...promoDecision, requestId: 'prom_abc789' }
+    rerender(
+      <DecisionDeck
+        decisions={[thirdPromo]}
+        disabled={false}
+        onAnswerApproval={vi.fn(async () => true)}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onCancelQuestion={vi.fn(async () => true)}
+        onApprovePromotion={onApprovePromotion}
+        onRespondPromotion={onRespondPromotion}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('promotion-dismiss-btn-prom_abc789'))
+    await waitFor(() =>
+      expect(onRespondPromotion).toHaveBeenCalledWith(
+        'plan-promo-1',
+        'prom_abc789',
+        'dismiss',
+        undefined,
+      ),
+    )
+  })
 })

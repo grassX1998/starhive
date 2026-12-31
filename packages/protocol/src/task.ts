@@ -12,12 +12,14 @@ import {
   chatModeSchema,
   validateChatEngineMode,
 } from './chatSchemas/primitives.js'
+import { validateChatSendBody } from './chatSchemas/rpcCore.js'
 import { chatMentionSchema } from './chatSchemas/rpcV3.js'
 import {
   flowStagingDraftSchema,
   stagingDraftEditSchema,
 } from './flow.js'
-import { missionBudgetInputSchema, taskKindSchema } from './mission.js'
+import { taskOrchestratorRefSchema } from './hostAgentShared.js'
+import { missionBudgetInputSchema, missionPhaseSchema, taskKindSchema } from './mission.js'
 import { taskDeliveryOverrideSchema, taskTriggerOriginSchema } from './scmStatus.js'
 import {
   TASK_DELIVERY_MODES,
@@ -27,6 +29,7 @@ import {
   chatTaskWorkspaceSchema,
   deriveDefaultRecyclePolicy,
   deriveTaskDeliveryMode,
+  taskBlueprintRefSchema,
   taskCreateWorkspaceModeSchema,
   taskDeliveryModeSchema,
   taskEmptyRepoStrategySchema,
@@ -35,6 +38,7 @@ import {
   taskIntentSchema,
   taskLocalMergeStrategySchema,
   taskRecyclePolicySchema,
+  type TaskBlueprintRef,
   type TaskDeliveryMode,
   type TaskFindingMeta,
   type TaskFindingSeverity,
@@ -49,11 +53,13 @@ export {
   TASK_RECYCLE_POLICIES,
   deriveDefaultRecyclePolicy,
   deriveTaskDeliveryMode,
+  taskBlueprintRefSchema,
   taskDeliveryModeSchema,
   taskFindingMetaSchema,
   taskFindingSeveritySchema,
   taskIntentSchema,
   taskRecyclePolicySchema,
+  type TaskBlueprintRef,
   type TaskDeliveryMode,
   type TaskFindingMeta,
   type TaskFindingSeverity,
@@ -119,6 +125,7 @@ export const taskInitialInputSchema = z
     mentions: z.array(chatMentionSchema).max(64).optional(),
   })
   .strict()
+  .superRefine(validateChatSendBody)
 
 export type TaskInitialInput = z.infer<typeof taskInitialInputSchema>
 
@@ -173,12 +180,16 @@ export const taskCreateBodyObjectSchema = z
     recyclePolicy: taskRecyclePolicySchema.optional(),
     /** 巡检/遥测 Finding 治理元数据（指纹去重、频次与证据追踪）。 */
     findingMeta: taskFindingMetaSchema.optional(),
+    /** 二次派发补修/后续任务的蓝图防忘引用（Broker 解析并在首轮 Prompt 头部注入 ≤400 字只读提示块）。 */
+    blueprintRef: taskBlueprintRefSchema.optional(),
     /** 来源信任级别（trusted / untrusted）；untrusted 或携带 taintSources 时强制锁定只读 Plan。 */
     sourceTrust: sourceTrustSchema.optional(),
     /** 外部污点来源列表（非空时强制锁定只读 Plan）。 */
     taintSources: z.array(nonEmptyStringSchema.max(256)).max(50).optional(),
     /** 外部公开写回草稿列表（需经人工 task.executeStagingDrafts 确认后外发）。 */
     stagingDrafts: z.array(flowStagingDraftSchema).max(20).optional(),
+    /** 任务归属总控元信息（由 Bot / 跨设备调用方在 task.create 时原子写入，消除启动竞态）。 */
+    orchestrator: taskOrchestratorRefSchema.optional(),
     initialInput: taskInitialInputSchema.optional(),
     clientProto: chatClientProtoSchema.optional(),
   })
@@ -240,6 +251,8 @@ export const taskArchiveBodySchema = z
     archiveChildren: z.boolean().optional(),
     /** 级联归档下属 L3 Execution Task 时是否强制放弃未合并改动。 */
     forceChildren: z.boolean().optional(),
+    /** 归档 orchestrator 任务时是否同步安全联动归档来源 Plan Task（缺省对非强删安全启用，传 false 仅归档 Mission）。 */
+    archiveOwnerPlan: z.boolean().optional(),
     /** tasks.v2：纯本地 Git 归档时仅删除 worktree 与归档对话，保留本地分支。 */
     keepBranch: z.boolean().optional(),
     /** tasks.v2：非 Git inplace 放弃归档时是否按 Pre-edit Backup 回滚本次改动。 */
@@ -295,11 +308,21 @@ export const taskMergeGateBlockActiveChildrenSchema = z
   })
   .strict()
 
+export const taskMergeGateBlockActiveMissionSchema = z
+  .object({
+    reason: z.literal('active_mission'),
+    missionChatId: chatIdSchema,
+    missionPhase: missionPhaseSchema,
+    message: z.string().max(400).optional(),
+  })
+  .strict()
+
 export const taskMergeGateBlockSchema = z.discriminatedUnion('reason', [
   taskMergeGateBlockNotMergedSchema,
   taskMergeGateBlockActiveRunningSchema,
   taskMergeGateBlockUnappliedCopySchema,
   taskMergeGateBlockActiveChildrenSchema,
+  taskMergeGateBlockActiveMissionSchema,
 ])
 
 export type TaskMergeGateBlock = z.infer<typeof taskMergeGateBlockSchema>
@@ -325,6 +348,8 @@ export const taskArchiveResponseSchema = z.union([
       archived: z.literal(true),
       reason: chatArchiveReasonSchema,
       cleanup: taskArchiveCleanupSchema,
+      /** 归档 orchestrator 任务时若同步联动归档了来源 Plan Task，返回其 chatId。 */
+      archivedOwnerPlanChatId: chatIdSchema.optional(),
     })
     .strict(),
   z
@@ -345,7 +370,7 @@ export const taskSetIntentBodySchema = z
     message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
     /** 热切消息投递方式（缺省 queue）。 */
     delivery: z.enum(['queue', 'steer', 'interrupt']).optional(),
-    /** 是否来自人工显式操作；false 时对携带外部 Taint 的任务硬拒绝切出只读/Plan。 */
+    /** 是否来自人工显式操作；对携带外部 Taint 的任务仅 true 时放行，缺省或 false 一律拒绝切出只读/Plan。 */
     humanConfirmed: z.boolean().optional(),
     /** 默认 false；仅在显式允许留在 Git 主目录原地执行时放行。 */
     allowInplaceExecute: z.boolean().optional(),
@@ -402,6 +427,7 @@ export type TaskPromoteUncommittedStrategy = z.infer<typeof taskPromoteUncommitt
 export const taskPromoteWorkspaceBodySchema = z
   .object({
     chatId: chatIdSchema,
+    requestId: opaqueIdSchema.optional(),
     targetMode: taskPromoteTargetModeSchema,
     baseRef: nonEmptyStringSchema.optional(),
     branch: nonEmptyStringSchema.optional(),
@@ -412,7 +438,7 @@ export const taskPromoteWorkspaceBodySchema = z
     /** 供 Bot / 调用方注入的已拍板方案与约束，置顶写入交接包。 */
     handoffNotes: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
     message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
-    /** 是否来自人工显式操作；false 时对携带外部 Taint 的任务硬拒绝晋升。 */
+    /** 是否来自人工显式操作；对携带外部 Taint 的任务仅 true 时放行，缺省或 false 一律拒绝晋升。 */
     humanConfirmed: z.boolean().optional(),
     clientProto: chatClientProtoSchema.optional(),
   })
@@ -456,6 +482,30 @@ export const taskPromoteWorkspaceResponseSchema = z.discriminatedUnion('promoted
 ])
 
 export type TaskPromoteWorkspaceResponse = z.infer<typeof taskPromoteWorkspaceResponseSchema>
+
+export const taskRespondPromotionBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    requestId: opaqueIdSchema,
+    action: z.enum(['dismiss', 'reject']),
+    note: z.string().max(2000).optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export type TaskRespondPromotionBody = z.infer<typeof taskRespondPromotionBodySchema>
+
+export const taskRespondPromotionResponseSchema = z
+  .object({
+    responded: z.literal(true),
+    chatId: chatIdSchema,
+    requestId: opaqueIdSchema,
+    action: z.enum(['dismiss', 'reject']),
+    forwarded: z.boolean().optional(),
+  })
+  .strict()
+
+export type TaskRespondPromotionResponse = z.infer<typeof taskRespondPromotionResponseSchema>
 
 export const TASK_REOPEN_RECYCLE_POLICIES = ['manual', 'on_idle_grace'] as const
 
@@ -521,6 +571,7 @@ export const TASKS_V1_ONLY_OPS = [
   'task.setIntent',
   'task.setRecyclePolicy',
   'task.promoteWorkspace',
+  'task.respondPromotion',
   'task.executeStagingDrafts',
   'task.setupProgress',
   ...GIT_TASKS_V1_OPS,

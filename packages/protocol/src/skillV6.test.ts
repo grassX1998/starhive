@@ -7,8 +7,6 @@ import {
   agentConfigSchema,
   collectAllAgentConfigSecretRefs,
   collectSecretRefs,
-  hasAgentConfigV6,
-  hasAgentConfigV8,
   isSkillSubscribedOnDevice,
   isValidSkillEnvKey,
   mergeSkillEnv,
@@ -21,9 +19,7 @@ import {
 } from './index.js'
 
 const ENGINES_ALL: EngineUseMap = {
-  claude: { enabled: true },
   codex: { enabled: true },
-  opencode: { enabled: true },
   agy: { enabled: true },
 }
 
@@ -31,21 +27,22 @@ function makeBaseConfig(): AgentConfig {
   return {
     rev: 1,
     updatedAt: '2026-04-01T00:00:00.000Z',
-    model: {
-      name: 'Default',
-      baseUrl: 'https://api.example.com',
-      keySecret: { secretId: 'model.key' },
-      defaultModels: { claude: 'main' },
+    engines: {
+      agy: { enabled: true, authMode: 'subscription' },
+      codex: { enabled: true, authMode: 'provider', providerId: 'default', defaultModel: 'main' },
+      dsh: { enabled: true, authMode: 'provider', providerId: 'default' },
     },
+    providers: [
+      {
+        id: 'default',
+        name: 'Default',
+        baseUrl: 'https://api.example.com',
+        keySecret: { secretId: 'model.key' },
+      },
+    ],
     instructions: { text: 'Base instructions' },
     skills: [],
     mcp: [],
-    agents: [],
-    engines: {
-      claude: { enabled: true },
-      codex: { enabled: true },
-      opencode: { enabled: true },
-    },
     deviceOverrides: {},
   }
 }
@@ -54,10 +51,6 @@ describe('agentConfig.v6 protocol schemas, resolution & compatibility', () => {
   it('advertises agentConfig.v8 feature flag and enforces env key format & reserved blacklist', () => {
     expect(BROKER_FEATURES).toContain('agentConfig.v6')
     expect(BROKER_FEATURES).toContain('agentConfig.v8')
-    expect(hasAgentConfigV6(['agentConfig.v6'])).toBe(true)
-    expect(hasAgentConfigV6(['agentConfig.v5'])).toBe(false)
-    expect(hasAgentConfigV8(['agentConfig.v8'])).toBe(true)
-    expect(hasAgentConfigV8(['agentConfig.v6', 'agentConfig.v7'])).toBe(false)
 
     expect(isValidSkillEnvKey('MY_SERVICE_URL')).toBe(true)
     expect(isValidSkillEnvKey('_INTERNAL_FLAG_2')).toBe(true)
@@ -161,12 +154,11 @@ describe('agentConfig.v6 protocol schemas, resolution & compatibility', () => {
         {
           id: 'sk-union',
           name: 'sk-union',
-          description: 'legacy onlyDevice + onlyDevices',
+          description: 'onlyDevices multi-device',
           body: 'union body',
           files: [],
           engines: ENGINES_ALL,
-          onlyDevice: 'dev-a',
-          onlyDevices: ['dev-b'],
+          onlyDevices: ['dev-a', 'dev-b'],
         },
       ],
       deviceOverrides: {
@@ -176,7 +168,6 @@ describe('agentConfig.v6 protocol schemas, resolution & compatibility', () => {
             fields: {
               env: {
                 API_BASE: { literal: 'https://dev-a.example.com' },
-                REMOVE_ME: null,
                 LOCAL_ONLY: { secret: { secretId: 'skill.sk-repo.dev-a.extra' } },
               },
             },
@@ -198,6 +189,7 @@ describe('agentConfig.v6 protocol schemas, resolution & compatibility', () => {
     expect(effA.skills[0]?.env).toEqual({
       API_BASE: { literal: 'https://dev-a.example.com' },
       API_TOKEN: { secret: { secretId: 'skill.sk-repo.token' } },
+      REMOVE_ME: { literal: 'yes' },
       LOCAL_ONLY: { secret: { secretId: 'skill.sk-repo.dev-a.extra' } },
     })
 
@@ -226,11 +218,13 @@ describe('agentConfig.v6 protocol schemas, resolution & compatibility', () => {
       'skill.sk-repo.token',
     ])
 
-    // 当全部全局键都被屏蔽且无新增键时，env 字段彻底省略（不留空对象）
-    expect(mergeSkillEnv({ FOO: { literal: '1' } }, { FOO: null })).toBeUndefined()
+    // 平面键值覆盖：同名键覆写、未覆写键保留
+    expect(mergeSkillEnv({ FOO: { literal: '1' } }, { FOO: { literal: '2' } })).toEqual({
+      FOO: { literal: '2' },
+    })
   })
 
-  it('preserves engines, onlyDevice, onlyDevices, env and deviceOverrides across repo sync updates', () => {
+  it('preserves engines, onlyDevices, env and deviceOverrides across repo sync updates', () => {
     const cfg: AgentConfig = {
       ...makeBaseConfig(),
       skillSources: [
@@ -250,7 +244,6 @@ describe('agentConfig.v6 protocol schemas, resolution & compatibility', () => {
           body: 'old body',
           files: [],
           engines: { ...ENGINES_ALL, codex: { enabled: false } },
-          onlyDevice: 'dev-a',
           onlyDevices: ['dev-a', 'dev-b'],
           env: { SERVICE_HOST: { literal: 'svc.internal' } },
           source: { sourceId: 'team', relDir: 'alpha', commit: '11111111' },
@@ -300,8 +293,7 @@ describe('agentConfig.v6 protocol schemas, resolution & compatibility', () => {
     expect(res.removed).toBe(1)
     const updated = res.nextConfig.skills.find(s => s.id === 'repo-team-alpha')!
     expect(updated.description).toBe('new desc')
-    expect(updated.engines.codex.enabled).toBe(false)
-    expect(updated.onlyDevice).toBe('dev-a')
+    expect(updated.engines.codex?.enabled).toBe(false)
     expect(updated.onlyDevices).toEqual(['dev-a', 'dev-b'])
     expect(updated.env).toEqual({ SERVICE_HOST: { literal: 'svc.internal' } })
     expect(res.nextConfig.deviceOverrides['dev-a']?.['skill:repo-team-alpha']).toEqual({

@@ -7,8 +7,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { silentLogger, type Logger } from '../../log.js'
 import { waitFor } from '../../test-helpers.js'
-import { createOpenCodeAdapter } from '../adapters/opencode.js'
-import { waitOpencodeReady, type OpencodeLifecycleHost } from '../adapters/opencode/sessionLifecycle.js'
 import { startAgentHost, type AgentHostHandle } from '../agent-host.js'
 import { AsyncQueue } from '../async-queue.js'
 import type { AdapterEvent, EngineAdapter, EngineRuntime, EngineStartOptions, SendPayload } from '../contracts.js'
@@ -41,13 +39,13 @@ afterEach(async () => {
   }
 })
 
-function makeMeta(chatId: string, cwd: string, engine: ChatMeta['engine'] = 'opencode'): ChatMeta {
+function makeMeta(chatId: string, cwd: string, engine: ChatMeta['engine'] = 'codex'): ChatMeta {
   const now = new Date().toISOString()
   return {
     chatId,
     engine,
     cwd,
-    mode: 'build',
+    mode: 'full-access',
     configRev: 1,
     createdAt: now,
     updatedAt: now,
@@ -57,7 +55,7 @@ function makeMeta(chatId: string, cwd: string, engine: ChatMeta['engine'] = 'ope
   }
 }
 
-function makeRuntime(engine: EngineRuntime['engine'] = 'opencode', binPath = '/bin/true'): EngineRuntime {
+function makeRuntime(engine: EngineRuntime['engine'] = 'codex', binPath = '/bin/true'): EngineRuntime {
   return {
     engine,
     version: '1.0.0',
@@ -104,33 +102,25 @@ describe('启动前 cwd 校验与重试风暴防护', () => {
     }
   })
 
-  it('OpenCode spawn ENOENT 错误在 waitOpencodeReady 与 adapter.start() 中透出而非笼统的“进程已退出”', async () => {
-    const spawnErr = Object.assign(new Error('spawn /nonexistent/opencode ENOENT'), { code: 'ENOENT' })
-    const fakeHost = {
-      getRuntime: () => makeRuntime('opencode'),
-      isClosing: () => false,
-      isChildExited: () => true,
-      getSpawnError: () => spawnErr,
-      getStderrTail: () => '',
-    } as unknown as OpencodeLifecycleHost
-
-    await expect(waitOpencodeReady(fakeHost)).rejects.toThrow(/ENOENT/)
-
-    const workDir = await mkdtemp(join(tmpdir(), 'starhive-oc-enoent-'))
-    tempDirs.push(workDir)
-    const adapter = createOpenCodeAdapter()
-    const abort = new AbortController()
-    await expect(
-      adapter.start({
-        chatId: 'ocenoent0001',
-        cwd: workDir,
-        mode: 'build',
-        runtime: makeRuntime('opencode', join(workDir, 'missing-opencode-bin')),
-        planDir: join(workDir, 'plan'),
-        signal: abort.signal,
+  it('prepareAdapterStartOptions 仅对外部污点会话（untrusted 或非空 taintSources）透传 tainted: true', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-taint-opt-'))
+    tempDirs.push(root)
+    const build = (patch: Partial<ChatMeta>) => {
+      const meta: ChatMeta = { ...makeMeta('taintopt0001', root), ...patch }
+      return prepareAdapterStartOptions({
+        root,
+        meta,
+        state: reconstructChat(meta, []),
+        runtime: makeRuntime(),
+        signal: new AbortController().signal,
         host: { putBlob: vi.fn() },
-      }),
-    ).rejects.toThrow(/ENOENT/)
+        persistMetaInBarrier: vi.fn().mockResolvedValue(undefined),
+      })
+    }
+    expect((await build({})).tainted).toBeUndefined()
+    expect((await build({ sourceTrust: 'trusted' })).tainted).toBeUndefined()
+    expect((await build({ sourceTrust: 'untrusted' })).tainted).toBe(true)
+    expect((await build({ taintSources: ['issue:#42'] })).tainted).toBe(true)
   })
 
   it('agent-host 重复收到 runtime 推送时不重复触发启动/写错，目录恢复后显式 send 可自愈', async () => {

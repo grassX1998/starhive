@@ -2,6 +2,7 @@ import path from 'node:path'
 
 export const DEFAULT_CONFIRM_MS = 30_000
 export const DEFAULT_TERM_GRACE_MS = 15_000
+export const DEFAULT_EXIT_GRACE_MS = 15_000
 export const DEFAULT_BACKOFF_MS = 1_000
 export const DEFAULT_BACKOFF_MAX_MS = 30_000
 export const DEFAULT_HOOK_TIMEOUT_MS = 30_000
@@ -15,6 +16,7 @@ Options:
   --root <path>             starhive root directory (required)
   --confirm-ms <ms>         confirmation window after a switch (default ${DEFAULT_CONFIRM_MS})
   --term-grace-ms <ms>      SIGTERM grace before SIGKILL (default ${DEFAULT_TERM_GRACE_MS})
+  --exit-grace-ms <ms>      update exit grace before SIGKILL (default ${DEFAULT_EXIT_GRACE_MS})
   --backoff-ms <ms>         initial restart backoff after a committed crash (default ${DEFAULT_BACKOFF_MS})
   --backoff-max-ms <ms>     restart backoff ceiling (default ${DEFAULT_BACKOFF_MAX_MS})
   --hook-timeout-ms <ms>    rollback hook timeout (default ${DEFAULT_HOOK_TIMEOUT_MS})
@@ -32,6 +34,7 @@ export interface LauncherOptions {
   root: string
   confirmMs: number
   termGraceMs: number
+  exitGraceMs: number
   backoffMs: number
   backoffMaxMs: number
   hookTimeoutMs: number
@@ -55,16 +58,18 @@ export function parseArgs(argv: string[]): LauncherOptions & { help: boolean } {
     root: '',
     confirmMs: DEFAULT_CONFIRM_MS,
     termGraceMs: DEFAULT_TERM_GRACE_MS,
+    exitGraceMs: DEFAULT_EXIT_GRACE_MS,
     backoffMs: DEFAULT_BACKOFF_MS,
     backoffMaxMs: DEFAULT_BACKOFF_MAX_MS,
     hookTimeoutMs: DEFAULT_HOOK_TIMEOUT_MS,
     childArgs: [],
   }
   let help = false
-  type NumericKey = 'confirmMs' | 'termGraceMs' | 'backoffMs' | 'backoffMaxMs' | 'hookTimeoutMs'
+  type NumericKey = 'confirmMs' | 'termGraceMs' | 'exitGraceMs' | 'backoffMs' | 'backoffMaxMs' | 'hookTimeoutMs'
   const numberFlags: Record<string, NumericKey> = {
     '--confirm-ms': 'confirmMs',
     '--term-grace-ms': 'termGraceMs',
+    '--exit-grace-ms': 'exitGraceMs',
     '--backoff-ms': 'backoffMs',
     '--backoff-max-ms': 'backoffMaxMs',
     '--hook-timeout-ms': 'hookTimeoutMs',

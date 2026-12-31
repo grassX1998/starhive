@@ -148,7 +148,7 @@ describe('selectSidebarTaskQueue', () => {
         makeChat({ chatId: 't-1', kind: 'task', updatedAt: '2026-11-25T01:00:00Z' }),
         {
           chatId: 's-idle',
-          engine: 'claude',
+          engine: 'agy',
           cwd: '/home/a/demo-proxy',
           mode: 'default',
           title: '普通已完成会话',
@@ -161,7 +161,7 @@ describe('selectSidebarTaskQueue', () => {
         },
         {
           chatId: 's-wait',
-          engine: 'claude',
+          engine: 'agy',
           cwd: '/home/a/demo-proxy',
           mode: 'default',
           title: '提问中的普通会话',
@@ -1160,5 +1160,63 @@ describe('selectSidebarTaskQueue', () => {
     expect(appliedItem?.merged).toBe(true)
     expect(pendingItem?.bucket).toBe('idle')
     expect(pendingItem?.merged).toBe(false)
+  })
+
+  it('侧栏任务队列复用 Protocol 折叠器支持跨项目 ownerPlanChatId 反向配对与 missionId 子任务收拢', () => {
+    const dev = makeDevice({ deviceId: 'dev-1', hostname: 'node-1', status: 'online' })
+    const kPlan = projectKey('dev-1', '/repo/plan-proj')
+    const kMiss = projectKey('dev-1', '/repo/mission-proj')
+    const groups: DeviceGroups[] = [
+      {
+        device: dev,
+        groups: [
+          { key: kPlan, path: '/repo/plan-proj', project: makeProject('dev-1', '/repo/plan-proj'), sessions: [] },
+          { key: kMiss, path: '/repo/mission-proj', project: makeProject('dev-1', '/repo/mission-proj'), sessions: [] },
+        ],
+        loose: [],
+        suggestions: [],
+      },
+    ]
+    const planChat = makeChat({
+      chatId: 'plan-xproj',
+      title: '跨项目方案',
+      taskIntent: 'plan',
+      updatedAt: '2026-12-16T10:00:00Z',
+    })
+    const missionChat = makeChat({
+      chatId: 'miss-xproj',
+      title: '跨项目 Mission',
+      taskKind: 'orchestrator',
+      ownerPlanChatId: 'plan-xproj',
+      missionProgress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: 0,
+        totalStages: 2,
+        runningStages: 1,
+      },
+      updatedAt: '2026-12-16T10:01:00Z',
+    })
+    const stageChild = makeChat({
+      chatId: 'stage-by-mid',
+      title: '阶段 1',
+      missionId: 'miss-xproj',
+      updatedAt: '2026-12-16T10:02:00Z',
+    })
+    const res = selectSidebarTaskQueue({
+      groups,
+      scope: 'tasks',
+      projectChats: {
+        [kPlan]: [planChat],
+        [kMiss]: [missionChat, stageChild],
+      },
+    })
+    expect(res.items).toHaveLength(1)
+    expect(res.items[0]?.chat.chatId).toBe('plan-xproj')
+    expect(res.items[0]?.boundMission?.chatId).toBe('miss-xproj')
+    expect(res.items[0]?.bucket).toBe('running')
   })
 })

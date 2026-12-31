@@ -1,11 +1,19 @@
 import { stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { chatIdSchema, type ChatStreamEvent, type ChatTurnState } from '@starhive/protocol'
 
 import { silentLogger } from '../log.js'
+import {
+  DEVICE_WORKSPACE_DIR_NAME,
+  assertPathAllowed,
+  defaultAllowedGitRoots,
+  defaultSensitiveRoots,
+} from '../shared/sensitivePaths.js'
+import { createAttachmentGcController } from './attachmentGc.js'
 import { ChatOpError } from './errors.js'
 import { agentHostSessionName } from './launcher.js'
+import { createOrphanReaperController } from './orphanReaper.js'
 import {
   appendChatEvent,
   chatPaths,
@@ -17,12 +25,13 @@ import {
 import { createChatHostPool } from './managerParts/hostPool.js'
 import { createChatOpDispatcher } from './managerParts/ops.js'
 import { pruneOrphanReadonlyWorktrees } from './managerParts/readonlyWorktree.js'
-import { pruneExpiredArchivedBackups } from './storage/archivedBackup.js'
+import { pruneEmptyChatDirs, pruneExpiredArchivedBackups } from './storage/archivedBackup.js'
 import { createChatsChangedNotifier } from './managerParts/replay.js'
+import { BoundedSummaryCache, invalidateSummaryAndNotify } from './managerParts/runtimeLifecycle.js'
 import { buildChatActivitySnapshot, createStallWatchdog } from './managerParts/stallWatchdog.js'
+import { createReentrantKeyedLock } from './managerParts/taskLifecycleGuard.js'
 import { checkRunningChatInCheckout, syncWorktreeBranchMeta } from './managerParts/tasks.js'
 import type {
-  CachedListSummary,
   ChatManager,
   ChatManagerOptions,
   ChatManagerSink,
@@ -39,19 +48,30 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   const now = options.now ?? (() => new Date())
   const connectTimeoutMs = options.hostConnectTimeoutMs ?? 10_000
   const opTimeoutMs = options.hostOpTimeoutMs ?? 15_000
-  const systemEnginesAllowed = options.systemEnginesAllowed ?? (() => false)
-  const lazyEventsAllowed = options.lazyEventsAllowed ?? (() => true)
-  const tasksAllowed = options.tasksAllowed ?? (() => true)
   const setupScriptTimeoutMs = options.setupScriptTimeoutMs ?? 120_000
   const archiveRemoteCheckTimeoutMs = options.archiveRemoteCheckTimeoutMs ?? 3_000
   const env = options.env ?? process.env
   const runtimes = new Map<string, ChatRuntime>()
+  const chatLifecycleLock = createReentrantKeyedLock()
+  const inFlightTaskMutations = new Set<string>()
   const cwdLock = new KeyedLock()
   let stopping = false
   const knownTurnStates = new Map<string, ChatTurnState>()
-  const listSummaryCache = new Map<string, CachedListSummary>()
+  const listSummaryCache = new BoundedSummaryCache()
   const chatsChanged = createChatsChangedNotifier(options.sink.onChatsChanged, () => stopping)
   const notifyChatsChanged = chatsChanged.notify
+  const deniedRoots = defaultSensitiveRoots(options.home, [
+    resolve(root, 'state'),
+    ...(options.deniedRoots ?? []),
+  ])
+  const allowedRoots = defaultAllowedGitRoots(options.home, [
+    resolve(root, 'state', DEVICE_WORKSPACE_DIR_NAME),
+    ...(options.allowedRoots ?? []),
+  ])
+
+  function withChatLifecycleLock<T>(chatId: string, action: () => Promise<T>): Promise<T> {
+    return chatLifecycleLock(chatId, action)
+  }
 
   function withCwdLock<T>(cwd: string, action: () => Promise<T>): Promise<T> {
     return cwdLock.run(cwd, action)
@@ -65,6 +85,11 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
 
   async function resolveChatCwd(cwd: string): Promise<string> {
     const expanded = expandCwd(cwd)
+    await assertPathAllowed(expanded, deniedRoots, {
+      forbidAncestors: false,
+      allowedRoots,
+      createError: msg => new ChatOpError('UNAUTHORIZED', msg),
+    })
     try {
       const info = await stat(expanded)
       if (!info.isDirectory()) throw new ChatOpError('BAD_REQUEST', `不是目录：${expanded}`)
@@ -108,6 +133,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   }
 
   let cancelInFlightTasks: () => Promise<void> = async () => undefined
+  let clearStallWatchdogChat: (chatId: string) => void = () => undefined
   const hostPool = createChatHostPool({
     options,
     logger,
@@ -125,10 +151,13 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     notifyChatsChanged,
     clearChatsChanged: () => chatsChanged.clear(),
     cancelInFlightTasks: () => cancelInFlightTasks(),
+    onRuntimeDisposed: chatId => clearStallWatchdogChat(chatId),
   })
 
   const { dispatch, subtaskHandlers, cancelAllInFlightTasks } = createChatOpDispatcher({
     root,
+    home: options.home,
+    deniedRoots,
     logger,
     now,
     sink: options.sink,
@@ -139,9 +168,6 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     setupScriptTimeoutMs,
     archiveRemoteCheckTimeoutMs,
     isStopping: () => stopping,
-    systemEnginesAllowed,
-    lazyEventsAllowed,
-    tasksAllowed,
     ...(options.selfNodeId !== undefined ? { selfNodeId: options.selfNodeId } : {}),
     ...(options.callClusterNode !== undefined ? { callClusterNode: options.callClusterNode } : {}),
     ...(options.checkRemoteMerged !== undefined
@@ -161,6 +187,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     ...(options.onUserChatSend !== undefined ? { onUserChatSend: options.onUserChatSend } : {}),
     ...(options.onChatClosed !== undefined ? { onChatClosed: options.onChatClosed } : {}),
     ...(options.onChatArchived !== undefined ? { onChatArchived: options.onChatArchived } : {}),
+    ...(options.onTaskIntentChanged !== undefined ? { onTaskIntentChanged: options.onTaskIntentChanged } : {}),
     ...(options.onTaskRecyclePolicyChanged !== undefined ? { onTaskRecyclePolicyChanged: options.onTaskRecyclePolicyChanged } : {}),
     ...(options.onTaskWorkspacePromoted !== undefined ? { onTaskWorkspacePromoted: options.onTaskWorkspacePromoted } : {}),
     ...(options.onTaskCopyApplied !== undefined ? { onTaskCopyApplied: options.onTaskCopyApplied } : {}),
@@ -169,18 +196,22 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     notifyChatsChanged,
     runtimes,
     listSummaryCache,
+    withChatLifecycleLock,
+    inFlightTaskMutations,
     withCwdLock,
     runtimeFor: hostPool.runtimeFor,
     resolveChatCwd,
     allocateChatId,
     requireMeta,
     closeServer: hostPool.closeServer,
+    disposeRuntime: hostPool.disposeRuntime,
     ensureServer: hostPool.ensureServer,
     waitForConnection: hostPool.waitForConnection,
     waitForAttach: hostPool.waitForAttach,
     recoverAfterHostDeath: hostPool.recoverAfterHostDeath,
     ensureHost: hostPool.ensureHost,
     recycleIfStale: hostPool.recycleIfStale,
+    appendAndEmitEvent: (chatId, event) => appendAndEmitEvent(chatId, event),
     requestHost: hostPool.requestHost,
     emit: hostPool.emit,
     handleLiveEvent: hostPool.handleLiveEvent,
@@ -202,8 +233,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     })
 
   function invalidateChatSummary(chatId: string): void {
-    listSummaryCache.delete(chatId)
-    notifyChatsChanged()
+    invalidateSummaryAndNotify({ listSummaryCache, notifyChatsChanged }, chatId)
   }
 
   function isHostAlive(chatId: string): boolean {
@@ -235,21 +265,53 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   }
 
   async function appendAndEmitEvent(chatId: string, event: ChatStreamEvent): Promise<number> {
+    const runtime = runtimes.get(chatId)
+    if (runtime?.starting !== null && runtime?.starting !== undefined) {
+      await runtime.starting.catch(() => undefined)
+    }
+    if (runtime?.connected === true) {
+      try {
+        const res = (await hostPool.requestHost(runtime, 'appendEvent', { event })) as { seq?: number }
+        if (typeof res?.seq === 'number' && Number.isSafeInteger(res.seq) && res.seq > 0) {
+          invalidateSummaryAndNotify({ listSummaryCache, notifyChatsChanged }, chatId)
+          return res.seq
+        }
+      } catch (error) {
+        const code = error instanceof ChatOpError ? error.code : undefined
+        const canFallback =
+          code === 'SERVICE_UNAVAILABLE' ||
+          (code === 'BAD_REQUEST' && (error as Error).message.includes('unknown chat host op'))
+        if (!canFallback) throw error
+        logger.warn(`appendAndEmitEvent fallback to direct disk write (${chatId}): ${(error as Error).message}`)
+      }
+    }
     const seq = await withChatMetaLock(root, chatId, async () => {
       const meta = await requireMeta(chatId)
-      const loaded = await loadChatState(root, meta)
+      const loaded = await loadChatState(root, meta, { logger })
       const nextSeq = loaded.state.lastSeq + 1
       await appendChatEvent(root, chatId, nextSeq, event)
       return nextSeq
     })
     hostPool.emit(chatId, seq, event)
-    listSummaryCache.delete(chatId)
-    notifyChatsChanged()
+    invalidateSummaryAndNotify({ listSummaryCache, notifyChatsChanged }, chatId)
     return seq
   }
 
   const worktreesDir = options.worktreesDir ?? join(root, 'worktrees')
   let orphanPruneTimer: NodeJS.Timeout | undefined
+  const attachmentGc = createAttachmentGcController({
+    home: options.home,
+    now: () => now().getTime(),
+    logger,
+  })
+  const orphanReaper = createOrphanReaperController({
+    root,
+    worktreesDir,
+    logger,
+    now: () => now().getTime(),
+    isChatActive: chatId =>
+      runtimes.get(chatId)?.connected === true || knownTurnStates.get(chatId) === 'running',
+  })
 
   const runOrphanReadonlyPrune = (): void => {
     const nowMs = now().getTime()
@@ -265,6 +327,13 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     void pruneExpiredArchivedBackups(root, nowMs).catch(error => {
       logger.warn(`expired archived backups prune failed: ${(error as Error).message}`)
     })
+    void pruneEmptyChatDirs(root, {
+      nowMs,
+      isActiveChat: chatId =>
+        runtimes.has(chatId) || knownTurnStates.get(chatId) === 'running',
+    }).catch(error => {
+      logger.warn(`empty chat dirs prune failed: ${(error as Error).message}`)
+    })
   }
 
   const stallWatchdog = createStallWatchdog({
@@ -273,11 +342,11 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     now,
     runtimes,
     knownTurnStates,
+    runtimeFor: hostPool.runtimeFor,
     isStopping: () => stopping,
     recoverAfterHostDeath: hostPool.recoverAfterHostDeath,
     onStallStateChanged: chatId => {
-      listSummaryCache.delete(chatId)
-      notifyChatsChanged()
+      invalidateSummaryAndNotify({ listSummaryCache, notifyChatsChanged }, chatId)
     },
     ...(options.onTaskStalled !== undefined ? { onTaskStalled: options.onTaskStalled } : {}),
     sendReadonlyProbe: async (chatId, turnId) => {
@@ -290,10 +359,13 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     },
     ...(options.stallWatchdog !== undefined ? { options: options.stallWatchdog } : {}),
   })
+  clearStallWatchdogChat = chatId => stallWatchdog.clearChat(chatId)
 
   async function start(): Promise<void> {
     await hostPool.start()
     stallWatchdog.start()
+    attachmentGc.start()
+    orphanReaper.start()
     runOrphanReadonlyPrune()
     if (orphanPruneTimer === undefined) {
       orphanPruneTimer = setInterval(runOrphanReadonlyPrune, 30 * 60 * 1000)
@@ -303,6 +375,8 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
 
   async function stop(): Promise<void> {
     stallWatchdog.stop()
+    attachmentGc.stop()
+    orphanReaper.stop()
     if (orphanPruneTimer !== undefined) {
       clearInterval(orphanPruneTimer)
       orphanPruneTimer = undefined

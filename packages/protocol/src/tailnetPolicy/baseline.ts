@@ -32,6 +32,7 @@ export const TAG_HUB = 'tag:starhive-hub'
 export const TAG_DEVICE = 'tag:starhive-device'
 export const TAG_ADMIN = 'tag:starhive-admin'
 export const TAG_RELAY = 'tag:starhive-relay'
+export const TAG_CLIENT = 'tag:starhive-client'
 
 /** 禁止审批的危险/冲突子网段（避免路由劫持导致 Tailnet 或既有管理网失联）。 */
 const RESERVED_IPV4_CIDRS: ReadonlyArray<{ cidr: string; reason: string }> = [
@@ -47,6 +48,13 @@ export const SYSTEM_BASELINE_RULES: readonly TailnetBaselineRule[] = [
     src: TAG_DEVICE,
     dst: `${TAG_DEVICE}:${TAILNET_DEFAULT_PEER_PORT}, ${TAG_HUB}:${TAILNET_DEFAULT_PEER_PORT}`,
     reason: 'mesh.v1 / workspace.v1 设备间 mTLS 对等直连与 CRDT 状态同步',
+  },
+  {
+    id: 'client-minimal',
+    title: '客户端最小权限',
+    src: TAG_CLIENT,
+    dst: `${TAG_DEVICE}:${TAILNET_DEFAULT_HUB_PORT},${TAILNET_DEFAULT_PEER_PORT}, ${TAG_HUB}:${TAILNET_DEFAULT_HUB_PORT},${TAILNET_DEFAULT_PEER_PORT}`,
+    reason: 'Android / 桌面客户端仅可访问域内节点的 :8443 Web 与 :8445 Peer 端口，禁止横向访问其他端口',
   },
   {
     id: 'admin-guard',
@@ -87,6 +95,7 @@ export interface CompiledAclRule {
 
 export interface CompiledPolicyTest {
   src: string
+  proto?: string
   accept?: string[]
   deny?: string[]
 }
@@ -216,6 +225,7 @@ function classifyNodeKind(tags: readonly string[]): TailnetNodeKind {
   if (tags.includes(TAG_RELAY)) return 'relay'
   if (tags.includes(TAG_ADMIN)) return 'admin'
   if (tags.includes(TAG_DEVICE)) return 'device'
+  if (tags.includes(TAG_CLIENT)) return 'client'
   return 'other'
 }
 

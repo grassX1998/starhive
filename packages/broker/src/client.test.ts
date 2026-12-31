@@ -1,13 +1,15 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { homedir, tmpdir } from 'node:os'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { request as httpRequest } from 'node:http'
+import { Agent as HttpsAgent, request as httpsRequest } from 'node:https'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { PROTOCOL_VERSION, type ProtocolError } from '@starhive/protocol'
+import { PROTOCOL_VERSION } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
+import { WebSocket } from 'ws'
 
-import { enrollDevice } from './enroll.js'
-import { FakeGateway } from './fake-gateway.js'
-import { createBroker, expandHomeCwd, type Broker, type ReadyInfo } from './index.js'
+import { createBroker, expandHomeCwd, WorkspaceRuntime, type Broker, type ReadyInfo } from './index.js'
 import { silentLogger } from './log.js'
 import {
   disposeTmuxServer,
@@ -17,58 +19,81 @@ import {
   waitFor,
 } from './test-helpers.js'
 
-interface Context {
-  gateway: FakeGateway
-  root: string
-  tmuxSocket: string
-  readyInfos: ReadyInfo[]
-}
-
 const brokers: Broker[] = []
-const gateways: FakeGateway[] = []
+const websockets: WebSocket[] = []
 const roots: string[] = []
 const sockets: string[] = []
 
-async function setup(): Promise<Context> {
-  const gateway = new FakeGateway()
-  gateways.push(gateway)
-  gateway.helloConfig = { rev: 4, params: { heartbeatIntervalMs: 60_000 } }
-  const url = await gateway.start()
-
-  const root = await mkdtemp(join(tmpdir(), 'starhive-broker-client-'))
-  roots.push(root)
-  const tmuxSocket = uniqueTmuxSocket()
-  sockets.push(tmuxSocket)
-  await enrollDevice({ gatewayUrl: url, token: gateway.token, root })
-
-  return { gateway, root, tmuxSocket, readyInfos: [] }
+async function newTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  roots.push(dir)
+  return dir
 }
 
-function startBroker(context: Context, overrides: Parameters<typeof createBroker>[0] = {}): Broker {
-  const { timeouts: overrideTimeouts, onReady: overrideOnReady, ...rest } = overrides
-  const broker = createBroker({
-    root: context.root,
-    tmuxSocket: context.tmuxSocket,
-    logger: silentLogger,
-    ...rest,
-    timeouts: {
-      reconnectMinMs: 60,
-      reconnectMaxMs: 500,
-      requestTimeoutMs: 1_000,
-      ...overrideTimeouts,
-    },
-    onReady: info => {
-      context.readyInfos.push(info)
-      overrideOnReady?.(info)
-    },
+function trackSocket(): string {
+  const socket = uniqueTmuxSocket('sh2cli')
+  sockets.push(socket)
+  return socket
+}
+
+function requestJson(input: {
+  url: string
+  method?: 'GET' | 'POST'
+  headers?: Record<string, string>
+  body?: unknown
+  mtls?: { keyPem: string; certPem: string }
+}): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: unknown }> {
+  const parsed = new URL(input.url)
+  const payload = input.body !== undefined ? JSON.stringify(input.body) : undefined
+  const isHttps = parsed.protocol === 'https:'
+  const agent = isHttps
+    ? new HttpsAgent({
+        ...(input.mtls !== undefined ? { key: input.mtls.keyPem, cert: input.mtls.certPem } : {}),
+        rejectUnauthorized: false,
+      })
+    : undefined
+  return new Promise((resolve, reject) => {
+    const reqFn = isHttps ? httpsRequest : httpRequest
+    const req = reqFn(
+      {
+        hostname: parsed.hostname,
+        port: Number(parsed.port),
+        path: `${parsed.pathname}${parsed.search}`,
+        method: input.method ?? 'GET',
+        headers: {
+          ...(payload !== undefined ? { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(payload)) } : {}),
+          ...input.headers,
+        },
+        ...(agent !== undefined ? { agent } : {}),
+      },
+      res => {
+        const chunks: Buffer[] = []
+        res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
+        res.on('end', () => {
+          agent?.destroy()
+          const text = Buffer.concat(chunks).toString('utf8')
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: text.length > 0 ? JSON.parse(text) : null,
+          })
+        })
+      },
+    )
+    req.on('error', err => {
+      agent?.destroy()
+      reject(err)
+    })
+    if (payload !== undefined) req.write(payload)
+    req.end()
   })
-  brokers.push(broker)
-  return broker
 }
 
 afterEach(async () => {
+  for (const ws of websockets.splice(0)) {
+    if (ws.readyState !== WebSocket.CLOSED) ws.terminate()
+  }
   for (const broker of brokers.splice(0)) await broker.stop().catch(() => undefined)
-  for (const gateway of gateways.splice(0)) await gateway.stop().catch(() => undefined)
   for (const socket of sockets.splice(0)) await disposeTmuxServer(socket)
   for (const root of roots.splice(0)) {
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
@@ -78,103 +103,117 @@ afterEach(async () => {
 describe('session cwd expansion', () => {
   it('expands ~ and ~/... but leaves ~user untouched', () => {
     expect(expandHomeCwd('~', '/home/test')).toBe('/home/test')
-    expect(expandHomeCwd('~/projects/starhive', '/home/test')).toBe(
-      '/home/test/projects/starhive',
-    )
+    expect(expandHomeCwd('~/projects/starhive', '/home/test')).toBe('/home/test/projects/starhive')
     expect(expandHomeCwd('~other/x', '/home/test')).toBe('~other/x')
     expect(expandHomeCwd('/tmp', '/home/test')).toBe('/tmp')
   })
 })
 
-describe('BrokerClient', () => {
-  it('hello 被接受后触发 ready；config.update 改变心跳周期并回 config.applied', async () => {
-    const context = await setup()
-    const broker = startBroker(context)
-    await broker.start()
+describe('Zero-Hub createBroker lifecycle', () => {
+  it('拒绝缺少 root/workspace 或未初始化 workspace 的启动请求（无 credentials.json 降级）', async () => {
+    expect(() => createBroker({})).toThrow(/requires root or mesh\.workspace/)
 
-    const connection = await context.gateway.waitForConnection()
-    const hello = await connection.waitForHello()
-
-    expect(hello.protocol).toBe(PROTOCOL_VERSION)
-    expect(hello.version.length).toBeGreaterThan(0)
-    expect(hello.hostname.length).toBeGreaterThan(0)
-    expect(hello.os.length).toBeGreaterThan(0)
-    expect(hello.arch.length).toBeGreaterThan(0)
-    expect(hello.home).toBe(homedir())
-
-    await waitFor(() => context.readyInfos[0], 2_000, 'ready callback')
-    expect(context.readyInfos[0]).toEqual({ connGen: 1, configRev: 4 })
-    await connection.waitForEvent(
-      'config.applied',
-      frame => frame.op === 'config.applied' && frame.body.rev === 4,
-    )
-    expect(connection.heartbeatBodies).toHaveLength(0)
-
-    await connection.request('config.update', { rev: 5, params: { heartbeatIntervalMs: 80 } })
-    await connection.waitForEvent(
-      'config.applied',
-      frame => frame.op === 'config.applied' && frame.body.rev === 5,
-    )
-    await connection.waitForHeartbeats(3, 2_000)
-
-    const first = connection.heartbeatBodies[0]
-    expect(first).toBeDefined()
-    expect(first?.metrics.cpuLoad.load1).toBeGreaterThanOrEqual(0)
-    expect(first?.metrics.mem.totalBytes).toBeGreaterThan(0)
-    expect(first?.metrics.mem.usedBytes).toBeGreaterThanOrEqual(0)
-    expect(first?.metrics.disk.totalBytes).toBeGreaterThanOrEqual(0)
-    expect(first?.metrics.uptimeSec).toBeGreaterThanOrEqual(0)
-
-    const times = connection.heartbeatTimes.slice(0, 3)
-    for (let index = 1; index < times.length; index += 1) {
-      const gap = (times[index] as number) - (times[index - 1] as number)
-      expect(gap).toBeGreaterThanOrEqual(40)
-      expect(gap).toBeLessThan(1_000)
-    }
-  })
-
-  it('断线后按指数退避重连并重新发 hello', async () => {
-    const context = await setup()
-    context.gateway.helloConfig = { rev: 1, params: { heartbeatIntervalMs: 60_000 } }
-    const broker = startBroker(context, {
-      timeouts: { reconnectMinMs: 120, reconnectMaxMs: 120, requestTimeoutMs: 1_000 },
-      random: () => 0.5,
+    const emptyRoot = await newTempDir('starhive-uninit-')
+    const broker = createBroker({
+      root: emptyRoot,
+      tmuxSocket: trackSocket(),
+      logger: silentLogger,
     })
-    await broker.start()
-
-    const first = await context.gateway.waitForConnection(0)
-    await first.waitForHello()
-
-    const closedAt = Date.now()
-    first.close()
-    const second = await context.gateway.waitForConnection(1, 3_000)
-    await second.waitForHello()
-    const elapsed = Date.now() - closedAt
-
-    expect(elapsed).toBeGreaterThanOrEqual(110)
-    expect(broker.deviceId).toBe(context.gateway.deviceId)
+    await expect(broker.start()).rejects.toThrow(/workspace is not initialized/)
   })
 
-  it('WS 断开时按进程组杀掉进行中的 exec', async () => {
-    const context = await setup()
-    const broker = startBroker(context, {
-      timeouts: {
-        reconnectMinMs: 60_000,
-        reconnectMaxMs: 60_000,
-        requestTimeoutMs: 2_000,
-        execKillGraceMs: 50,
+  it('无 credentials.json 直接基于 WorkspaceRuntime 启动 PeerServer、触发 onReady 并在停机时清理会话 exec', async () => {
+    const root = await newTempDir('starhive-zh-broker-')
+    const { runtime: initWs } = WorkspaceRuntime.initRoot({
+      root,
+      label: 'zero-hub-node',
+      webPassphrase: 'test-passphrase-zero-hub',
+      logger: silentLogger,
+    })
+    const expectedDeviceId = initWs.deviceId
+    const tls = initWs.ensureTlsMaterial()
+    initWs.close()
+    expect(existsSync(join(root, 'state', 'credentials.json'))).toBe(false)
+
+    const readyInfos: ReadyInfo[] = []
+    const broker = createBroker({
+      root,
+      tmuxSocket: trackSocket(),
+      version: '0.99.0-zh',
+      logger: silentLogger,
+      toolsDetector: async () => ({ codex: false, agy: false }),
+      tailnetDetector: async () => null,
+      timeouts: { execKillGraceMs: 50, requestTimeoutMs: 2_000 },
+      mesh: {
+        peerEnabled: true,
+        peerPort: 0,
+        peerHosts: ['127.0.0.1'],
+        webSupported: false,
+        controlSocket: false,
+        autoDetectTailnetProvider: false,
+        releaseAutoCheck: false,
+      },
+      onReady: info => readyInfos.push(info),
+    })
+    brokers.push(broker)
+    await broker.start()
+
+    const ready = await waitFor(() => readyInfos[0], 5_000, 'Zero-Hub onReady')
+    expect(ready.deviceId).toBe(expectedDeviceId)
+    expect(ready.peerPort).toBeGreaterThan(0)
+    expect(broker.deviceId).toBe(expectedDeviceId)
+    expect(broker.peerPort).toBe(ready.peerPort)
+
+    // 校验 mTLS PeerServer GET /peer/info 正常响应
+    const infoRes = await requestJson({
+      url: `https://127.0.0.1:${ready.peerPort}/peer/info`,
+      mtls: { keyPem: tls.keyPem, certPem: tls.certPem },
+    })
+    expect(infoRes.status).toBe(200)
+    expect(infoRes.body).toMatchObject({
+      device: {
+        deviceId: expectedDeviceId,
+        version: '0.99.0-zh',
+        protocol: PROTOCOL_VERSION,
+        peerPort: ready.peerPort,
       },
     })
-    await broker.start()
 
-    const connection = await context.gateway.waitForConnection()
-    await connection.waitForHello()
-
-    const pgidFile = join(context.root, 'exec.pgid')
-    await connection.request('exec.start', {
-      execId: 'sleep-30',
-      cmd: `echo $$ > ${shellQuote(pgidFile)}; exec sleep 30`,
+    // 建立 mTLS WS /ws/peer 连接并启动长跑 exec，验证 broker.stop() 按进程组清理子进程
+    const ws = new WebSocket(`wss://127.0.0.1:${ready.peerPort}/ws/peer`, {
+      key: tls.keyPem,
+      cert: tls.certPem,
+      rejectUnauthorized: false,
     })
+    websockets.push(ws)
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve())
+      ws.once('error', reject)
+    })
+
+    const pgidFile = join(root, 'exec.pgid')
+    const execStarted = new Promise<void>((resolve, reject) => {
+      ws.on('message', (data, isBinary) => {
+        if (isBinary) return
+        const frame = JSON.parse(data.toString('utf8')) as { t: string; id?: string; ok?: boolean }
+        if (frame.t === 'res' && frame.id === 'e1') {
+          if (frame.ok) resolve()
+          else reject(new Error(`exec.start rejected: ${data.toString('utf8')}`))
+        }
+      })
+    })
+    ws.send(
+      JSON.stringify({
+        t: 'req',
+        id: 'e1',
+        op: 'exec.start',
+        body: {
+          execId: 'sleep-30',
+          cmd: `echo $$ > ${shellQuote(pgidFile)}; exec sleep 30`,
+        },
+      }),
+    )
+    await execStarted
 
     const pgid = await waitFor(
       async () => {
@@ -190,34 +229,77 @@ describe('BrokerClient', () => {
     )
     expect(isProcessGroupAlive(pgid)).toBe(true)
 
-    connection.terminate()
-    await waitFor(() => !isProcessGroupAlive(pgid), 3_000, 'exec process group exit')
+    await broker.stop()
+    await waitFor(() => !isProcessGroupAlive(pgid), 3_000, 'exec process group exit on broker stop')
   })
 
-  it('PROTOCOL_UNSUPPORTED 触发长退避并回调（供 launcher 判定回滚）', async () => {
-    const context = await setup()
-    context.gateway.rejectHello('PROTOCOL_UNSUPPORTED', 'protocol out of range')
-    const rejected: ProtocolError[] = []
-    const broker = startBroker(context, {
-      timeouts: {
-        reconnectMinMs: 20,
-        reconnectMaxMs: 500,
-        handshakeFatalBackoffMs: 180,
-        requestTimeoutMs: 1_000,
-      },
-      random: () => 0.5,
-      onHandshakeRejected: error => rejected.push(error),
+  it('启用本地 Web 时无需 credentials.json 即可提供 GET /api/gateway 并在 stop() 后关闭端口', async () => {
+    const root = await newTempDir('starhive-zh-web-')
+    const webDir = join(root, 'web')
+    await mkdir(webDir, { recursive: true })
+    await writeFile(join(webDir, 'index.html'), '<!doctype html><title>Zero-Hub</title>\n')
+
+    const { runtime: initWs } = WorkspaceRuntime.initRoot({
+      root,
+      label: 'web-node',
+      webPassphrase: 'test-passphrase-zero-hub',
+      logger: silentLogger,
     })
+    initWs.close()
+
+    const readyInfos: ReadyInfo[] = []
+    const broker = createBroker({
+      root,
+      tmuxSocket: trackSocket(),
+      version: '0.99.1-zh',
+      logger: silentLogger,
+      toolsDetector: async () => ({ codex: false, agy: false }),
+      tailnetDetector: async () => null,
+      mesh: {
+        peerEnabled: true,
+        peerPort: 0,
+        peerHosts: ['127.0.0.1'],
+        webSupported: true,
+        webEnabled: true,
+        webBind: 'loopback',
+        webPort: 0,
+        webDir,
+        controlSocket: false,
+        autoDetectTailnetProvider: false,
+        releaseAutoCheck: false,
+      },
+      onReady: info => readyInfos.push(info),
+    })
+    brokers.push(broker)
     await broker.start()
+    await waitFor(() => readyInfos[0], 5_000, 'web broker onReady')
 
-    const first = await context.gateway.waitForConnection(0)
-    await first.waitForClose(2_000)
-    await waitFor(() => rejected[0], 2_000, 'handshake rejection callback')
-    expect(rejected[0]?.code).toBe('PROTOCOL_UNSUPPORTED')
+    const urls = broker.localWeb?.getConfig().urls ?? []
+    expect(urls.length).toBeGreaterThan(0)
+    const origin = urls[0]!
 
-    const closedAt = Date.now()
-    const second = await context.gateway.waitForConnection(1, 3_000)
-    await second.waitForHello()
-    expect(Date.now() - closedAt).toBeGreaterThanOrEqual(150)
+    const loginRes = await requestJson({
+      url: `${origin}/api/login`,
+      method: 'POST',
+      headers: { origin },
+      body: { token: 'test-passphrase-zero-hub' },
+    })
+    expect(loginRes.status).toBe(200)
+    const setCookie = loginRes.headers['set-cookie']
+    const cookie = (Array.isArray(setCookie) ? setCookie[0] : setCookie)?.split(';')[0] ?? ''
+    expect(cookie.length).toBeGreaterThan(0)
+
+    const gwRes = await requestJson({
+      url: `${origin}/api/gateway`,
+      headers: { cookie },
+    })
+    expect(gwRes.status).toBe(200)
+    expect(gwRes.body).toMatchObject({
+      version: '0.99.1-zh',
+      protocol: PROTOCOL_VERSION,
+    })
+
+    await broker.stop()
+    await expect(requestJson({ url: `${origin}/api/gateway` })).rejects.toThrow()
   })
 })

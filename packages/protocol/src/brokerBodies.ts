@@ -29,7 +29,6 @@ import {
   engineStatusMapSchema,
   type EngineStatusMap,
 } from './engines.js'
-import { isBrokerFeature, type BrokerFeature } from './features.js'
 
 /** 空 ack：broker 对无返回值的 req 回 `{}`。 */
 export const ackBodySchema = emptyObjectSchema
@@ -39,6 +38,17 @@ export const heartbeatBodySchema = z
     metrics: metricsSchema,
     /** 三引擎安装状态；旧 broker 省略。 */
     engines: engineStatusMapSchema.optional(),
+    /** 终端守护服务就绪态；旧 broker 或非托管模式省略。 */
+    terminalReady: z.boolean().optional(),
+  })
+  .strict()
+
+/** Zero-Hub Peer 周期性推送的实时资源指标事件体。 */
+export const metricsUpdateBodySchema = z
+  .object({
+    metrics: metricsSchema,
+    /** 可选：节点终端守护服务就绪态；旧节点或非托管模式省略。 */
+    terminalReady: z.boolean().optional(),
   })
   .strict()
 
@@ -64,6 +74,8 @@ export const helloBodySchema = z
     webEnabled: z.boolean().optional(),
     webBind: webBindModeSchema.optional(),
     webPort: portSchema.optional(),
+    /** 终端守护服务就绪态；旧 broker 或非托管模式省略。 */
+    terminalReady: z.boolean().optional(),
   })
   .strict()
 
@@ -85,24 +97,15 @@ export interface BrokerHelloData {
   webEnabled?: boolean
   webBind?: WebBindMode
   webPort?: number
+  terminalReady?: boolean
 }
 
-/**
- * 按 WS 升级头协商结果构造首个 hello body（发送端与兼容测试共用）。
- *
- * - `chat.v2`：才在 caps 里声明 `chat`（并允许后续 chat op）。
- * - `engines.v1`：才上报 `engines`；再协商 `engines.v2` 才带系统引擎 `agy` 键（A4）。
- * - 未协商时输出与旧 broker 完全一致（无 engines、caps 不含新增能力）。
- */
+/** 构造首个 hello body。 */
 export function buildBrokerHelloBody(
-  negotiated: readonly string[],
+  _negotiated: readonly string[],
   data: BrokerHelloData,
 ): BrokerHelloBody {
-  const has = (feature: BrokerFeature): boolean =>
-    negotiated.some(value => value === feature && isBrokerFeature(value))
   const caps = new Set<DeviceCap>(data.caps ?? [])
-  // chat.v3 表示能解析 v3 形状，隐含支持对话能力。
-  if (has('chat.v2') || has('chat.v3')) caps.add('chat')
   const body: BrokerHelloBody = {
     protocol: data.protocol,
     version: data.version,
@@ -114,11 +117,12 @@ export function buildBrokerHelloBody(
     ...(caps.size === 0 ? {} : { caps: [...caps] }),
     ...(data.tailnet === undefined ? {} : { tailnet: data.tailnet }),
     ...(data.update === undefined ? {} : { update: data.update }),
-    ...(has('engines.v1') && data.engines !== undefined ? { engines: data.engines } : {}),
-    ...(has('mesh.v1') && data.peerPort !== undefined ? { peerPort: data.peerPort } : {}),
-    ...(has('mesh.v1') && data.webEnabled !== undefined ? { webEnabled: data.webEnabled } : {}),
-    ...(has('mesh.v1') && data.webBind !== undefined ? { webBind: data.webBind } : {}),
-    ...(has('mesh.v1') && data.webPort !== undefined ? { webPort: data.webPort } : {}),
+    ...(data.engines === undefined ? {} : { engines: data.engines }),
+    ...(data.peerPort === undefined ? {} : { peerPort: data.peerPort }),
+    ...(data.webEnabled === undefined ? {} : { webEnabled: data.webEnabled }),
+    ...(data.webBind === undefined ? {} : { webBind: data.webBind }),
+    ...(data.webPort === undefined ? {} : { webPort: data.webPort }),
+    ...(data.terminalReady === undefined ? {} : { terminalReady: data.terminalReady }),
   }
   return helloBodySchema.parse(body)
 }
@@ -128,17 +132,18 @@ export type BrokerHeartbeatBody = z.infer<typeof heartbeatBodySchema>
 export interface BrokerHeartbeatData {
   metrics: z.infer<typeof metricsSchema>
   engines?: EngineStatusMap
+  terminalReady?: boolean
 }
 
-/** 按协商结果构造 heartbeat body；未协商 engines.v1 时保持旧形状。 */
+/** 构造 heartbeat body。 */
 export function buildBrokerHeartbeatBody(
-  negotiated: readonly string[],
+  _negotiated: readonly string[],
   data: BrokerHeartbeatData,
 ): BrokerHeartbeatBody {
-  const reportEngines = negotiated.includes('engines.v1')
   const body: BrokerHeartbeatBody = {
     metrics: data.metrics,
-    ...(reportEngines && data.engines !== undefined ? { engines: data.engines } : {}),
+    ...(data.engines === undefined ? {} : { engines: data.engines }),
+    ...(data.terminalReady === undefined ? {} : { terminalReady: data.terminalReady }),
   }
   return heartbeatBodySchema.parse(body)
 }
@@ -232,6 +237,7 @@ export const brokerUpdateBodySchema = z
   .object({
     updateId: nonEmptyStringSchema,
     version: nonEmptyStringSchema,
+    allowDowngrade: z.boolean().optional(),
   })
   .strict()
 

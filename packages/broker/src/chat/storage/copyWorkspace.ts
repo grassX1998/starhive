@@ -1,15 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import {
-  constants,
-  copyFile,
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  rm,
-  symlink,
-  unlink,
-  utimes,
+  constants, copyFile, lstat, mkdir, readdir, readFile, rm, symlink, unlink, utimes,
 } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
@@ -22,17 +13,18 @@ import {
 } from '@starhive/protocol'
 
 import { isRealPathStrictlyWithin, resolveExistingRealpath } from '../../git/worktree.js'
+import {
+  createDirectoryScanFilter,
+  isHomeOrFilesystemRoot,
+  type DirectoryScanOptions,
+} from '../../shared/dirScanFilter.js'
 import { assertPathAllowed, defaultSensitiveRoots } from '../../shared/sensitivePaths.js'
+import { ChatOpError } from '../errors.js'
 import { chatStateDir } from '../socket-path.js'
 import { isSafeTargetPath, isWithinDir } from './nonGitPathSafety.js'
 import {
-  BACKUP_MAX_SINGLE_FILE_BYTES,
-  buildSimpleUnifiedDiff,
-  canSkipHashByMtime,
-  isBinaryFile,
-  looksBinary,
-  scanNonGitDirectory,
-  sha256File,
+  BACKUP_MAX_SINGLE_FILE_BYTES, buildSimpleUnifiedDiff, canSkipHashByMtime,
+  isBinaryFile, looksBinary, scanNonGitDirectory, sha256File,
 } from './nonGitSnapshot.js'
 import { writeJsonAtomic } from './paths.js'
 
@@ -53,7 +45,25 @@ export interface CopyEligibilityResult {
 export interface CopyWorkspaceCreateOptions {
   /** 是否在副本根目录为被忽略的顶层依赖目录（如 `node_modules`/`.venv`/`venv`）创建指向主目录的符号链接（默认 false）。 */
   symlinkIgnoredDeps?: boolean
+  /** Broker 根目录；提供后自动封锁 `<root>/state` 作为复制源或内部符号链接目标。 */
+  root?: string
+  /** 用户主目录（默认 `os.homedir()`），用于推导默认敏感根目录。 */
+  home?: string
+  /** 额外禁止复制的敏感根目录列表。 */
+  deniedRoots?: readonly string[]
+  /** 覆盖运行平台判定（仅测试注入用）。 */
+  platform?: NodeJS.Platform
 }
+
+export interface CopyEligibilityOptions {
+  root?: string
+  home?: string
+  deniedRoots?: readonly string[]
+  platform?: NodeJS.Platform
+}
+
+const HOME_OR_ROOT_COPY_REJECT_REASON =
+  '用户主目录或系统根目录不支持副本隔离模式，请使用原地模式或指定具体项目子目录。'
 
 export interface CopyBaseManifest {
   version: 1
@@ -108,10 +118,24 @@ async function unlinkTopLevelSymlinks(copyPath: string): Promise<void> {
 /** 评估非 Git 目录是否满足受控 `copy` 隔离模式阈值。 */
 export async function evaluateCopyEligibility(
   projectPath: string,
+  options: CopyEligibilityOptions = {},
 ): Promise<CopyEligibilityResult> {
+  const resolvedProject = resolve(projectPath)
+  const scanOpts: DirectoryScanOptions = {
+    ...(options.home !== undefined ? { homeDir: options.home } : {}),
+    ...(options.platform !== undefined ? { platform: options.platform } : {}),
+    deniedRoots: [
+      ...(options.root !== undefined ? [resolve(options.root, 'state')] : []),
+      ...(options.deniedRoots ?? []),
+    ],
+  }
+  if (isHomeOrFilesystemRoot(resolvedProject, scanOpts)) {
+    return { eligible: false, reason: HOME_OR_ROOT_COPY_REJECT_REASON, fileCount: 0, totalBytes: 0 }
+  }
   const { entries, truncated } = await scanNonGitDirectory(
-    projectPath,
+    resolvedProject,
     COPY_WORKSPACE_MAX_FILES + 1,
+    scanOpts,
   )
   if (truncated || entries.length > COPY_WORKSPACE_MAX_FILES) {
     return {
@@ -145,6 +169,42 @@ async function copyFilePreferCow(src: string, dest: string): Promise<void> {
   }
 }
 
+async function assertNoSensitiveSymlinksInSource(
+  rootDir: string,
+  deniedRoots: readonly string[],
+  options: Pick<CopyWorkspaceCreateOptions, 'home' | 'platform'> = {},
+): Promise<void> {
+  const dirFilter = createDirectoryScanFilter({
+    scanRoot: rootDir,
+    ...(options.home !== undefined ? { homeDir: options.home } : {}),
+    ...(options.platform !== undefined ? { platform: options.platform } : {}),
+    deniedRoots,
+  })
+  const stack: string[] = [rootDir]
+  while (stack.length > 0) {
+    const dir = stack.pop()!
+    let items
+    try {
+      items = await readdir(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const item of items) {
+      const abs = join(dir, item.name)
+      if (item.isSymbolicLink()) {
+        await assertPathAllowed(abs, deniedRoots, {
+          forbidAncestors: false,
+          createError: msg => new ChatOpError('UNAUTHORIZED', msg),
+        })
+        continue
+      }
+      if (item.isDirectory() && !dirFilter.shouldSkipDir(abs, item.name)) {
+        stack.push(abs)
+      }
+    }
+  }
+}
+
 /**
  * Phase 3：为小中型非 Git 目录创建隔离副本工作区，并返回基线清单（供后续三方冲突回写）。
  */
@@ -154,7 +214,24 @@ export async function createCopyWorkspace(
   options: CopyWorkspaceCreateOptions = {},
 ): Promise<{ copyPath: string; manifest: CopyBaseManifest }> {
   const resolvedProject = resolve(projectPath)
-  const eligibility = await evaluateCopyEligibility(resolvedProject)
+  const homeOpts = {
+    ...(options.home !== undefined ? { homeDir: options.home } : {}),
+    ...(options.platform !== undefined ? { platform: options.platform } : {}),
+  }
+  if (isHomeOrFilesystemRoot(resolvedProject, homeOpts)) {
+    throw new Error(HOME_OR_ROOT_COPY_REJECT_REASON)
+  }
+  const deniedRoots = defaultSensitiveRoots(options.home ?? homedir(), [
+    ...(options.root !== undefined ? [resolve(options.root, 'state')] : []),
+    ...(options.deniedRoots ?? []),
+  ])
+  await assertPathAllowed(resolvedProject, deniedRoots, {
+    forbidAncestors: false,
+    createError: msg => new ChatOpError('UNAUTHORIZED', msg),
+  })
+  await assertNoSensitiveSymlinksInSource(resolvedProject, deniedRoots, options)
+
+  const eligibility = await evaluateCopyEligibility(resolvedProject, options)
   if (!eligibility.eligible) {
     throw new Error(eligibility.reason ?? '目录不满足副本隔离条件')
   }
@@ -167,7 +244,10 @@ export async function createCopyWorkspace(
   }
 
   await mkdir(copyPath, { recursive: true })
-  const { entries } = await scanNonGitDirectory(resolvedProject, COPY_WORKSPACE_MAX_FILES)
+  const { entries } = await scanNonGitDirectory(resolvedProject, COPY_WORKSPACE_MAX_FILES, {
+    ...homeOpts,
+    deniedRoots,
+  })
   const files: Record<string, { size: number; mtimeMs?: number; checkedAtMs?: number; sha256: string }> = {}
   const symlinkedDeps: string[] = []
 
@@ -196,6 +276,10 @@ export async function createCopyWorkspace(
         if (!COPY_SYMLINKABLE_DEP_DIRS.has(item.name)) continue
         if (!item.isDirectory() || item.isSymbolicLink()) continue
         const targetAbs = resolve(resolvedProject, item.name)
+        await assertPathAllowed(targetAbs, deniedRoots, {
+          forbidAncestors: false,
+          createError: msg => new ChatOpError('UNAUTHORIZED', msg),
+        })
         const linkAbs = resolve(copyPath, item.name)
         if (!isWithinDir(linkAbs, copyPath)) continue
         try {
@@ -300,14 +384,7 @@ export async function computeCopyWorkspaceDiff(
           added = d.added
         }
       }
-      files.push({
-        path: relPath,
-        status: 'added',
-        added,
-        removed: 0,
-        hasBackup: false,
-        source: 'copy',
-      })
+      files.push({ path: relPath, status: 'added', added, removed: 0, hasBackup: false, source: 'copy' })
       totalAdded += added
       continue
     }
@@ -328,14 +405,7 @@ export async function computeCopyWorkspaceDiff(
         removed = d.removed
       }
     }
-    files.push({
-      path: relPath,
-      status: 'modified',
-      added,
-      removed,
-      hasBackup: false,
-      source: 'copy',
-    })
+    files.push({ path: relPath, status: 'modified', added, removed, hasBackup: false, source: 'copy' })
     totalAdded += added
     totalRemoved += removed
   }
@@ -353,14 +423,7 @@ export async function computeCopyWorkspaceDiff(
         if (d.patch.length > 0) patches.push(d.patch)
         removed = d.removed
       }
-      files.push({
-        path: relPath,
-        status: 'deleted',
-        added: 0,
-        removed,
-        hasBackup: false,
-        source: 'copy',
-      })
+      files.push({ path: relPath, status: 'deleted', added: 0, removed, hasBackup: false, source: 'copy' })
       totalRemoved += removed
     }
   }

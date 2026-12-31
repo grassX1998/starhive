@@ -53,7 +53,7 @@ async function seedChat(
   const now = '2026-12-14T10:00:00.000Z'
   const meta: ChatMeta = {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     mode: 'default',
     cwd: projectPath,
     projectPath,
@@ -92,7 +92,6 @@ function createHarness(options: {
       : {}),
     listManagedProjects: () => managed,
     confirmations,
-    countEnabledCrons: () => 0,
     logger: silentLogger,
   })
   const backend = createHostToolsBackend({
@@ -104,7 +103,6 @@ function createHarness(options: {
     ...(options.remote !== undefined ? { remote: options.remote } : {}),
     now: () => new Date('2026-12-14T10:30:00.000Z'),
     listManagedProjects: () => managed,
-    getCronBridge: () => null,
     emit: () => {},
     ...(options.botContext !== undefined ? { botContext: options.botContext } : {}),
   })
@@ -333,7 +331,6 @@ describe('resume_task_delivery MCP tool', () => {
       getChat: () => chat,
       listManagedProjects: () => ['/workspace/demo'],
       confirmations,
-      countEnabledCrons: () => 0,
       logger: silentLogger,
     })
     const backend = createHostToolsBackend({
@@ -344,7 +341,6 @@ describe('resume_task_delivery MCP tool', () => {
       taskBridge,
       now: () => new Date('2026-12-14T10:30:00.000Z'),
       listManagedProjects: () => ['/workspace/demo'],
-      getCronBridge: () => null,
       emit: () => {},
     })
     const scope: HostAgentScope = { kind: 'device' }
@@ -376,5 +372,58 @@ describe('resume_task_delivery MCP tool', () => {
     const initialInput = taskCreateCall?.body.initialInput as { text?: string } | undefined
     expect(initialInput?.text).toContain('方案分支、需求范围或破坏性变更')
     expect(initialInput?.text).not.toContain('提交/PR/合并策略')
+  })
+
+  it('pauses active delivery via pause_task_delivery with audit reason, stays idempotent when already paused, and is reversible', async () => {
+    const root = makeRoot()
+    await seedChat(root, 'taskpause01', '/workspace/demo')
+
+    let phase: TaskDeliveryState['phase'] = 'watching'
+    const handleUpdate = vi.fn(async (req: { action: string }) => {
+      phase = req.action === 'pause' ? 'paused' : 'watching'
+      return { delivery: makeDelivery(phase) }
+    })
+    const autopilot = {
+      getState: vi.fn(async () => makeDelivery(phase)),
+      handleUpdate,
+    } as unknown as DeliveryAutopilot
+
+    const { store, backend, ctx } = createHarness({ root, autopilot })
+    const tools = buildHostControlTools({ kind: 'device' }, store, backend)
+    const pauseTool = tools.find(t => t.name === 'pause_task_delivery')!
+    const resumeTool = tools.find(t => t.name === 'resume_task_delivery')!
+
+    expect(pauseTool.resultKind).toBe('mutation')
+    expect(pauseTool.allowInEventTurn).toBe('l0_guarded')
+
+    const paused = await pauseTool.execute({ chatId: 'taskpause01', reason: '发现异常先暂停托管' }, ctx)
+    expect(paused.isError).toBeUndefined()
+    expect(JSON.parse(paused.text)).toMatchObject({
+      ok: true,
+      paused: true,
+      chatId: 'taskpause01',
+      previousPhase: 'watching',
+      phase: 'paused',
+    })
+    expect(handleUpdate).toHaveBeenCalledWith({
+      chatId: 'taskpause01',
+      action: 'pause',
+      reason: '发现异常先暂停托管',
+    })
+
+    // 重复暂停幂等返回 already_paused
+    const again = await pauseTool.execute({ chatId: 'taskpause01' }, ctx)
+    expect(again.isError).toBeUndefined()
+    expect(JSON.parse(again.text)).toMatchObject({
+      ok: true,
+      paused: false,
+      code: 'already_paused',
+      phase: 'paused',
+    })
+
+    // 完全可逆：可用 resume_task_delivery 恢复
+    const resumed = await resumeTool.execute({ chatId: 'taskpause01', reason: '确认安全后恢复' }, ctx)
+    expect(resumed.isError).toBeUndefined()
+    expect(JSON.parse(resumed.text)).toMatchObject({ ok: true, resumed: true, phase: 'watching' })
   })
 })

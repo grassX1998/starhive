@@ -172,7 +172,7 @@ function createLocalRouter(manager: ChatManager, selfDeviceId = 'self-dev'): Mes
     status: 'online',
     lastSeenAt: new Date().toISOString(),
     caps: ['chat', 'git'],
-    tools: { codex: false, claude: false, opencode: false },
+    tools: { codex: false },
   }
 
   return new MeshPeerRouter({
@@ -261,7 +261,6 @@ describe('MeshPeerRouter long timeout policy & AGY cold-start resilience', () =>
       launcher,
       sink: { sendEvent: () => true },
       logger: silentLogger,
-      systemEnginesAllowed: () => true,
     })
     managers.push(manager)
     const router = createLocalRouter(manager)
@@ -332,7 +331,6 @@ describe('MeshPeerRouter long timeout policy & AGY cold-start resilience', () =>
       launcher,
       sink: { sendEvent: () => true },
       logger: silentLogger,
-      systemEnginesAllowed: () => true,
       hostOpTimeoutMs: 300,
     })
     managers.push(manager)

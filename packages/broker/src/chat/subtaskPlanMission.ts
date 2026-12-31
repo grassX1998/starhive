@@ -1,15 +1,19 @@
 import { randomUUID } from 'node:crypto'
+import type { Socket } from 'node:net'
 
 import {
+  missionAcceptanceCriterionSchema,
   missionBudgetInputSchema,
   missionStageInputSchema,
   missionVerificationPolicySchema,
   taskDeliveryOverrideSchema,
   type ChatWorkspacePromotionRequestEvent,
+  type MissionAcceptanceCriterion,
   type MissionBudgetInput,
   type MissionStageInput,
   type MissionVerificationPolicy,
   type TaskDeliveryOverride,
+  type TaskIntent,
 } from '@starhive/protocol'
 
 import {
@@ -20,18 +24,18 @@ import {
 } from '../mission/ownerPlanBinding.js'
 import type { MissionService } from '../mission/missionService.js'
 import { ChatOpError } from './errors.js'
-import type { ChatMeta } from './log.js'
+import { readChatMeta, type ChatMeta } from './log.js'
 import { isReadonlyDetachedWorktree } from './managerParts/readonlyWorktree.js'
 import { evaluateCopyEligibility } from './storage/copyWorkspace.js'
 
-function asNonEmptyString(value: unknown, field: string): string {
+export function asNonEmptyString(value: unknown, field: string): string {
   if (typeof value !== 'string' || value.trim().length === 0) {
     throw new ChatOpError('BAD_REQUEST', `缺少必填参数 ${field}`)
   }
   return value.trim()
 }
 
-function asOptionalString(value: unknown): string | undefined {
+export function asOptionalString(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
   return trimmed.length > 0 ? trimmed : undefined
@@ -39,6 +43,27 @@ function asOptionalString(value: unknown): string | undefined {
 
 function asOptionalNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function parseOptionalAcceptanceCriteria(
+  raw: unknown,
+): MissionAcceptanceCriterion[] | undefined {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw)) {
+    throw new ChatOpError('BAD_REQUEST', 'acceptanceCriteria 必须为数组')
+  }
+  const criteria: MissionAcceptanceCriterion[] = []
+  for (let i = 0; i < raw.length; i += 1) {
+    const parsed = missionAcceptanceCriterionSchema.safeParse(raw[i])
+    if (!parsed.success) {
+      throw new ChatOpError(
+        'BAD_REQUEST',
+        `acceptanceCriteria[${i}] 参数不合法：${parsed.error.message}`,
+      )
+    }
+    criteria.push(parsed.data)
+  }
+  return criteria
 }
 
 /**
@@ -102,8 +127,10 @@ export async function handleProposeMission(
   }
 
   const title = asOptionalString(args.title)
-  const projectPath = asOptionalString(args.projectPath) ?? parentMeta.projectPath
+  const hasProjectStage = stages.some(s => (s.workspaceTarget ?? 'project') === 'project')
+  const projectPath = asOptionalString(args.projectPath) ?? (hasProjectStage ? parentMeta.projectPath : undefined)
   const maxStageFailures = asOptionalNumber(args.maxStageFailures)
+  const acceptanceCriteria = parseOptionalAcceptanceCriteria(args.acceptanceCriteria)
 
   assertPlanMissionBudgetGuard({
     stages,
@@ -126,6 +153,7 @@ export async function handleProposeMission(
     humanConfirmed: authorizedByUserToken,
     ...(title !== undefined ? { title } : {}),
     ...(projectPath !== undefined ? { projectPath } : {}),
+    ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
     ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
     ...(verificationPolicy !== undefined ? { verificationPolicy } : {}),
     ...(maxStageFailures !== undefined ? { maxStageFailures } : {}),
@@ -147,6 +175,9 @@ export async function handleProposeMission(
     progress: created.progress,
     autoStarted,
     pendingUserApproval: !autoStarted,
+    ...(created.warnings !== undefined && created.warnings.length > 0
+      ? { warnings: created.warnings }
+      : {}),
     message: autoStarted
       ? '已消费用户授权令牌，Mission 已创建并自动启动（phase=running）。'
       : 'Mission 草案已创建（phase=planning），尚未启动任何阶段。请等待用户在界面审阅并批准启动。',
@@ -207,10 +238,12 @@ export async function handleUpdateMissionStages(
     stages.push(parsed.data)
   }
   const reason = asOptionalString(args.reason)
+  const acceptanceCriteria = parseOptionalAcceptanceCriteria(args.acceptanceCriteria)
   const res = await missionService.updateMissionStages({
     chatId: missionChatId,
     stages,
     expectedOwnerPlanChatId: parentChatId,
+    ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
     ...(reason !== undefined ? { reason } : {}),
   })
   return {
@@ -228,11 +261,17 @@ export async function handleUpdateMissionStages(
   }
 }
 
-const PLAN_ALLOWED_CONTROL_ACTIONS = new Set(['pause', 'resume', 'skip_stage', 'escalate'])
+const PLAN_ALLOWED_CONTROL_ACTIONS = new Set([
+  'pause',
+  'resume',
+  'skip_stage',
+  'rerun_verify',
+  'escalate',
+])
 
 /**
  * Owner Plan Task 受控 Mission 控制能力：
- * - 允许：`pause`（安全止损）、`resume`（仅限 paused 态续跑，严禁绕过 planning 审批）、`skip_stage`（仅限 paused 态跳过未完成阶段）、`escalate`（显式向 HostAgent / 用户上报需人工决策摘要）；
+ * - 允许：`pause`（安全止损）、`resume`（仅限 paused 态续跑，严禁绕过 planning 审批）、`skip_stage`（仅限 paused 态跳过未完成阶段）、`rerun_verify`（非 planning/终态原子跳过未完成 verify-fix-* 并重跑验收）、`escalate`（显式向 HostAgent / 用户上报需人工决策摘要）；
  * - 严禁：`start`（必须经用户审批或 HostAgent 发起）、`cancel`（总控权限保留在用户/HostAgent，Plan Task 须通过 `escalate` 建议取消）。
  */
 export async function handleControlManagedMission(
@@ -259,7 +298,7 @@ export async function handleControlManagedMission(
   if (!PLAN_ALLOWED_CONTROL_ACTIONS.has(action)) {
     throw new ChatOpError(
       'BAD_REQUEST',
-      `不支持的受控 action：${action}（可选 pause | resume | skip_stage | escalate）`,
+      `不支持的受控 action：${action}（可选 pause | resume | skip_stage | rerun_verify | escalate）`,
     )
   }
 
@@ -310,6 +349,30 @@ export async function handleControlManagedMission(
       reason: reason ?? 'Owner Plan Task 主动暂停 Mission',
     })
     return { ok: true, action: 'pause', missionChatId, phase: res.ledger.phase, progress: res.progress }
+  }
+
+  if (action === 'rerun_verify') {
+    if (mission.ledger.phase === 'planning') {
+      throw new ChatOpError('CONFLICT', 'Mission 尚处于 planning 草案态，禁止执行 rerun_verify')
+    }
+    if (mission.ledger.phase === 'completed' || mission.ledger.phase === 'cancelled') {
+      throw new ChatOpError(
+        'CONFLICT',
+        `Mission 已处于终态 (${mission.ledger.phase})，无法执行 rerun_verify`,
+      )
+    }
+    const res = await missionService.controlMission({
+      chatId: missionChatId,
+      action: 'rerun_verify',
+      ...(reason !== undefined ? { reason } : {}),
+    })
+    return {
+      ok: true,
+      action: 'rerun_verify',
+      missionChatId,
+      phase: res.ledger.phase,
+      progress: res.progress,
+    }
   }
 
   if (mission.ledger.phase !== 'paused') {
@@ -493,5 +556,58 @@ export async function handleRequestWorkspacePromotion(options: {
     targetMode: rawTargetMode,
     message:
       '已向用户发送工作区晋升确认卡。当前工作区仍保持只读，等待用户显式确认后才会创建隔离工作区。',
+  }
+}
+
+export interface IntentSubscriberRegistry {
+  subscribe(chatId: string, socket: Socket): Promise<void>
+  notify(chatId: string, taskIntent: TaskIntent): void
+  revoke(chatId: string): void
+  clear(): void
+}
+
+/** 管理 `starhive-tasks` MCP 进程的实时任务意图订阅连接与推送。 */
+export function createIntentSubscriberRegistry(root: string): IntentSubscriberRegistry {
+  const subscribers = new Map<string, Set<Socket>>()
+  return {
+    async subscribe(chatId, socket) {
+      let subs = subscribers.get(chatId)
+      if (subs === undefined) {
+        subs = new Set()
+        subscribers.set(chatId, subs)
+      }
+      if (!subs.has(socket)) {
+        subs.add(socket)
+        socket.once('close', () => {
+          const set = subscribers.get(chatId)
+          if (set === undefined) return
+          set.delete(socket)
+          if (set.size === 0) subscribers.delete(chatId)
+        })
+      }
+      const meta = await readChatMeta(root, chatId).catch(() => null)
+      if (meta !== null && !socket.destroyed && socket.writable) {
+        socket.write(`${JSON.stringify({ type: 'intent_changed', taskIntent: meta.taskIntent ?? 'execute' })}\n`)
+      }
+    },
+    notify(chatId, taskIntent) {
+      const subs = subscribers.get(chatId)
+      if (subs === undefined || subs.size === 0) return
+      const payload = `${JSON.stringify({ type: 'intent_changed', taskIntent })}\n`
+      for (const sock of subs) {
+        if (!sock.destroyed && sock.writable) sock.write(payload)
+      }
+    },
+    revoke(chatId) {
+      const subs = subscribers.get(chatId)
+      if (subs === undefined) return
+      subscribers.delete(chatId)
+      for (const sock of subs) {
+        if (!sock.destroyed) sock.destroy()
+      }
+    },
+    clear() {
+      subscribers.clear()
+    },
   }
 }

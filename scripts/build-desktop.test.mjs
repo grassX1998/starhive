@@ -11,6 +11,7 @@ import builderConfig from '../apps/desktop/electron-builder.config.mjs'
 import { createMacSelfUpdater } from '../apps/desktop/src/macSelfUpdater.ts'
 import { assembleReleaseBundle } from './assemble-release-bundle.mjs'
 import {
+  DEFAULT_MIN_ANDROID_SHELL_VERSION,
   DEFAULT_MIN_SHELL_VERSION,
   buildDesktopBundleFromDirs,
   parseDesktopBundleArgs,
@@ -342,6 +343,13 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
     )?.[0]
     expect(winBuildStep).toBeTruthy()
     expect(winBuildStep).not.toContain('STARHIVE_RELEASE_SIGNING_KEY')
+
+    const androidBuildStep = workflow.match(
+      /- name: Build Android APK[\s\S]*?(?=\n\s+- name:)/,
+    )?.[0]
+    expect(androidBuildStep).toBeTruthy()
+    expect(androidBuildStep).toContain('--signing-pub-key')
+    expect(androidBuildStep).not.toContain('STARHIVE_RELEASE_SIGNING_KEY')
   })
 
   it('signs desktop metadata with Ed25519 so macSelfUpdater verifies latest-mac.yml.sig end-to-end', async () => {
@@ -435,16 +443,26 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
     const privPem = kp.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
 
     expect(DEFAULT_MIN_SHELL_VERSION).toBe('0.40.1')
+    expect(DEFAULT_MIN_ANDROID_SHELL_VERSION).toBe('0.206.4')
     expect(parseDesktopBundleArgs(['--version', 'v0.29.0', '--shell-api-version', '2'])).toMatchObject({
       version: '0.29.0',
       shellApiVersion: 2,
       minShellVersion: DEFAULT_MIN_SHELL_VERSION,
+      minAndroidShellVersion: DEFAULT_MIN_ANDROID_SHELL_VERSION,
     })
     expect(
-      parseDesktopBundleArgs(['--version', 'v0.41.0', '--min-shell-version', '0.35.3']),
+      parseDesktopBundleArgs([
+        '--version',
+        'v0.41.0',
+        '--min-shell-version',
+        '0.35.3',
+        '--min-android-shell-version',
+        '0.172.0',
+      ]),
     ).toMatchObject({
       version: '0.41.0',
       minShellVersion: '0.35.3',
+      minAndroidShellVersion: '0.172.0',
     })
 
     const built = await buildDesktopBundleFromDirs({
@@ -455,6 +473,7 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
       privateKeyPem: privPem,
     })
     expect(built.manifest.minShellVersion).toBe(DEFAULT_MIN_SHELL_VERSION)
+    expect(built.manifest.minAndroidShellVersion).toBe(DEFAULT_MIN_ANDROID_SHELL_VERSION)
     expect(built.artifactFile).toBe('starhive-desktop-bundle-0.29.0-any.tgz')
     const manifestBytes = readFileSync(built.manifestPath)
     const sigBase64 = readFileSync(built.sigPath, 'utf8').trim()

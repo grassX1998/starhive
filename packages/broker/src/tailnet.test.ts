@@ -4,20 +4,14 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { enrollDevice } from './enroll.js'
-import { FakeGateway } from './fake-gateway.js'
-import { createBroker, type Broker } from './index.js'
 import { silentLogger } from './log.js'
 import { BrokerTailnetPolicyService, type BrokerHeadscaleClient } from './tailnet/index.js'
 import { detectTailnet } from './tailnet.js'
-import { disposeTmuxServer, uniqueTmuxSocket } from './test-helpers.js'
+import { createZeroHubTestNode, type ZeroHubTestNode } from './test/zeroHubTestHarness.js'
 import { WorkspaceRuntime } from './workspace/runtime.js'
 
 const dirs: string[] = []
-const gateways: FakeGateway[] = []
-const roots: string[] = []
-const sockets: string[] = []
-const brokers: Broker[] = []
+const nodes: ZeroHubTestNode[] = []
 
 async function newDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), prefix))
@@ -26,10 +20,7 @@ async function newDir(prefix: string): Promise<string> {
 }
 
 afterEach(async () => {
-  for (const broker of brokers.splice(0)) await broker.stop().catch(() => undefined)
-  for (const gateway of gateways.splice(0)) await gateway.stop().catch(() => undefined)
-  for (const socket of sockets.splice(0)) await disposeTmuxServer(socket)
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+  for (const node of nodes.splice(0)) await node.dispose()
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
@@ -122,29 +113,21 @@ esac
     ).toEqual({ ip: '100.64.0.42', name: 'win-node' })
   })
 
-  it('reports tailnet in hello', async () => {
-    const gateway = new FakeGateway()
-    gateways.push(gateway)
-    const url = await gateway.start()
-    const root = await newDir('starhive-broker-tailnet-root-')
-    roots.push(root)
-    const socket = uniqueTmuxSocket('sh2tailnet')
-    sockets.push(socket)
-    await enrollDevice({ gatewayUrl: url, token: gateway.token, root })
-
-    const broker = createBroker({
-      root,
-      tmuxSocket: socket,
+  it('reports tailnet in Zero-Hub local summary and workspace presence', async () => {
+    const node = await createZeroHubTestNode({
+      prefix: 'starhive-broker-tailnet-',
       tailnetDetector: async () => ({ ip: '100.64.0.9', name: 'device-nine' }),
-      toolsDetector: async () => ({ codex: false, claude: false }),
-      logger: silentLogger,
     })
-    brokers.push(broker)
-    await broker.start()
+    nodes.push(node)
 
-    const connection = await gateway.waitForConnection(0, 5_000)
-    const hello = await connection.waitForHello(5_000)
-    expect(hello.tailnet).toEqual({ ip: '100.64.0.9', name: 'device-nine' })
+    expect(node.client.buildLocalSummary().tailnet).toEqual({
+      ip: '100.64.0.9',
+      name: 'device-nine',
+    })
+    expect(node.workspace.toPeerDirectoryDocument().devices[0]).toMatchObject({
+      tailnetIp: '100.64.0.9',
+      tailnetName: 'device-nine',
+    })
   })
 
   it('BrokerTailnetPolicyService serializes concurrent publish calls without duplicate revisions', async () => {

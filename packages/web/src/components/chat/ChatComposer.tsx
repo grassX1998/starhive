@@ -24,7 +24,7 @@ import { CHAT_UI, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
 import { readChatDraft, writeChatDraft } from '../../state/persistence'
 import type { CatalogSheetKind } from './CatalogSheet'
-import { imagesFromClipboard, type PendingChatImage } from './chatImages'
+import { filesFromClipboard, useFileDropZone, type PendingChatAttachment } from './chatAttachments'
 import { ComposerAttachments } from './ComposerAttachments'
 import { ComposerBar } from './ComposerBar'
 import type { ContextRingCompactionStats } from './ContextRing'
@@ -56,8 +56,8 @@ export interface ChatComposerProps {
   attachments: readonly ChatAttachment[]
   onAttach: () => void
   onRemoveAttachment: (index: number) => void
-  /** 待发送的粘贴图片；省略表示不支持图片。 */
-  images?: readonly PendingChatImage[]
+  /** 待发送的上传附件/图片；省略表示不支持上传。 */
+  images?: readonly PendingChatAttachment[]
   onPasteImages?: (files: File[]) => void
   onRemoveImage?: (id: string) => void
   /** v2 文本发送（未协商 chat.v3 时使用）。 */
@@ -176,15 +176,11 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
     modelGroups,
     activeGroupKey,
     modelTitle,
-    modelSupportsThinking,
-    activeThinking,
     effortOptions,
     activeEffortValue,
     activeEffortLabel,
-    effortIsVariant,
     modelRunningHint,
     pickModelGroup,
-    toggleThinking,
     pickEffortOption,
   } = useComposerModel({
     features,
@@ -383,11 +379,16 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
     if (props.onPasteImages === undefined) return
-    const files = imagesFromClipboard(event.clipboardData)
+    const files = filesFromClipboard(event.clipboardData)
     if (files.length === 0) return
     event.preventDefault()
     props.onPasteImages(files)
   }
+
+  const dropZone = useFileDropZone({
+    disabled: offline,
+    ...(props.onPasteImages === undefined ? {} : { onDropFiles: props.onPasteImages }),
+  })
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.nativeEvent.isComposing) return
@@ -498,7 +499,8 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
     )
 
   return (
-    <div className="ccomposer" ref={composerRef}>
+    <div className="ccomposer" ref={composerRef} style={{ position: 'relative' }} {...dropZone.bind}>
+      {dropZone.dragging ? <div className="ccomposer-drop">{CHAT_UI.dropFilesHint}</div> : null}
       <ComposerQueueBar
         queue={queue}
         busy={props.busy}
@@ -522,11 +524,8 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         modeHint={modeHint}
         modelGroups={modelGroups}
         activeGroupKey={activeGroupKey}
-        modelSupportsThinking={modelSupportsThinking}
-        activeThinking={activeThinking}
         effortOptions={effortOptions}
         activeEffortValue={activeEffortValue}
-        effortIsVariant={effortIsVariant}
         modelRunningHint={modelRunningHint}
         canQueue={canQueue}
         canSteer={canSteer}
@@ -535,7 +534,6 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         onClosePop={closePop}
         onPickMode={props.onSetMode}
         onPickModelGroup={pickModelGroup}
-        onToggleThinking={toggleThinking}
         onPickEffortOption={pickEffortOption}
         onDeliver={deliver}
       />
@@ -599,14 +597,12 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
           setPopIndex(0)
         }}
         onAttach={props.onAttach}
+        {...(props.onPasteImages === undefined ? {} : { onUploadFiles: props.onPasteImages })}
         canSetModel={features.has('setModel')}
         {...(modelTitle === undefined ? {} : { modelTitle })}
         {...(props.modelLabel === undefined ? {} : { modelLabel: props.modelLabel })}
-        modelSupportsThinking={modelSupportsThinking}
-        {...(activeThinking === undefined ? {} : { activeThinking })}
         hasEffortOptions={effortOptions.length > 0}
         {...(activeEffortLabel === undefined ? {} : { activeEffortLabel })}
-        effortIsVariant={effortIsVariant}
         {...(props.usage === undefined ? {} : { usage: props.usage })}
         {...(props.contextLimit === undefined ? {} : { contextLimit: props.contextLimit })}
         {...(props.compaction === undefined ? {} : { compaction: props.compaction })}

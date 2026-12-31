@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from 'react'
 
@@ -50,6 +51,8 @@ export interface HtmlPreviewProps {
   fullscreen: boolean
   scopedFullscreen?: boolean
   exportingPdf?: boolean
+  className?: string
+  iframeStyle?: CSSProperties
   onRefresh: () => void
   onToggleFullscreen: () => void
   onExportPdf?: () => void
@@ -76,6 +79,8 @@ export const HtmlPreview = forwardRef<HtmlPreviewHandle, HtmlPreviewProps>(funct
     fullscreen,
     scopedFullscreen = false,
     exportingPdf = false,
+    className,
+    iframeStyle,
     onRefresh,
     onToggleFullscreen,
     onExportPdf,
@@ -166,7 +171,7 @@ export const HtmlPreview = forwardRef<HtmlPreviewHandle, HtmlPreviewProps>(funct
 
   return (
     <div
-      className={`ed-html-preview${fullscreen ? ' fullscreen' : ''}`}
+      className={`ed-html-preview${fullscreen ? ' fullscreen' : ''}${className ? ` ${className}` : ''}`}
       data-scoped={scopedFullscreen ? 'true' : 'false'}
       role={fullscreen ? 'dialog' : undefined}
       aria-label={fullscreen ? `${name} · ${EDITOR_UI.preview}` : undefined}
@@ -203,6 +208,7 @@ export const HtmlPreview = forwardRef<HtmlPreviewHandle, HtmlPreviewProps>(funct
         ref={iframeRef}
         key={`${path}:${refreshSeq}`}
         className="ed-html-frame"
+        style={iframeStyle}
         title={name}
         srcDoc={srcDoc}
         sandbox={HTML_PREVIEW_SANDBOX}

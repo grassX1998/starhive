@@ -1,13 +1,20 @@
 import type {
   DesktopAttentionNotificationPayload,
+  DesktopNotificationChannel,
   DesktopNotificationTarget,
-  DesktopNotifyAttentionPayload,
 } from './types.js'
 import { formatTrayTooltip } from './trayAndMenu.js'
 
 export function normalizeAttentionCount(raw: unknown): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0
   return Math.min(999, Math.floor(raw))
+}
+
+function sanitizeNotificationChannel(raw: unknown): DesktopNotificationChannel | undefined {
+  if (raw === 'confirmations' || raw === 'decisions' || raw === 'replies') {
+    return raw
+  }
+  return undefined
 }
 
 function sanitizeTarget(raw: unknown): DesktopNotificationTarget | undefined {
@@ -38,9 +45,24 @@ function sanitizeTarget(raw: unknown): DesktopNotificationTarget | undefined {
     }
   }
   if (obj.kind === 'bot' && typeof obj.botId === 'string' && obj.botId.length > 0) {
+    const reportSeq =
+      typeof obj.reportSeq === 'number' && Number.isSafeInteger(obj.reportSeq) && obj.reportSeq > 0
+        ? obj.reportSeq
+        : undefined
+    const confirmationId =
+      typeof obj.confirmationId === 'string' && obj.confirmationId.length > 0
+        ? obj.confirmationId.slice(0, 128)
+        : undefined
+    const chatId =
+      typeof obj.chatId === 'string' && obj.chatId.length > 0
+        ? obj.chatId.slice(0, 128)
+        : undefined
     return {
       kind: 'bot',
       botId: obj.botId.slice(0, 128),
+      ...(reportSeq !== undefined ? { reportSeq } : {}),
+      ...(confirmationId !== undefined ? { confirmationId } : {}),
+      ...(chatId !== undefined ? { chatId } : {}),
     }
   }
   if (obj.kind === 'workspace-settings') {
@@ -58,21 +80,20 @@ export function sanitizeNotificationPayload(
   const id = typeof obj.id === 'string' && obj.id.length > 0 ? obj.id.slice(0, 160) : 'default'
   const title = obj.title.trim().slice(0, 120)
   const body = typeof obj.body === 'string' ? obj.body.trim().slice(0, 240) : ''
+  const channel = sanitizeNotificationChannel(obj.channel)
   const target = sanitizeTarget(obj.target)
-  return { id, title, body, ...(target !== undefined ? { target } : {}) }
-}
-
-export function sanitizeNotifyAttentionPayload(
-  raw: unknown,
-): DesktopNotifyAttentionPayload | null {
-  const base = sanitizeNotificationPayload(raw)
-  if (base === null) return null
-  const obj = raw as Record<string, unknown>
   const badgeCount =
     typeof obj.badgeCount === 'number' && Number.isFinite(obj.badgeCount)
       ? normalizeAttentionCount(obj.badgeCount)
       : undefined
-  return badgeCount !== undefined ? { ...base, badgeCount } : base
+  return {
+    id,
+    title,
+    body,
+    ...(channel !== undefined ? { channel } : {}),
+    ...(target !== undefined ? { target } : {}),
+    ...(badgeCount !== undefined ? { badgeCount } : {}),
+  }
 }
 
 export interface AttentionNotificationHost extends AttentionPlatformHost {
@@ -91,7 +112,7 @@ export function dispatchDesktopAttentionNotification(
   host: AttentionNotificationHost,
   rawPayload: unknown,
 ): { notified: boolean; badgeCount?: number } {
-  const payload = sanitizeNotifyAttentionPayload(rawPayload)
+  const payload = sanitizeNotificationPayload(rawPayload)
   if (payload === null) return { notified: false }
   const badgeCount =
     payload.badgeCount !== undefined

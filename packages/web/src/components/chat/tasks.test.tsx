@@ -15,7 +15,7 @@ import { TaskDraftView } from './TaskDraftView'
 function makeTaskChat(overrides: Partial<ChatSummary> = {}): ChatSummary {
   return {
     chatId: 't-1',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/wt/starhive/feat-1',
     mode: 'default',
     title: '实现 Worktree 隔离',
@@ -72,7 +72,8 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
         device={makeDevice({
           deviceId: 'd-1',
           caps: ['fs', 'git', 'chat'],
-          tools: { claude: true, codex: false },
+          tools: { codex: false, agy: true },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={onCreated}
@@ -127,7 +128,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
       chatId: 't-new',
       worktree: { path: '/wt/feat', branch: 'feat/fix-auth', baseBranch: 'main' },
     })
-    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('t-new', 'claude'))
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('t-new', 'agy'))
   })
 
   it('主目录位于特性分支时默认基线分支优先选主分支而非当前检出分支', async () => {
@@ -152,7 +153,8 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
         device={makeDevice({
           deviceId: 'd-1',
           caps: ['fs', 'git', 'chat'],
-          tools: { claude: true, codex: false },
+          tools: { codex: false, agy: true },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={vi.fn()}
@@ -194,7 +196,8 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
         device={makeDevice({
           deviceId: 'd-1',
           caps: ['fs', 'git', 'chat'],
-          tools: { claude: true, codex: false },
+          tools: { codex: false, agy: true },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={vi.fn()}
@@ -239,7 +242,8 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
         device={makeDevice({
           deviceId: 'd-1',
           caps: ['fs', 'git', 'chat'],
-          tools: { claude: true, codex: false },
+          tools: { codex: false, agy: true },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={vi.fn()}
@@ -282,7 +286,8 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
         device={makeDevice({
           deviceId: 'd-1',
           caps: ['fs', 'git', 'chat'],
-          tools: { claude: true, codex: false },
+          tools: { codex: false, agy: true },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={onCreated}
@@ -321,7 +326,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
       'd-1',
       expect.objectContaining({ baseRef: 'local-only', fetchRemote: false }),
     )
-    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('t-local', 'claude'))
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('t-local', 'agy'))
   })
 
   it('running 阶段收到 createTask 异常但未推送终态进度时仍解锁表单并可重试', async () => {
@@ -362,7 +367,8 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
         device={makeDevice({
           deviceId: 'd-1',
           caps: ['fs', 'git', 'chat'],
-          tools: { claude: true, codex: false },
+          tools: { codex: false, agy: true },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={onCreated}
@@ -402,7 +408,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/rpc error: connection dropped/)
     expect(screen.getByRole('checkbox', { name: '从远端最新拉起' })).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: '重试' }))
-    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('t-recovered', 'claude'))
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('t-recovered', 'agy'))
   })
 
   it('非 Git 仓库自动退回 Session 模式并直接新建普通对话', async () => {
@@ -425,7 +431,8 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
         device={makeDevice({
           deviceId: 'd-1',
           caps: ['fs', 'git', 'chat'],
-          tools: { claude: true, codex: false },
+          tools: { codex: false, agy: true },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={onCreated}
@@ -440,14 +447,14 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
     fireEvent.click(screen.getByRole('button', { name: '发送并开始对话' }))
 
     await waitFor(() =>
-      expect(connection.createChat).toHaveBeenCalledWith('d-1', 'claude', '/home/alpha/plain-dir'),
+      expect(connection.createChat).toHaveBeenCalledWith('d-1', 'agy', '/home/alpha/plain-dir'),
     )
     expect(connection.sendChatV3).toHaveBeenCalledWith(
       'd-1',
       'c-plain',
       expect.objectContaining({ input: { kind: 'prompt', text: '整理目录结构' } }),
     )
-    expect(onCreated).toHaveBeenCalledWith('c-plain', 'claude')
+    expect(onCreated).toHaveBeenCalledWith('c-plain', 'agy')
   })
 
   function makeClipboard(files: File[], text = ''): Partial<DataTransfer> {
@@ -494,7 +501,8 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
           deviceId: 'd-1',
           home: '/home/alpha',
           caps: ['fs', 'git', 'chat'],
-          tools: { claude: true, codex: false },
+          tools: { codex: false, agy: true },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={onCreated}
@@ -565,7 +573,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
         }),
       }),
     )
-    expect(onCreated).toHaveBeenCalledWith('t-img', 'claude')
+    expect(onCreated).toHaveBeenCalledWith('t-img', 'agy')
   })
 
   it('Session 模式粘贴图片携带 attachments 发送，且设备不支持图片时不误退回 Session 模式', async () => {
@@ -599,7 +607,8 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
           deviceId: 'd-1',
           home: '/home/alpha',
           caps: ['fs', 'git', 'chat'],
-          tools: { claude: true, codex: false },
+          tools: { codex: false, agy: true },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={onCreated}
@@ -643,7 +652,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
         },
       }),
     )
-    expect(onCreated).toHaveBeenCalledWith('c-img', 'claude')
+    expect(onCreated).toHaveBeenCalledWith('c-img', 'agy')
   })
 })
 
@@ -1058,7 +1067,7 @@ describe('ScmView 分支总改动与 Sidebar Tasks 分组', () => {
       deviceId: 'd-1',
       hostname: 'alpha',
       caps: ['fs', 'git', 'chat'],
-      tools: { claude: true, codex: false },
+      tools: { codex: false },
     })
     const key = projectKey('d-1', '/home/alpha/starhive')
     const project: Project = {
@@ -1093,7 +1102,7 @@ describe('ScmView 分支总改动与 Sidebar Tasks 分组', () => {
             makeTaskChat(),
             {
               chatId: 'c-1',
-              engine: 'claude',
+              engine: 'agy',
               cwd: '/home/alpha/starhive',
               mode: 'default',
               title: '主目录排查',
@@ -1177,7 +1186,8 @@ describe('ScmView 分支总改动与 Sidebar Tasks 分组', () => {
         device={makeDevice({
           deviceId: 'd-1',
           caps: ['fs', 'chat'],
-          tools: { claude: true, codex: false },
+          tools: { codex: false, agy: true },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={vi.fn()}

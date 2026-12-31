@@ -7,6 +7,15 @@ export {
   type BotPageSandboxProps,
 } from './BotPageSandbox'
 export {
+  buildBotUiHostMeta,
+  foldBotUiHostTasks,
+  projectHostMetaDevice,
+  type BotUiFoldedTask,
+  type BotUiHostDeviceProjection,
+  type BotUiHostMeta,
+  type BotUiHostMetaInput,
+} from './hostMeta'
+export {
   BOT_PAGE_INTERACTION_LIMIT,
   BOT_PAGE_INTERACTION_WINDOW_MS,
   createBotPageBridge,
@@ -14,6 +23,8 @@ export {
   validateExternalHttpsUrl,
   type BotPageBridge,
   type BotPageConfirmRequest,
+  type BotPageSwipeEvent,
+  type BotPageSwipePhase,
   type CreateBotPageBridgeOptions,
   type HostBridgeSnapshot,
   type PageBridgeHandlers,

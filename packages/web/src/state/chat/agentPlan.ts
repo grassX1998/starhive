@@ -32,7 +32,6 @@ const MUTATE_TOOL_NAMES = new Set([
   'multi_replace_file_content',
 ])
 const SHELL_TOOL_NAMES = new Set(['run_command', 'bash', 'shell', 'exec_command'])
-const CLAUDE_PLAN_PATH_RE = /(?:^|\/)\.claude\/plans\/[^/]+\.md$/i
 const BRAIN_ARTIFACT_PATH_RE = /(?:^|\/)brain\/[^/]+\/[^/]+\.md$/i
 const META_HEADING_RE =
   /^(?:re-?plan\s+if|回退|pitfalls?\s+to\s+watch|scope\s+guard|注意事项|已知坑点|风险|约束与注意事项|前提与约束)/i
@@ -405,7 +404,7 @@ interface TrackedArtifact {
 
 /**
  * 从对话消息流抽取最新的结构化执行计划（如 Antigravity `exit_plan_mode` / Codex `update_plan`）
- * 与用户可见的计划/设计文档产物（`ArtifactMetadata.UserFacing`、`.claude/plans` 与 `brain` 下的 Markdown 文档）。
+ * 与用户可见的计划/设计文档产物（`ArtifactMetadata.UserFacing` 与 `brain` 下的 Markdown 文档）。
  */
 export function extractAgentPlan(
   items: readonly ChatItem[],
@@ -465,7 +464,7 @@ export function extractAgentPlan(
     if (isExplicitNonUserFacing) continue
 
     const isUserFacingMeta = meta !== undefined && meta['UserFacing'] === true
-    const isConventionDoc = CLAUDE_PLAN_PATH_RE.test(path) || BRAIN_ARTIFACT_PATH_RE.test(path)
+    const isConventionDoc = BRAIN_ARTIFACT_PATH_RE.test(path)
     if (!isUserFacingMeta && !isConventionDoc) continue
 
     const existing = artifactMap.get(path)

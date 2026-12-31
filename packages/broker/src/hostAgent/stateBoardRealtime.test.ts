@@ -30,7 +30,7 @@ async function seedTaskChat(root: string, chatId: string, projectPath: string, t
   await ensureChatDir(root, chatId)
   await writeChatMeta(root, {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     cwd: projectPath,
     mode: 'bypassPermissions',
     kind: 'task',
@@ -429,7 +429,7 @@ describe('HostAgent state board: subagents/bg tasks, autoMerge/prDraft, no-PR CI
     mkdirSync(proj, { recursive: true })
     await writeChatMeta(root, {
       chatId: 't-local-old',
-      engine: 'claude',
+      engine: 'agy',
       cwd: proj,
       mode: 'default',
       kind: 'task',
@@ -518,11 +518,15 @@ describe('HostAgent state board: subagents/bg tasks, autoMerge/prDraft, no-PR CI
     const rendered = renderLayer2LiveStateBoard({ board: remoteBoard, crons: [] })
     expect(rendered).toContain('Git远端(github:org/switch, PR/CI自动合并可用)')
 
-    await new Promise(resolve => setTimeout(resolve, 30))
-    const upgradedMeta = await readChatMeta(root, 't-local-old')
-    expect(upgradedMeta?.workspace?.vcsKind).toBe('git-remote')
-    expect(upgradedMeta?.workspace?.autoMergeLocal).toBeUndefined()
-    expect(triggeredRepos).toContain(proj)
+    await vi.waitFor(
+      async () => {
+        const upgradedMeta = await readChatMeta(root, 't-local-old')
+        expect(upgradedMeta?.workspace?.vcsKind).toBe('git-remote')
+        expect(upgradedMeta?.workspace?.autoMergeLocal).toBeUndefined()
+        expect(triggeredRepos).toContain(proj)
+      },
+      { timeout: 2_000, interval: 15 },
+    )
 
     // 3) 即使 Host Agent 误传 autoMergeLocal=true，对已切换 GitHub 的项目也自动忽略并返回 PR 交付模式
     const created = await bridge.createTask({

@@ -51,7 +51,7 @@ function findQuestion(frames: Frame[], chatId: string) {
 
 /** 问题卡适配器：按 mode 决定发出多小/多大的问题，以及回答时的确认语义。 */
 class QuestionAdapter implements EngineAdapter {
-  readonly engine: ChatEngine = 'claude'
+  readonly engine: ChatEngine = 'dsh'
   private readonly queue = new AsyncQueue<AdapterEvent>()
   private turn = 0
   readonly answers: Array<{ nativeRef: string; response: AdapterQuestionAnswer }> = []
@@ -115,7 +115,7 @@ class QuestionAdapter implements EngineAdapter {
 
 /** setModel 失败适配器：catalog 公开 setModel 能力，但回传失败。 */
 class FailingSetModelAdapter implements EngineAdapter {
-  readonly engine: ChatEngine = 'claude'
+  readonly engine: ChatEngine = 'dsh'
   private readonly queue = new AsyncQueue<AdapterEvent>()
 
   async start(_options: EngineStartOptions): Promise<void> {}
@@ -509,7 +509,7 @@ describe('chat.v3 第二批：编辑提案', () => {
 describe('chat.v3 第二批：模型目录与 setModel', () => {
   const models: ModelEntry[] = [
     { id: 'group/main' },
-    { id: 'group/alt', variants: ['fast'], efforts: ['low'], thinking: true },
+    { id: 'group/alt', label: 'Alt', contextWindow: 128000 },
   ]
 
   it('catalog.models 合成默认模型 + 运行时目录；setModel 只能在目录内', async () => {
@@ -525,14 +525,14 @@ describe('chat.v3 第二批：模型目录与 setModel', () => {
     const chatId = await createChat(manager, root)
 
     const catalog = (await manager.dispatch('chat.catalog', { chatId, clientProto: 3 })) as {
-      models: Array<{ id: string; default?: boolean; variants?: string[] }>
+      models: Array<{ id: string; default?: boolean }>
     }
     expect(catalog.models).toEqual([
       { id: 'group/main', default: true },
-      { id: 'group/alt', variants: ['fast'], efforts: ['low'], thinking: true },
+      { id: 'group/alt', label: 'Alt', contextWindow: 128000 },
     ])
 
-    // 验证 runtime.models 带 pricing / protocols 等扩展元信息时被严格白名单投影，不污染 chat.catalog
+    // 验证 runtime.models 带 pricing 等扩展元信息时被严格白名单投影，不污染 chat.catalog
     const richRoot = await newRoot()
     const richFrames: Frame[] = []
     const richModels: ModelEntry[] = [
@@ -540,13 +540,11 @@ describe('chat.v3 第二批：模型目录与 setModel', () => {
         id: 'group/main',
         label: '主力',
         pricing: { inputPer1M: 4, outputPer1M: 20 },
-        protocols: ['anthropic-messages', 'openai-responses'],
       },
       {
         id: 'vm2apicc/claude-fable-5-2',
         label: 'Claude Fable 5.2',
         pricing: { inputPer1M: 8, outputPer1M: 40 },
-        protocols: ['anthropic-messages'],
       },
     ]
     const richManager = makeManager(
@@ -574,19 +572,9 @@ describe('chat.v3 第二批：模型目录与 setModel', () => {
       }),
     ).rejects.toThrow(/目录内/)
 
-    await expect(
-      manager.dispatch('chat.setModel', {
-        chatId,
-        model: 'group/alt',
-        variant: 'bad',
-        clientProto: 3,
-      }),
-    ).rejects.toThrow(/variant/)
-
     await manager.dispatch('chat.setModel', {
       chatId,
       model: 'group/alt',
-      variant: 'fast',
       effort: 'low',
       thinking: true,
       clientProto: 3,
@@ -601,7 +589,6 @@ describe('chat.v3 第二批：模型目录与 setModel', () => {
     )
     expect(changed).toMatchObject({
       model: 'group/alt',
-      variant: 'fast',
       effort: 'low',
       thinking: true,
     })
@@ -661,7 +648,7 @@ describe('chat.v3 第二批：运行中 setMode', () => {
       'pending approval (running)',
     )
 
-    await manager.dispatch('chat.setMode', { chatId, mode: 'acceptEdits' })
+    await manager.dispatch('chat.setMode', { chatId, mode: 'auto' })
     const changed = await waitFor(
       () =>
         frames.find(
@@ -670,7 +657,7 @@ describe('chat.v3 第二批：运行中 setMode', () => {
       5_000,
       'running mode_changed',
     )
-    expect(changed.mode).toBe('acceptEdits')
+    expect(changed.mode).toBe('auto')
   })
 })
 
@@ -787,12 +774,12 @@ describe('chat.v3 第二批：发送与队列', () => {
     expect(cancelled.items[0]?.version).toBe(2)
   })
 
-  it('运行中排队的消息不提前嵌入对话流：编辑/取消同步生效，生效时才插在对应轮次之前', async () => {
+  it('运行中排队的消息不提前嵌入对话流：取消同步生效，生效时才插在对应轮次之前', async () => {
     const root = await newRoot()
     const frames: Frame[] = []
     const manager = makeManager(root, new RealLauncher(createStubAdapter), frames)
     await manager.start()
-    const chatId = await createChat(manager, root, 'opencode')
+    const chatId = await createChat(manager, root, 'codex')
 
     // 第一轮触发审批，保持 turnState === 'running'。
     await manager.dispatch('chat.send', {
@@ -860,15 +847,7 @@ describe('chat.v3 第二批：发送与队列', () => {
     expect(messagesWhileRunning.some(msg => msg.clientMessageId === 'q-edit')).toBe(false)
     expect(messagesWhileRunning.some(msg => msg.clientMessageId === 'q-cancel')).toBe(false)
 
-    // 编辑 q-edit、取消 q-cancel。
-    await manager.dispatch('chat.queueEdit', {
-      chatId,
-      clientMessageId: 'q-edit',
-      version: 1,
-      op: 'replace',
-      text: '新排队内容',
-      clientProto: 3,
-    })
+    // 取消 q-cancel。
     await manager.dispatch('chat.queueEdit', {
       chatId,
       clientMessageId: 'q-cancel',
@@ -890,7 +869,7 @@ describe('chat.v3 第二批：发送与队列', () => {
             frame.chatId === chatId &&
             frame.event.type === 'message' &&
             frame.event.message.role === 'assistant' &&
-            frame.event.message.text === '已完成排队：新排队内容',
+            frame.event.message.text === '已完成排队：旧排队内容',
         ),
       5_000,
       'second turn assistant reply',
@@ -922,10 +901,10 @@ describe('chat.v3 第二批：发送与队列', () => {
       frame =>
         frame.event.type === 'message' &&
         frame.event.message.role === 'assistant' &&
-        frame.event.message.text === '已完成排队：新排队内容',
+        frame.event.message.text === '已完成排队：旧排队内容',
     )
 
-    // q-edit 必须在第一轮结束之后、第二轮开始之前嵌入，且文本为替换后的「新排队内容」。
+    // q-edit 必须在第一轮结束之后、第二轮开始之前嵌入，且文本为「旧排队内容」。
     expect(turn1AssistantIdx).toBeGreaterThan(-1)
     expect(turn1IdleIdx).toBeGreaterThan(turn1AssistantIdx)
     expect(queuedUserIdx).toBeGreaterThan(turn1IdleIdx)
@@ -934,7 +913,7 @@ describe('chat.v3 第二批：发送与队列', () => {
     const queuedMsg = (
       chatFrames[queuedUserIdx]?.event as Extract<ChatStreamEvent, { type: 'message' }>
     ).message
-    expect(queuedMsg.text).toBe('新排队内容')
+    expect(queuedMsg.text).toBe('旧排队内容')
 
     // 被取消的 q-cancel 从未进入对话消息流。
     expect(
@@ -961,7 +940,7 @@ describe('chat.v3 第二批：host 能力协商', () => {
       t: 'hello',
       hostProto: 1,
       chatId: CHAT_ID,
-      engine: 'claude',
+      engine: 'dsh',
       lastSeq: 0,
       caps: ['catalog', 'blob', 'v3events'],
     })

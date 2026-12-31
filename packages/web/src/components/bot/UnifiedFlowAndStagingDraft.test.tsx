@@ -12,7 +12,6 @@ import { describe, expect, it, vi } from 'vitest'
 import type { UiConnection } from '../../conn/UiConnection'
 import { TaskArchiveDialog } from '../chat/TaskArchiveDialog'
 import { TaskPlanReviewPanel } from '../chat/TaskStagingDrafts'
-import { FlowDraftCard } from './FlowDraftCard'
 import { FlowPanel } from './FlowPanel'
 
 function makeScheduleFlow(overrides: Partial<ScenarioFlow> = {}): ScenarioFlow {
@@ -30,7 +29,7 @@ function makeScheduleFlow(overrides: Partial<ScenarioFlow> = {}): ScenarioFlow {
         kind: 'dispatch_task',
         target: { deviceId: 'dev-1', projectPath: '/srv/app' },
         mode: 'readonly_scout',
-        engine: 'claude',
+        engine: 'agy',
         promptTemplate: '巡检近期提交',
         awaitCompletion: true,
         autoRecycleWorktree: true,
@@ -96,7 +95,7 @@ function makeWorkflowRunFlow(overrides: Partial<ScenarioFlow> = {}): ScenarioFlo
 function makeIssuePlanTask(overrides: Partial<ChatSummary> = {}): ChatSummary {
   return {
     chatId: 'plan_issue_42',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/srv/app',
     mode: 'default',
     kind: 'task',
@@ -174,7 +173,7 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
       />,
     )
 
-    expect(screen.getByTestId('bot-flow-panel')).toHaveTextContent('Unified Flows (2/2)')
+    expect(screen.getByTestId('bot-flow-panel')).toHaveTextContent('自动化规则 (2/2)')
     expect(screen.getByTestId('flow-security-badge-flow_issue_1')).toHaveTextContent('外部仅分诊')
     // 最近执行轨迹默认折叠，并在折叠态给出异常高亮提示
     expect(screen.getByTestId('flow-recent-runs-toggle')).toHaveAttribute('aria-expanded', 'false')
@@ -476,75 +475,6 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
     })
   })
 
-  it('FlowDraftCard 正确渲染 github_workflow_run 触发器摘要（仓库、分支、Workflow 与自动重跑）', () => {
-    const ciFlow = makeWorkflowRunFlow()
-    const { rerender } = render(
-      <FlowDraftCard
-        flow={{
-          name: ciFlow.name,
-          enabled: true,
-          sourceTrust: 'trusted',
-          trigger: ciFlow.trigger,
-          steps: ciFlow.steps,
-        }}
-        onConfirmEnable={vi.fn().mockResolvedValue(true)}
-      />,
-    )
-
-    expect(screen.getByTestId('flow-draft-card')).toHaveTextContent(
-      'CI/CD · octocat/starhive (master, main) · Workflow: CI, Release · 自动重跑 ≤2次',
-    )
-
-    rerender(
-      <FlowDraftCard
-        flow={{
-          name: '只读 CI 监控',
-          enabled: true,
-          sourceTrust: 'trusted',
-          trigger: {
-            kind: 'github_workflow_run',
-            source: { projectPath: '/srv/app' },
-            branches: ['master'],
-            conclusions: ['failure'],
-            events: ['push'],
-            pollIntervalSec: 180,
-            includeFailedJobLogs: true,
-            maxFailedJobs: 3,
-          },
-          steps: ciFlow.steps,
-        }}
-        onConfirmEnable={vi.fn().mockResolvedValue(true)}
-      />,
-    )
-
-    expect(screen.getByTestId('flow-draft-card')).toHaveTextContent(
-      'CI/CD · /srv/app (master) · 不自动重跑',
-    )
-
-    rerender(
-      <FlowDraftCard
-        flow={{
-          name: '主分支 CI 0 确认自迭代',
-          enabled: true,
-          sourceTrust: 'trusted',
-          trigger: ciFlow.trigger,
-          steps: ciFlow.steps,
-          approvalPolicy: {
-            mode: 'auto_if_trusted',
-            maxAutoDispatchesPerDay: 5,
-            deliveryOverride: { maxAutoMergeFiles: 0, maxAutoMergeDiffLines: 1500 },
-            autoRepairGuardrails: { maxConsecutiveAutoRepairs: 3, signatureCooldownHours: 12 },
-          },
-        }}
-        onConfirmEnable={vi.fn().mockResolvedValue(true)}
-      />,
-    )
-    expect(screen.getByTestId('flow-draft-auto-repair-guardrails')).toHaveTextContent(
-      '自动修复护栏：不限文件 / ≤1500 行 · 连续熔断 3 次 · 冷却 12h · 每日上限 5',
-    )
-    expect(screen.getByTestId('flow-draft-auto-repair-guardrails')).toHaveTextContent('Draft PR')
-  })
-
   it('FlowEditorForm 支持 auto_if_trusted 自动修复护栏配置、0 不限制语义、编辑无损回显与协议 Schema 校验', async () => {
     const onUpsertFlow = vi.fn().mockResolvedValue(true)
     const existingAutoFlow = makeWorkflowRunFlow({
@@ -565,8 +495,6 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
         maxAutoDispatchesPerDay: 6,
         deliveryOverride: {
           autoMerge: true,
-          maxAutoMergeFiles: 0,
-          maxAutoMergeDiffLines: 500,
         },
         autoRepairGuardrails: {
           maxConsecutiveAutoRepairs: 3,
@@ -592,13 +520,13 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
     expect(screen.getByTestId('flow-security-badge-flow_ci_auto')).toHaveTextContent('可信自动修复')
     fireEvent.click(screen.getByTestId('flow-detail-flow_ci_auto'))
     expect(screen.getByTestId('flow-detail-guardrails-flow_ci_auto')).toHaveTextContent(
-      '文件不限 / ≤500 行 · 连续熔断 3 次 · 冷却 48h · 每日上限 6',
+      '连续熔断 3 次 · 冷却 48h · 每日上限 6',
     )
 
-    // 编辑已有 Flow：验证 0 与隐藏字段无损回显和保存
+    // 编辑已有 Flow：验证隐藏字段无损回显和保存，且不再渲染体量红线输入框
     fireEvent.click(screen.getByTestId('flow-edit-flow_ci_auto'))
-    expect((screen.getByTestId('flow-guardrail-max-files-input') as HTMLInputElement).value).toBe('0')
-    expect((screen.getByTestId('flow-guardrail-max-diff-lines-input') as HTMLInputElement).value).toBe('500')
+    expect(screen.queryByTestId('flow-guardrail-max-files-input')).toBeNull()
+    expect(screen.queryByTestId('flow-guardrail-max-diff-lines-input')).toBeNull()
     expect((screen.getByTestId('flow-guardrail-max-consecutive-input') as HTMLInputElement).value).toBe('3')
     expect((screen.getByTestId('flow-guardrail-cooldown-hours-input') as HTMLInputElement).value).toBe('48')
     expect((screen.getByTestId('flow-guardrail-max-daily-input') as HTMLInputElement).value).toBe('6')
@@ -610,7 +538,7 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
     expect(editedPayload.approvalPolicy).toEqual({
       mode: 'auto_if_trusted',
       maxAutoDispatchesPerDay: 6,
-      deliveryOverride: { autoMerge: true, maxAutoMergeFiles: 0, maxAutoMergeDiffLines: 500 },
+      deliveryOverride: { autoMerge: true },
       autoRepairGuardrails: {
         maxConsecutiveAutoRepairs: 3,
         signatureCooldownHours: 48,
@@ -618,21 +546,19 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
       },
     })
 
-    // 新建 github_workflow_run + auto_if_trusted，验证默认值与 0 关闭限制
+    // 新建 github_workflow_run + auto_if_trusted，验证默认护栏且不写入体量红线
     fireEvent.click(screen.getByTestId('flow-new-btn'))
     fireEvent.click(screen.getByTestId('flow-preset-github-workflow-run'))
     expect(screen.queryByTestId('flow-auto-repair-guardrails-section')).toBeNull()
     fireEvent.change(screen.getByTestId('flow-approval-mode-select'), {
       target: { value: 'auto_if_trusted' },
     })
-    expect((screen.getByTestId('flow-guardrail-max-files-input') as HTMLInputElement).value).toBe('20')
-    expect((screen.getByTestId('flow-guardrail-max-diff-lines-input') as HTMLInputElement).value).toBe('1000')
+    expect(screen.queryByTestId('flow-guardrail-max-files-input')).toBeNull()
+    expect(screen.queryByTestId('flow-guardrail-max-diff-lines-input')).toBeNull()
     expect((screen.getByTestId('flow-guardrail-max-consecutive-input') as HTMLInputElement).value).toBe('2')
     expect((screen.getByTestId('flow-guardrail-cooldown-hours-input') as HTMLInputElement).value).toBe('24')
     expect((screen.getByTestId('flow-guardrail-max-daily-input') as HTMLInputElement).value).toBe('3')
 
-    fireEvent.change(screen.getByTestId('flow-guardrail-max-files-input'), { target: { value: '0' } })
-    fireEvent.change(screen.getByTestId('flow-guardrail-max-diff-lines-input'), { target: { value: '0' } })
     fireEvent.change(screen.getByTestId('flow-guardrail-max-consecutive-input'), { target: { value: '4' } })
     fireEvent.change(screen.getByTestId('flow-guardrail-cooldown-hours-input'), { target: { value: '12' } })
     fireEvent.change(screen.getByTestId('flow-guardrail-max-daily-input'), { target: { value: '5' } })
@@ -643,7 +569,6 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
     expect(createdPayload.approvalPolicy).toEqual({
       mode: 'auto_if_trusted',
       maxAutoDispatchesPerDay: 5,
-      deliveryOverride: { maxAutoMergeFiles: 0, maxAutoMergeDiffLines: 0 },
       autoRepairGuardrails: { maxConsecutiveAutoRepairs: 4, signatureCooldownHours: 12 },
     })
   })
@@ -673,7 +598,7 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
         stepResults: [],
         sourceTrust: 'trusted',
         autoDispatchedTaskIds: ['task_fix_1', 'task_fix_2'],
-        guardBlocks: ['downgraded:high_risk_path_draft_pr', 'downgraded:diff_budget_draft_pr'],
+        guardBlocks: ['downgraded:high_risk_path_draft_pr'],
         summary: '自动派发 2 个修复任务并按红线降级 Draft',
       },
     ]
@@ -705,12 +630,10 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
     expect(screen.getByTestId('flow-run-row-run-hr')).toHaveTextContent('降级 Draft')
     expect(screen.getByTestId('flow-run-auto-dispatched-run-hr')).toHaveTextContent('自动派发 2')
     expect(screen.getByTestId('flow-run-downgrade-high-risk-run-hr')).toHaveTextContent('高危路径→Draft')
-    expect(screen.getByTestId('flow-run-downgrade-diff-budget-run-hr')).toHaveTextContent('超体量→Draft')
     fireEvent.click(screen.getByTestId('flow-run-toggle-run-hr'))
     expect(screen.getByTestId('flow-run-detail-run-hr')).toHaveTextContent(
       '自动派发任务（2）：task_fix_1, task_fix_2',
     )
     expect(screen.getByTestId('flow-run-detail-run-hr')).toHaveTextContent('高危路径降级')
-    expect(screen.getByTestId('flow-run-detail-run-hr')).toHaveTextContent('Blast Radius 超限降级')
   })
 })

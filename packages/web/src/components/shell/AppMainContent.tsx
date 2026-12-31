@@ -19,7 +19,7 @@ import { lazyWithRecovery } from '../../lazy'
 import type { AgentSection } from '../../state/agent'
 import { BotWorkspace } from '../bot/BotWorkspace'
 import type { PendingBotForward } from '../chat/BotForwardContext'
-import type { BotReturnTarget } from '../bot/useBotShellController'
+import type { BotReturnTarget, DesktopBotFocusIntent } from '../bot/useBotShellController'
 import type { EditorGuard } from '../editor/EditorWorkspace'
 import { EmptyState } from '../EmptyState'
 import { ErrorBoundary } from '../ErrorBoundary'
@@ -63,6 +63,7 @@ export interface AppMainContentProps {
   connection: UiConnection | null
   connectionPhase: ConnectionPhase
   canWrite: boolean
+  isWorkspaceRoot?: boolean
   showAgentConfig: boolean
   showNetworkPolicy?: boolean
   networkPolicyDeviceId?: string
@@ -132,6 +133,7 @@ export interface AppMainContentProps {
   onKillExec: (run: ExecRun) => void
   bots?: readonly BotDefinition[]
   returnToBot?: BotReturnTarget | null
+  botFocusIntent?: DesktopBotFocusIntent | null
   onActivateBot?: (botId: string) => void
   onCreateBot?: () => void
   onEditBot?: (bot: BotDefinition) => void
@@ -338,6 +340,21 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
               connection={props.connection}
               connectionOpen={state.connection === 'open'}
               canWrite={props.canWrite}
+              {...(props.isWorkspaceRoot !== undefined ? { isWorkspaceRoot: props.isWorkspaceRoot } : {})}
+              {...(props.botFocusIntent?.botId === activeBotTarget.id
+                ? {
+                    ...(props.botFocusIntent.focusReportSeq !== undefined
+                      ? { focusReportSeq: props.botFocusIntent.focusReportSeq }
+                      : {}),
+                    ...(props.botFocusIntent.focusConfirmationId !== undefined
+                      ? { focusConfirmationId: props.botFocusIntent.focusConfirmationId }
+                      : {}),
+                    ...(props.botFocusIntent.focusChatId !== undefined
+                      ? { focusChatId: props.botFocusIntent.focusChatId }
+                      : {}),
+                    focusNonce: props.botFocusIntent.focusNonce,
+                  }
+                : {})}
               sidebarVisible={state.sidebar}
               onShowSidebar={props.onShowSidebar}
               onOpenUpdates={props.onOpenUpdates}
@@ -504,6 +521,7 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
             onAddDevice={props.onAddDevice}
             onOpenFolder={props.onOpenFolder}
             onActivateProject={props.onActivateProject}
+            {...(props.onStartTaskDraft !== undefined ? { onCreateTask: props.onStartTaskDraft } : {})}
             onOpenAgentConfig={props.onOpenEngineSettings}
             onToast={props.onToast}
             onShowSidebar={props.onShowSidebar}

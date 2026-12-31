@@ -48,6 +48,7 @@ export interface OnboardingCardsProps {
   dismissed?: boolean
   onDismissChange?: (dismissed: boolean) => void
   canWrite: boolean
+  isRoot?: boolean
   onToast: (message: string) => void
   onOpenSettings?: () => void
   onCreateBot?: () => void
@@ -112,6 +113,7 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
     deviceId: string,
     sshTarget?: SshTargetInput & { credentialTicketId?: string },
   ): Promise<void> => {
+    if (sshTarget !== undefined && props.isRoot === false) return
     setBusy(true)
     setIncubatedCount(null)
     try {
@@ -217,6 +219,7 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
         <SshOnboardingPanel
           botsApi={botsApi}
           canWrite={canWrite}
+          {...(props.isRoot !== undefined ? { isRoot: props.isRoot } : {})}
           onToast={onToast}
           onDiscoverNode={(deviceId, sshTarget) => void handleDiscover(deviceId, sshTarget)}
         />

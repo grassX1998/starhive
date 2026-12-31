@@ -31,35 +31,10 @@ describe('probeLocalEngineAuth', () => {
     const home = await tempHome()
     const all = await probeAllLocalEngineAuth(home, {})
     expect(all).toEqual({
-      claude: { loggedIn: false },
       codex: { loggedIn: false },
-      opencode: { loggedIn: false },
       agy: { loggedIn: false },
       dsh: { loggedIn: false },
     })
-  })
-
-  it('Claude 读取 .credentials.json + .claude.json email，绝不回传 token 原文', async () => {
-    const home = await tempHome()
-    await mkdir(join(home, '.claude'), { recursive: true })
-    const secretToken = 'sk-ant-test-super-secret-claude-token'
-    await writeFile(
-      join(home, '.claude', '.credentials.json'),
-      JSON.stringify({ claudeAiOauth: { accessToken: secretToken, refreshToken: 'rt-secret' } }),
-    )
-    await writeFile(
-      join(home, '.claude.json'),
-      JSON.stringify({ oauthAccount: { emailAddress: 'alice@example.com' } }),
-    )
-
-    const status = await probeLocalEngineAuth(home, 'claude')
-    expect(status).toEqual({
-      loggedIn: true,
-      account: 'alice@example.com',
-      source: 'host-credentials',
-    })
-    expect(JSON.stringify(status)).not.toContain(secretToken)
-    expect(JSON.stringify(status)).not.toContain('rt-secret')
   })
 
   it('Codex 从 id_token JWT 解析邮箱且支持 OPENAI_API_KEY 回退，不泄露密钥', async () => {
@@ -95,28 +70,6 @@ describe('probeLocalEngineAuth', () => {
       source: 'host-auth-json',
     })
     expect(JSON.stringify(apiKeyStatus)).not.toContain('sk-openai-secret')
-  })
-
-  it('OpenCode 优先读取 XDG_DATA_HOME 再回退 ~/.local/share，仅返回 provider 名称', async () => {
-    const home = await tempHome()
-    const xdg = join(home, 'custom-xdg')
-    await mkdir(join(xdg, 'opencode'), { recursive: true })
-    await writeFile(
-      join(xdg, 'opencode', 'auth.json'),
-      JSON.stringify({
-        anthropic: { type: 'oauth', access: 'SECRET-OPENCODE-ACCESS' },
-        openai: { type: 'api', key: 'SECRET-OPENCODE-KEY' },
-      }),
-    )
-
-    const status = await probeLocalEngineAuth(home, 'opencode', { XDG_DATA_HOME: xdg })
-    expect(status).toEqual({
-      loggedIn: true,
-      account: 'anthropic, openai',
-      source: 'host-auth-json',
-    })
-    expect(JSON.stringify(status)).not.toContain('SECRET-OPENCODE-ACCESS')
-    expect(JSON.stringify(status)).not.toContain('SECRET-OPENCODE-KEY')
   })
 
   it('Antigravity 检测 ~/.gemini oauth 与活跃账号', async () => {
@@ -209,13 +162,19 @@ describe('probeLocalEngineAuth', () => {
     })
   })
 
-  it('shouldForceAgyFileStorage 在 macOS launchd 或存在文件凭据时生效，保留显式覆盖与非 macOS 行为', async () => {
+  it('shouldForceAgyFileStorage 在全平台无头场景（macOS launchd / Windows / 无 D-Bus Linux）或存在文件凭据时生效，保留显式覆盖', async () => {
     const home = await tempHome()
-    expect(await shouldForceAgyFileStorage(home, {}, 'linux')).toBe(false)
-    expect(await shouldForceAgyFileStorage(home, { STARHIVE_SUPERVISOR: 'launchd' }, 'linux')).toBe(false)
+    // Linux 无 D-Bus 自动开启；有 D-Bus 且无文件凭据时不强制
+    expect(await shouldForceAgyFileStorage(home, {}, 'linux')).toBe(true)
+    expect(
+      await shouldForceAgyFileStorage(home, { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' }, 'linux'),
+    ).toBe(false)
+    // Windows 统一保障文件存储
+    expect(await shouldForceAgyFileStorage(home, {}, 'win32')).toBe(true)
+    // macOS 非 launchd 且无文件凭据时不强制；launchd 自动开启
     expect(await shouldForceAgyFileStorage(home, {}, 'darwin')).toBe(false)
-    expect(await shouldForceAgyFileStorage(home, {}, 'win32')).toBe(false)
     expect(await shouldForceAgyFileStorage(home, { STARHIVE_SUPERVISOR: 'launchd' }, 'darwin')).toBe(true)
+    // 显式配置 AGY_CLI_FORCE_FILE_TOKEN_STORAGE='0' 时不覆盖
     expect(
       await shouldForceAgyFileStorage(
         home,
@@ -223,10 +182,19 @@ describe('probeLocalEngineAuth', () => {
         'darwin',
       ),
     ).toBe(false)
+    expect(
+      await shouldForceAgyFileStorage(home, { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '0' }, 'win32'),
+    ).toBe(false)
+    expect(
+      await shouldForceAgyFileStorage(home, { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '0' }, 'linux'),
+    ).toBe(false)
 
     await mkdir(join(home, '.gemini', 'antigravity-cli'), { recursive: true })
     await writeFile(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'tok')
     expect(await shouldForceAgyFileStorage(home, {}, 'darwin')).toBe(true)
     expect(await shouldForceAgyFileStorage(home, {}, 'win32')).toBe(true)
+    expect(
+      await shouldForceAgyFileStorage(home, { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' }, 'linux'),
+    ).toBe(true)
   })
 })

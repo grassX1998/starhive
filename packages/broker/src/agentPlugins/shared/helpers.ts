@@ -2,12 +2,10 @@ import { lstat, mkdir, readFile, readlink, stat, symlink, unlink } from 'node:fs
 import { dirname } from 'node:path'
 
 import {
-  effectiveEngineAuthOf,
-  effectiveProvidersOf,
   isValidSkillEnvKey,
   type ChatEngine,
   type EffectiveAgentConfig,
-  type ManagedEngine,
+  type EngineName,
   type McpServer,
   type ProviderConfig,
   type Skill,
@@ -16,19 +14,12 @@ import {
 import { sha256Hex } from '../../shared/naming.js'
 import type { ResolvedEngineProvider, SecretValueLookup } from '../types.js'
 
-const UNCONFIGURED_FALLBACK_MODEL = {
-  name: '未配置',
-  baseUrl: 'https://unused.invalid',
-  keySecret: { secretId: 'unused' },
-  defaultModels: {},
-} as const
-
 /** 为多 Provider（除 legacy magpie 保持旧名外）生成环境变量名。 */
 export function providerEnvKey(
   providerId: string,
-  engine: 'codex' | 'opencode' | 'dsh',
+  _engine?: EngineName,
 ): string {
-  if (providerId === 'magpie') return engine === 'opencode' ? 'MAGPIE_KEY' : 'MAGPIE_API_KEY'
+  if (providerId === 'magpie') return 'MAGPIE_API_KEY'
   const safe = providerId
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, '_')
@@ -36,32 +27,27 @@ export function providerEnvKey(
   return `STARHIVE_PROVIDER_KEY_${safe.length > 0 ? safe : 'CUSTOM'}`
 }
 
-/** 解析单个托管引擎生效的鉴权通道（Provider / 官方订阅）与默认模型。 */
+/** 解析单个引擎生效的鉴权通道（Provider / 官方订阅）与默认模型。 */
 export function resolveEngineProvider(
   config: EffectiveAgentConfig,
-  engine: ManagedEngine,
+  engine: EngineName,
 ): ResolvedEngineProvider {
-  const resolveInput = {
-    model: config.model ?? UNCONFIGURED_FALLBACK_MODEL,
-    ...(config.providers !== undefined ? { providers: config.providers } : {}),
-    ...(config.engineAuth !== undefined ? { engineAuth: config.engineAuth } : {}),
-  }
-  const providers = effectiveProvidersOf(resolveInput)
-  const auth = effectiveEngineAuthOf(resolveInput)[engine]
-  if (auth.mode === 'subscription') {
+  const entry = config.engines[engine]
+  if (entry.authMode === 'subscription') {
     return {
       mode: 'subscription',
-      ...(auth.defaultModel !== undefined ? { defaultModel: auth.defaultModel } : {}),
+      ...(entry.defaultModel !== undefined ? { defaultModel: entry.defaultModel } : {}),
     }
   }
+  const providers = config.providers ?? []
   const provider =
-    (auth.providerId !== undefined
-      ? providers.find(item => item.id === auth.providerId)
+    (entry.providerId !== undefined
+      ? providers.find(item => item.id === entry.providerId)
       : undefined) ?? providers[0]
   return {
     mode: 'provider',
     ...(provider !== undefined ? { providerId: provider.id, provider } : {}),
-    ...(auth.defaultModel !== undefined ? { defaultModel: auth.defaultModel } : {}),
+    ...(entry.defaultModel !== undefined ? { defaultModel: entry.defaultModel } : {}),
   }
 }
 
@@ -211,25 +197,9 @@ export function extractJwtEmail(idToken: unknown): string | undefined {
   }
 }
 
-/** 按目标引擎返回 Provider 的有效协议入口地址（优先引擎专属入口，缺省回退通用 baseUrl）。 */
-export function resolveProviderBaseUrl(provider: ProviderConfig, engine: ManagedEngine): string {
-  if (engine === 'codex') {
-    return provider.openaiBaseUrl ?? provider.baseUrl
-  }
-  if (engine === 'dsh') {
-    const protocols = provider.protocols
-    if (
-      protocols !== undefined &&
-      protocols.length > 0 &&
-      !protocols.includes('openai-chat') &&
-      !protocols.includes('openai-responses') &&
-      protocols.includes('anthropic-messages')
-    ) {
-      return provider.anthropicBaseUrl ?? provider.baseUrl
-    }
-    return provider.openaiBaseUrl ?? provider.baseUrl
-  }
-  return provider.anthropicBaseUrl ?? provider.baseUrl
+/** 返回 Provider 的有效协议入口地址（统一使用单一 baseUrl）。 */
+export function resolveProviderBaseUrl(provider: ProviderConfig, _engine?: EngineName): string {
+  return provider.baseUrl
 }
 
 /**

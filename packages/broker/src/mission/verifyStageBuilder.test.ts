@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   MISSION_VERIFY_STAGE_ID,
+  type MissionAcceptanceCriterion,
   type MissionLedger,
   type MissionStage,
   type MissionStageInput,
@@ -19,6 +20,7 @@ import {
   deriveVerificationTier,
   ensureVerificationStage,
   findExecuteLeafStageIds,
+  prepareStageDispatchInput,
   syncVerifyStageOnUpdate,
 } from './verifyStageBuilder.js'
 import { createBrokerMissionRunner } from './wireBroker.js'
@@ -200,21 +202,59 @@ describe('verifyStageBuilder', () => {
       expected: 'L2',
     },
     {
+      name: 'auto depth with generic Vue UI file in non-Starhive repo -> L3',
+      changedFiles: ['frontend/src/App.vue'],
+      depth: 'auto' as const,
+      hasPlanDocs: false,
+      expected: 'L3',
+    },
+    {
+      name: 'auto depth with test-only file in web directory -> L2 (not L3)',
+      changedFiles: ['packages/web/src/App.test.tsx'],
+      depth: 'auto' as const,
+      hasPlanDocs: false,
+      expected: 'L2',
+    },
+    {
+      name: 'auto depth with ui_e2e AC even without UI files -> L3',
+      changedFiles: ['src/core/service.py'],
+      depth: 'auto' as const,
+      hasPlanDocs: false,
+      acceptanceCriteria: [
+        { id: 'AC-UI', summary: '界面展示正常', ownerStageId: 's1', verifyKind: 'ui_e2e', mandatory: true },
+      ] as MissionAcceptanceCriterion[],
+      expected: 'L3',
+    },
+    {
+      name: 'auto depth with unit AC and no changedFiles -> L2',
+      changedFiles: [],
+      depth: 'auto' as const,
+      hasPlanDocs: false,
+      acceptanceCriteria: [
+        { id: 'AC-1', summary: '单测通过', ownerStageId: 's1', verifyKind: 'unit', mandatory: true },
+      ] as MissionAcceptanceCriterion[],
+      expected: 'L2',
+    },
+    {
       name: 'auto depth with no changedFiles and no plan docs -> L1',
       changedFiles: [],
       depth: 'auto' as const,
       hasPlanDocs: false,
       expected: 'L1',
     },
-  ])('derives tier deterministically: $name', ({ changedFiles, depth, hasPlanDocs, expected }) => {
-    expect(
-      deriveVerificationTier({
-        changedFiles,
-        verificationPolicy: { mode: 'auto', depth },
-        hasPlanDocs,
-      }),
-    ).toBe(expected)
-  })
+  ])(
+    'derives tier deterministically: $name',
+    ({ changedFiles, depth, hasPlanDocs, acceptanceCriteria, expected }) => {
+      expect(
+        deriveVerificationTier({
+          changedFiles,
+          verificationPolicy: { mode: 'auto', depth },
+          hasPlanDocs,
+          ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
+        }),
+      ).toBe(expected)
+    },
+  )
 
   it('builds structured verify prompt with upstream PRs, changed files, plan docs and verdict contract', async () => {
     const root = makeTempRoot()
@@ -288,6 +328,77 @@ describe('verifyStageBuilder', () => {
     expect(prompt).toContain('Playwright E2E')
     expect(prompt).toContain('```starhive-verify-verdict')
     expect(prompt).toContain('严禁修改业务代码')
+    expect(prompt).toContain('非测试生产主入口可达性审计')
+    expect(prompt).not.toContain('pnpm verify')
+  })
+
+  it('injects RTM checklist, criteriaResults template, classified production files and cutover read-only boundary', () => {
+    const nowIso = '2026-12-17T08:00:00.000Z'
+    const verifyStage: MissionStage = {
+      id: MISSION_VERIFY_STAGE_ID,
+      kind: 'verify',
+      title: '自动测试与方案验收',
+      prompt: '执行验收',
+      projectPath: '/repo/service',
+      dependsOn: ['s1'],
+      status: 'pending',
+      advanceOn: 'completed',
+      workspaceMode: 'auto',
+      failureCount: 0,
+      updatedAt: nowIso,
+    }
+    const ledger: MissionLedger = {
+      schemaVersion: 1,
+      goal: '多语言服务切流与 RTM 验收',
+      phase: 'running',
+      milestones: [],
+      acceptanceCriteria: [
+        { id: 'AC-1', summary: '新引擎接通主入口', ownerStageId: 's1', verifyKind: 'cutover', mandatory: true },
+        { id: 'AC-2', summary: '可选文档同步', ownerStageId: 's1', verifyKind: 'unit', mandatory: false },
+      ],
+      stages: [
+        {
+          id: 's1',
+          title: '核心切流',
+          prompt: '切流',
+          projectPath: '/repo/service',
+          dependsOn: [],
+          status: 'merged',
+          advanceOn: 'pr_merged',
+          artifacts: {
+            changedFiles: [
+              'internal/engine/new_engine.go',
+              'internal/engine/new_engine_test.go',
+              'README.md',
+            ],
+          },
+          failureCount: 0,
+          updatedAt: nowIso,
+        },
+        verifyStage,
+      ],
+      budget: {
+        maxAutoTurns: 10,
+        autoTurnsUsed: 0,
+        maxChildTasks: 12,
+        childTasksCreated: 1,
+        autoAdvanceEnabled: true,
+      },
+      updatedAt: nowIso,
+    }
+
+    const prompt = buildVerifyStagePrompt({ ledger, stage: verifyStage, vcsKind: 'git-remote' })
+    expect(prompt).toContain('等级：L2')
+    expect(prompt).toContain('生产源码 1 个 / 测试 1 个 / 文档配置 1 个')
+    expect(prompt).toContain('internal/engine/new_engine.go')
+    expect(prompt).not.toContain('internal/engine/new_engine_test.go')
+    expect(prompt).toContain('## 需求追踪矩阵（RTM · 必须逐条核验）')
+    expect(prompt).toContain('`AC-1`')
+    expect(prompt).toContain('## Cutover 入口可达性与只读冒烟安全边界')
+    expect(prompt).toContain('禁止重启线上服务')
+    expect(prompt).toContain('仅被测试文件引用且无任何非测试生产入口引用的，一律判为 `P0`')
+    expect(prompt).toContain('"criteriaResults"')
+    expect(prompt).toContain('mandatory: true')
   })
 
   it('dispatches verify stage via wireBroker with readonly explore intent, auto workspaceMode, on_stage_done recyclePolicy and fetchRemote', async () => {
@@ -372,5 +483,118 @@ describe('verifyStageBuilder', () => {
       recyclePolicy: 'on_stage_done',
       fetchRemote: false,
     })
+  })
+
+  it('upgrades tier to L3 when upstream contains bot_ui and injects cross-workspace verification checklists', async () => {
+    const nowIso = '2026-12-27T08:00:00.000Z'
+    expect(
+      deriveVerificationTier({
+        changedFiles: ['packages/broker/src/api.ts'],
+        verificationPolicy: { mode: 'auto', depth: 'auto' },
+        hasBotUiStage: true,
+      }),
+    ).toBe('L3')
+    expect(
+      deriveVerificationTier({
+        changedFiles: ['packages/broker/src/api.ts'],
+        verificationPolicy: { mode: 'auto', depth: 'standard' },
+        hasBotUiStage: true,
+      }),
+    ).toBe('L2')
+
+    const ledger: MissionLedger = {
+      schemaVersion: 1,
+      goal: '跨工作区编排验收',
+      phase: 'running',
+      milestones: [],
+      stages: [
+        {
+          id: 'proj-1',
+          title: '后端接口',
+          prompt: '实现 API',
+          workspaceTarget: 'project',
+          projectPath: '/repo/starhive',
+          dependsOn: [],
+          status: 'merged',
+          advanceOn: 'pr_merged',
+          failureCount: 0,
+          artifacts: { changedFiles: ['packages/broker/src/api.ts'] },
+          updatedAt: nowIso,
+        },
+        {
+          id: 'ops-1',
+          title: '设备探针',
+          prompt: '采集指标',
+          workspaceTarget: 'device_workspace',
+          projectPath: '/tmp/broker/state/device-workspace',
+          dependsOn: ['proj-1'],
+          status: 'completed',
+          advanceOn: 'completed',
+          workspaceMode: 'inplace',
+          failureCount: 0,
+          updatedAt: nowIso,
+        },
+        {
+          id: 'ui-1',
+          title: 'Bot 自定义看板',
+          prompt: '更新 ui/pages.json',
+          workspaceTarget: 'bot_ui',
+          projectPath: '/tmp/broker/bot-workspaces/bot_test',
+          dependsOn: ['ops-1'],
+          status: 'completed',
+          advanceOn: 'completed',
+          workspaceMode: 'inplace',
+          failureCount: 0,
+          updatedAt: nowIso,
+        },
+        {
+          id: MISSION_VERIFY_STAGE_ID,
+          kind: 'verify',
+          title: '自动验收',
+          prompt: '验收',
+          projectPath: '/repo/starhive',
+          dependsOn: ['ui-1'],
+          status: 'pending',
+          advanceOn: 'completed',
+          workspaceMode: 'auto',
+          failureCount: 0,
+          updatedAt: nowIso,
+        },
+      ],
+      budget: { maxAutoTurns: 8, autoTurnsUsed: 0, maxChildTasks: 8, childTasksCreated: 0, autoAdvanceEnabled: true },
+      updatedAt: nowIso,
+    }
+
+    const prompt = buildVerifyStagePrompt({ ledger, stage: ledger.stages![3]! })
+    expect(prompt).toContain('等级：L3')
+    expect(prompt).toContain('[业务项目] 阶段「后端接口」')
+    expect(prompt).toContain('[设备工作区] 阶段「设备探针」')
+    expect(prompt).toContain('[Bot UI 工作区] 阶段「Bot 自定义看板」')
+    expect(prompt).toContain('## 跨工作区关联核验清单')
+    expect(prompt).toContain('ui/pages.json')
+    expect(prompt).toContain('data/*.json')
+    expect(prompt).toContain('Playwright 真实浏览器加载对应 Bot 的自定义 Tab 页面')
+    expect(prompt).toContain('Device Workspace 关联核验（严格只读）')
+
+    // 纯非 project Mission：__verify__ 自动 fetchRemote=false 并适配环境说明
+    const pureNonProjectLedger: MissionLedger = {
+      ...ledger,
+      stages: [
+        { ...ledger.stages![1]!, dependsOn: [] },
+        { ...ledger.stages![2]!, dependsOn: ['ops-1'] },
+        { ...ledger.stages![3]!, projectPath: '/tmp/broker/bot-workspaces/bot_test', dependsOn: ['ui-1'] },
+      ],
+    }
+    const dispatchInput = await prepareStageDispatchInput({
+      brokerRoot: makeTempRoot(),
+      missionChatId: 'miss-pure-nonproj',
+      ledger: pureNonProjectLedger,
+      stage: pureNonProjectLedger.stages![2]!,
+      vcsKind: 'git-local',
+      fetchRemote: true,
+      autoApplyCopy: false,
+    })
+    expect(dispatchInput.fetchRemote).toBe(false)
+    expect(dispatchInput.prompt).toContain('纯非业务项目（设备工作区 / Bot UI 工作区）')
   })
 })

@@ -1,9 +1,4 @@
-import {
-  DEFAULT_FLOW_ATTENTION_GATE,
-  type BotDefinition,
-  type DeviceSummary,
-  type ScenarioFlowUpsertInput,
-} from '@starhive/protocol'
+import type { BotDefinition, DeviceSummary } from '@starhive/protocol'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -12,42 +7,11 @@ import type { ApiClient } from '../../api/client'
 import { makeDevice } from '../../test/fixtures'
 import { AddDeviceWizardModal } from '../AddDeviceWizardModal'
 import { BotEditorModal } from './BotEditorModal'
-import { BotRightCanvasOverview } from './BotRightCanvasOverview'
-import { FlowDraftCard } from './FlowDraftCard'
+import { BotDefaultOverviewPage } from './display/BotDefaultOverviewPage'
 import { FlowPanel } from './FlowPanel'
 import { StarhiveOnboardingCards } from './OnboardingCards'
 
 describe('Phase 3 & Phase 4 Bot UI components', () => {
-  it('FlowDraftCard enables drafted flow on one click', async () => {
-    const onConfirmEnable = vi.fn().mockResolvedValue(true)
-    const draft: ScenarioFlowUpsertInput = {
-      name: '每日证书巡检',
-      enabled: true,
-      sourceTrust: 'trusted',
-      trigger: { kind: 'schedule', expr: '0 3 * * *' },
-      steps: [
-        { id: 'c1', kind: 'remote_check', target: { deviceId: 'hk-gw' }, command: 'echo ok' },
-      ],
-      attentionGate: { ...DEFAULT_FLOW_ATTENTION_GATE },
-      createdBy: 'bot_conversation',
-    }
-
-    render(
-      <FlowDraftCard
-        flow={draft}
-        requiresConfirmation={true}
-        onConfirmEnable={onConfirmEnable}
-      />,
-    )
-
-    expect(screen.getByTestId('flow-draft-card')).toBeTruthy()
-    fireEvent.click(screen.getByTestId('flow-draft-confirm-btn'))
-    await waitFor(() => {
-      expect(onConfirmEnable).toHaveBeenCalledWith(draft)
-      expect(screen.getByTestId('flow-draft-enabled-badge')).toBeTruthy()
-    })
-  })
-
   it('FlowPanel renders empty state and allows opening flow editor', () => {
     render(
       <FlowPanel
@@ -196,9 +160,8 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
         hostname: 'MyMac',
         status: 'online',
         engines: {
-          claude: { status: 'missing' },
           codex: { status: 'missing' },
-          opencode: { status: 'missing' },
+          dsh: { status: 'missing' },
         },
       }),
     ]
@@ -277,9 +240,8 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
         hostname: 'MyMac',
         status: 'online',
         engines: {
-          claude: { status: 'missing' },
           codex: { status: 'missing' },
-          opencode: { status: 'missing' },
+          dsh: { status: 'missing' },
         },
       }),
     ]
@@ -305,7 +267,7 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
     expect(await screen.findByPlaceholderText('粘贴密钥')).toBeTruthy()
   })
 
-  it('BotRightCanvasOverview hosts unified readiness flow, auto-collapses when ready and recalls from header', async () => {
+  it('BotDefaultOverviewPage progressive disclosure hides secondary panels until ready, then shows full 3-column layout and recall buttons', async () => {
     window.localStorage.clear()
     const applyAgentConfigImport = vi.fn().mockResolvedValue({ ok: true })
     const api = {
@@ -342,72 +304,112 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
       deviceId: 'root-node',
       hostname: 'Root',
       status: 'online',
-      tools: { claude: false, codex: false },
+      tools: { codex: false },
+      engines: {
+        codex: { status: 'missing' },
+        dsh: { status: 'missing' },
+      },
     })
     const onToast = vi.fn()
+    const baseOverviewProps = {
+      bot: starhiveBot,
+      allBots: [starhiveBot],
+      hostManagedProjects: [] as string[],
+      hostName: 'Root',
+      hostOffline: false,
+      subtasks: { tasks: [], decisions: [], confirmations: [] },
+      unifiedFlows: [],
+      flowRuns: [],
+      crons: [],
+      triggers: [],
+      triggerTaskTitles: {},
+      canWrite: true,
+      busyAction: false,
+      onboarding: { api },
+      onToast,
+      onCompressNow: vi.fn(async () => undefined),
+      onFocusDecision: vi.fn(),
+      onOpenTaskById: vi.fn(),
+      onEnterTask: vi.fn(),
+      onUpsertFlow: vi.fn(async () => true),
+      onToggleFlow: vi.fn(async () => true),
+      onDeleteFlow: vi.fn(async () => true),
+      onRunFlowNow: vi.fn(async () => true),
+      telemetryState: {
+        items: [],
+        loading: false,
+        error: null,
+        busyFingerprints: new Set<string>(),
+        clearError: vi.fn(),
+        refresh: vi.fn(async () => []),
+        promoteToPlan: vi.fn(async () => null),
+        dismiss: vi.fn(async () => null),
+      },
+    }
 
     const { rerender } = render(
-      <BotRightCanvasOverview
-        bot={starhiveBot}
-        allBots={[starhiveBot]}
+      <BotDefaultOverviewPage
+        {...baseOverviewProps}
         devices={[coldDevice]}
         scopedProjects={[]}
         allProjects={[]}
-        taskCount={0}
-        attentionCount={0}
-        enabledCronsCount={0}
-        flowCount={0}
-        canWrite={true}
-        onboarding={{ api }}
-        onToast={onToast}
-        onOpenCrons={vi.fn()}
-        onOpenScope={vi.fn()}
       />,
     )
 
+    // 未就绪态（!readiness.allReady）：展示 3 步就绪引导，隐藏 Dreaming / FlowPanel / TaskTrigger / Telemetry / IdeaList
     expect(screen.getByTestId('starhive-onboarding-card')).toBeInTheDocument()
     expect(screen.getByTestId('onboarding-step-device')).toHaveClass('done')
     expect(screen.getByTestId('onboarding-step-project')).not.toHaveClass('done')
     expect(screen.getByTestId('onboarding-step-engine')).not.toHaveClass('done')
+    expect(screen.queryByTestId('bot-governance-row')).toBeNull()
+    expect(screen.queryByTestId('bot-overview-columns')).toBeNull()
+    expect(screen.queryByTestId('bot-flow-panel')).toBeNull()
+    expect(screen.queryByTestId('bot-triggers-card')).toBeNull()
+    expect(screen.queryByTestId('bot-telemetry-observations-card')).toBeNull()
+    expect(screen.queryByTestId('bot-overview-ideas-col')).toBeNull()
 
     fireEvent.click(screen.getByTestId('onboarding-import-local-config'))
     await waitFor(() => expect(applyAgentConfigImport).toHaveBeenCalledTimes(1))
 
+    // 用户显式收起引导后，恢复展示三列主视窗与顶部召回入口
     fireEvent.click(screen.getByTestId('onboarding-dismiss-btn'))
     expect(screen.queryByTestId('starhive-onboarding-card')).toBeNull()
     expect(screen.getByTestId('overview-onboarding-recall')).toBeInTheDocument()
+    expect(screen.getByTestId('bot-overview-columns')).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId('overview-open-ssh-btn'))
     expect(screen.getByTestId('starhive-onboarding-card')).toBeInTheDocument()
     expect(screen.getByTestId('ssh-onboarding-panel')).toBeInTheDocument()
 
+    // 就绪后（readiness.allReady === true）：自动收起引导并完整展示三列主视窗与 Dreaming 治理栏
     window.localStorage.clear()
     const readyDevice = makeDevice({
       deviceId: 'root-node',
       hostname: 'Root',
       status: 'online',
-      tools: { claude: true, codex: false },
+      tools: { codex: false, agy: true },
+      engines: {
+        codex: { status: 'missing' },
+        agy: { status: 'ready', activeVersion: '1.5.18' },
+      },
     })
+    const readyProjects = [{ deviceId: 'root-node', path: '/srv/app', addedAt: '2026-01-01T00:00:00Z' }]
     rerender(
-      <BotRightCanvasOverview
+      <BotDefaultOverviewPage
         key="ready"
-        bot={starhiveBot}
-        allBots={[starhiveBot]}
+        {...baseOverviewProps}
         devices={[readyDevice]}
-        scopedProjects={[{ deviceId: 'root-node', path: '/srv/app', addedAt: '2026-01-01T00:00:00Z' }]}
-        allProjects={[{ deviceId: 'root-node', path: '/srv/app', addedAt: '2026-01-01T00:00:00Z' }]}
-        taskCount={0}
-        attentionCount={0}
-        enabledCronsCount={0}
-        flowCount={0}
-        canWrite={true}
-        onboarding={{ api }}
-        onToast={onToast}
-        onOpenCrons={vi.fn()}
-        onOpenScope={vi.fn()}
+        scopedProjects={readyProjects}
+        allProjects={readyProjects}
       />,
     )
     expect(screen.queryByTestId('starhive-onboarding-card')).toBeNull()
+    expect(screen.getByTestId('bot-governance-row')).toBeInTheDocument()
+    expect(screen.getByTestId('bot-overview-primary-col')).toBeInTheDocument()
+    expect(screen.getByTestId('bot-overview-secondary-col')).toBeInTheDocument()
+    expect(screen.getByTestId('bot-overview-ideas-col')).toBeInTheDocument()
+    expect(screen.getByTestId('bot-flow-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('bot-triggers-card')).toBeInTheDocument()
     expect(screen.getByTestId('overview-reopen-onboarding-btn')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('overview-reopen-onboarding-btn'))
     expect(screen.getByTestId('starhive-onboarding-card')).toBeInTheDocument()
@@ -447,5 +449,45 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
     fireEvent.click(screen.getByTestId('add-device-tab-pairing'))
     expect(screen.getByTestId('add-device-pairing-panel')).toBeInTheDocument()
     expect(await screen.findByText(/export-member/)).toBeInTheDocument()
+  })
+
+  it('Member 节点下 AddDeviceWizardModal 默认落配对码页签且 SSH 面板禁操作并提示', async () => {
+    const api = {
+      bots: {
+        submitSshCredential: vi.fn(),
+        probeOnboardingNode: vi.fn(),
+        deployOnboardingNode: vi.fn(),
+      },
+      getWorkspaceStatus: vi.fn().mockResolvedValue({
+        workspaceId: 'ws_demo',
+        deviceId: 'member-node',
+        role: 'member',
+        isRoot: false,
+        canWrite: true,
+        configEpoch: 1,
+        pendingRequests: [],
+        members: [],
+        revokedCount: 0,
+      }),
+    } as unknown as ApiClient
+
+    render(
+      <AddDeviceWizardModal
+        api={api}
+        canWrite={true}
+        workspaceCanWrite={true}
+        isRoot={false}
+        now={Date.now()}
+        onClose={vi.fn()}
+      />,
+    )
+
+    // Member 默认进入配对码 Tab
+    expect(screen.getByTestId('add-device-pairing-panel')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('add-device-tab-ssh'))
+    expect(screen.getByTestId('ssh-onboarding-root-only-hint')).toBeInTheDocument()
+    expect(screen.getByTestId('onboarding-ssh-input')).toBeDisabled()
+    expect(screen.getByTestId('onboarding-probe-btn')).toBeDisabled()
+    expect(screen.getByTestId('onboarding-toggle-cred-btn')).toBeDisabled()
   })
 })

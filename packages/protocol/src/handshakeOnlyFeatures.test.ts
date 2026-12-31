@@ -5,7 +5,6 @@ import {
   BROKER_FEATURES,
   HANDSHAKE_ONLY_FEATURES,
   ZERO_HLC,
-  hasTelemetryPullV1,
   parseBrokerFrame,
   peerPresenceDataSchema,
   toAnnouncedFeatures,
@@ -57,12 +56,9 @@ describe('握手专用特性不进入签名公告', () => {
     expect(oldPeerPresenceSchema.safeParse(presence).success).toBe(true)
   })
 
-  it('telemetry.pull.v1 属于握手专用特性且依赖 mesh.v1', () => {
+  it('telemetry.pull.v1 属于握手专用特性且不进入签名公告', () => {
     expect(HANDSHAKE_ONLY_FEATURES).toContain('telemetry.pull.v1')
     expect(toAnnouncedFeatures([...BROKER_FEATURES])).not.toContain('telemetry.pull.v1')
-    expect(hasTelemetryPullV1(['mesh.v1'])).toBe(false)
-    expect(hasTelemetryPullV1(['telemetry.pull.v1'])).toBe(false)
-    expect(hasTelemetryPullV1(['mesh.v1', 'telemetry.pull.v1'])).toBe(true)
   })
 
   it('parseBrokerFrame 对未知 req/evt op 保留 unknownOp 元信息，畸形帧不附带 unknownOp', () => {

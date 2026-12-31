@@ -29,8 +29,8 @@ export type HostAgentTaskRef = z.infer<typeof hostAgentTaskRefSchema>
 
 export const hostAgentReplyContextSchema = z
   .object({
-    /** 被引用消息的 transcript seq（作为单调稳定的消息 ID）。 */
-    replyToSeq: z.number().int().positive(),
+    /** 被引用消息的 transcript seq（作为单调稳定的消息 ID；纯按任务引用且无对应汇报消息时可省略）。 */
+    replyToSeq: z.number().int().positive().optional(),
     /** 被引用消息摘要快照，防历史未加载或被压缩时前端无法展示引用条。 */
     quotedExcerpt: z.string().max(240),
     quotedRole: z.enum(['assistant', 'user', 'system_event']),
@@ -40,6 +40,9 @@ export const hostAgentReplyContextSchema = z
     confirmationId: nonEmptyStringSchema.max(128).optional(),
   })
   .strict()
+  .refine(v => v.replyToSeq !== undefined || v.taskRef !== undefined, {
+    message: 'replyToSeq or taskRef is required',
+  })
 
 export type HostAgentReplyContext = z.infer<typeof hostAgentReplyContextSchema>
 

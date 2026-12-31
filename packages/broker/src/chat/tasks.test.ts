@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -21,6 +21,8 @@ import type { AgentRuntimeProvider, EngineAdapterFactory } from './contracts.js'
 import type { AgentHostLaunchInput, AgentHostLauncher } from './launcher.js'
 import { appendChatEvents, readChatMeta, writeChatMeta } from './log.js'
 import { createChatManager, type ChatManager } from './manager.js'
+import { createTaskOpHandlers } from './managerParts/tasks.js'
+import type { ChatManagerOpsContext } from './managerParts/types.js'
 import { StubEngineAdapter } from './stub-adapter.js'
 
 const dirs: string[] = []
@@ -145,7 +147,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher,
-      tasksAllowed: () => true,
       sink: {
         sendEvent: () => true,
         sendTaskSetupProgress: body => {
@@ -167,7 +168,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const created = (await manager.dispatch('task.create', {
       opId: 'create-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'feat/task-alpha',
       setupCommand: 'echo setup-line-1 && echo setup-line-2',
@@ -188,7 +189,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const createdAgain = (await manager.dispatch('task.create', {
       opId: 'create-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'feat/task-alpha',
       clientProto: 3,
@@ -277,7 +278,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
-      tasksAllowed: () => true,
       sink: {
         sendEvent: () => true,
         sendTaskSetupProgress: body => {
@@ -293,7 +293,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const createPromise = manager.dispatch('task.create', {
       opId: 'cancel-op-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'feat/to-cancel',
       setupCommand: 'sleep 15',
@@ -340,7 +340,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       tmux,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
-      tasksAllowed: () => true,
       sink: { sendEvent: () => true },
       logger: silentLogger,
     })
@@ -350,7 +349,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const created = (await manager.dispatch('task.create', {
       opId: 'fork-base-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'feat/shared-wt',
       initialInput: { clientMessageId: 'm1', text: 'first turn' },
@@ -432,7 +431,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
         createdAdapters.push(adapter)
         return adapter
       }),
-      tasksAllowed: () => true,
       sink: { sendEvent: () => true },
       logger: silentLogger,
     })
@@ -442,7 +440,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const created = (await manager.dispatch('task.create', {
       opId: 'create-img-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'feat/task-img',
       initialInput: {
@@ -479,7 +477,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
         createdAdapters.push(adapter)
         return adapter
       }),
-      tasksAllowed: () => true,
       sink: {
         sendEvent: () => true,
         onChatsChanged: () => {
@@ -494,7 +491,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const created = (await manager.dispatch('task.create', {
       opId: 'create-title-1',
       projectPath: repo,
-      engine: 'opencode',
+      engine: 'codex',
       baseRef: 'main',
       branch: 'task/65c9950e',
       initialInput: {
@@ -555,7 +552,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
-      tasksAllowed: () => true,
       checkRemoteMerged: async meta => {
         if (meta.worktree !== undefined) checkedRemoteBranches.push(meta.worktree.branch)
         return null
@@ -570,7 +566,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const created = (await manager.dispatch('task.create', {
       opId: 'sync-arch-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'task/orig-1',
       clientProto: 3,
@@ -629,7 +625,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new CapturingStubAdapter(engine)),
-      tasksAllowed: () => true,
       resolveTaskRuntimePatch: async meta => {
         if (meta.kind !== 'task' || meta.worktree === undefined) return null
         return {
@@ -653,7 +648,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const created = (await manager.dispatch('task.create', {
       opId: 'patch-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'task/runtime-patch',
       clientProto: 3,
@@ -705,7 +700,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
-      tasksAllowed: () => true,
       sink: { sendEvent: () => true },
       logger: silentLogger,
     })
@@ -716,7 +710,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const created = (await manager.dispatch('task.create', {
       opId: 'origin-ahead-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       fetchRemote: true,
       branch: 'task/origin-ahead',
@@ -761,7 +755,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
-      tasksAllowed: () => true,
       archiveRemoteCheckTimeoutMs: 80,
       checkRemoteMerged: async () => {
         remoteChecks += 1
@@ -779,7 +772,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const forced = (await manager.dispatch('task.create', {
       opId: 'force-skip-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'task/force-skip',
       clientProto: 3,
@@ -798,7 +791,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const partial = (await manager.dispatch('task.create', {
       opId: 'partial-recover-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'task/partial-recover',
       clientProto: 3,
@@ -839,7 +832,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
-      tasksAllowed: () => true,
       sink: {
         sendEvent: body => {
           if (body.subscriptionId === 'sub-after-close') {
@@ -856,7 +848,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const created = (await manager.dispatch('task.create', {
       opId: 'replay-closed-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'task/replay-closed',
       clientProto: 3,
@@ -898,7 +890,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
-      tasksAllowed: () => true,
       sink: { sendEvent: () => true },
       logger: silentLogger,
     })
@@ -908,7 +899,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const createPromise = manager.dispatch('task.create', {
       opId: 'stop-abort-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'task/stop-abort',
       setupCommand: `echo $$ > ${shellQuote(pgidFile)}; exec sleep 30`,
@@ -955,7 +946,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
-      tasksAllowed: () => true,
       sink: {
         sendEvent: () => true,
         sendTaskSetupProgress: body => {
@@ -971,7 +961,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const createPromise = manager.dispatch('task.create', {
       opId: 'cancel-wait-op-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'feat/cancel-wait-retry',
       setupCommand: 'sleep 15',
@@ -995,7 +985,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const retried = (await manager.dispatch('task.create', {
       opId: 'cancel-wait-op-2',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'feat/cancel-wait-retry',
       clientProto: 3,
@@ -1003,4 +993,262 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     expect(retried.worktree?.branch).toBe('feat/cancel-wait-retry')
     await expect(createPromise).rejects.toThrow()
   }, 15_000)
+
+  it('rolls back host, chat files, worktree, and branch when task.cancelSetup arrives during initialInput send', async () => {
+    const brokerRoot = await newDir('starhive-task-cancel-send-')
+    const repo = await createRepo()
+    const wtRoot = join(brokerRoot, 'worktrees')
+    const progress: BrokerEvtBody<'task.setupProgress'>[] = []
+    const gitMgr = createGitManager({ home: brokerRoot, worktreesDir: wtRoot, logger: silentLogger })
+
+    let startedChatId = ''
+    let markSendEntered!: () => void
+    const sendEntered = new Promise<void>(resolve => {
+      markSendEntered = resolve
+    })
+    let releaseSend!: () => void
+    const sendGate = new Promise<void>(resolve => {
+      releaseSend = resolve
+    })
+
+    const launcher = new InProcessLauncher(engine => {
+      const adapter = new StubEngineAdapter(engine)
+      const origStart = adapter.start.bind(adapter)
+      adapter.start = async options => {
+        startedChatId = options.chatId
+        await origStart(options)
+      }
+      const origSend = adapter.send.bind(adapter)
+      adapter.send = async payload => {
+        markSendEntered()
+        await sendGate
+        await origSend(payload)
+      }
+      return adapter
+    })
+
+    const manager = createChatManager({
+      root: brokerRoot,
+      home: brokerRoot,
+      git: gitMgr,
+      runtimeProvider: runtimeProvider(),
+      launcher,
+      sink: {
+        sendEvent: () => true,
+        sendTaskSetupProgress: body => {
+          progress.push(body)
+          return true
+        },
+      },
+      logger: silentLogger,
+      hostConnectTimeoutMs: 2_000,
+      hostOpTimeoutMs: 5_000,
+    })
+    managers.push(manager)
+    await manager.start()
+
+    const createPromise = manager.dispatch('task.create', {
+      opId: 'cancel-during-send-1',
+      projectPath: repo,
+      engine: 'dsh',
+      baseRef: 'main',
+      branch: 'feat/cancel-during-send',
+      initialInput: {
+        clientMessageId: 'init-msg-cancel-race',
+        text: 'hello before cancel',
+      },
+      clientProto: 3,
+    })
+    createPromise.catch(() => undefined)
+
+    await sendEntered
+    expect(startedChatId).not.toBe('')
+    expect(await launcher.isAlive(startedChatId)).toBe(true)
+    expect(await readChatMeta(brokerRoot, startedChatId)).not.toBeNull()
+
+    const cancelPromise = manager.dispatch('task.cancelSetup', { opId: 'cancel-during-send-1' })
+    releaseSend()
+
+    expect(await cancelPromise).toEqual({ cancelled: true })
+    await expect(createPromise).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: '已取消创建 Task',
+    })
+    expect(progress.at(-1)?.phase).toBe('cancelled')
+    expect(await launcher.isAlive(startedChatId)).toBe(false)
+    expect(await readChatMeta(brokerRoot, startedChatId)).toBeNull()
+    await expect(lstat(join(brokerRoot, 'chats', startedChatId))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+    expect((await gitMgr.worktreeList({ root: repo })).worktrees).toHaveLength(1)
+    expect(
+      (await gitMgr.branches({ root: repo })).branches.some(b => b.name === 'feat/cancel-during-send'),
+    ).toBe(false)
+  }, 15_000)
+
+  it('returns { cancelled: false } and warns when task.cancelSetup times out waiting for rollback', async () => {
+    vi.useFakeTimers()
+    try {
+      const brokerRoot = await newDir('starhive-task-cancel-timeout-')
+      const wtPath = join(brokerRoot, 'worktrees', 'wt-timeout')
+      const warn = vi.fn()
+      const stop = vi.fn(async () => undefined)
+      const closeServer = vi.fn(async () => undefined)
+      const worktreeRemove = vi.fn(async () => undefined)
+      const branchDelete = vi.fn(async () => undefined)
+      let markSendEntered!: () => void
+      const sendEntered = new Promise<void>(resolve => {
+        markSendEntered = resolve
+      })
+      let releaseSend!: () => void
+      const sendGate = new Promise<void>(resolve => {
+        releaseSend = resolve
+      })
+      const runtimes = new Map<string, { stopping: boolean }>()
+
+      const ctx = {
+        root: brokerRoot,
+        logger: { debug: () => undefined, info: () => undefined, warn, error: () => undefined },
+        now: () => new Date('2026-12-24T10:00:00.000Z'),
+        notifyChatsChanged: vi.fn(),
+        listSummaryCache: new Map(),
+        resolveChatCwd: async (p: string) => p,
+        allocateChatId: async () => 'chat-timeout-1',
+        ensureHost: async (chatId: string) => {
+          runtimes.set(chatId, { stopping: false })
+        },
+        runtimeFor: (chatId: string) => runtimes.get(chatId),
+        requestHost: async () => {
+          markSendEntered()
+          await sendGate
+          return {}
+        },
+        runtimes,
+        launcher: { stop },
+        closeServer,
+        sink: { sendTaskSetupProgress: () => true },
+        git: {
+          worktreeCreate: async () => ({
+            path: wtPath,
+            branch: 'feat/cancel-timeout',
+            baseBranch: 'main',
+          }),
+          worktreeRemove,
+          branchDelete,
+        },
+      } as unknown as ChatManagerOpsContext
+
+      const handlers = createTaskOpHandlers(ctx, async () => {
+        throw new Error('unexpected archive')
+      })
+
+      const createPromise = handlers.handleTaskCreate({
+        opId: 'cancel-timeout-op-1',
+        projectPath: '/repo/demo',
+        engine: 'dsh',
+        branch: 'feat/cancel-timeout',
+        initialInput: {
+          clientMessageId: 'init-timeout-1',
+          text: 'slow initial send',
+        },
+      })
+      createPromise.catch(() => undefined)
+
+      await sendEntered
+      const cancelPromise = handlers.handleTaskCancelSetup({ opId: 'cancel-timeout-op-1' })
+
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(await cancelPromise).toEqual({ cancelled: false })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('cancel-timeout-op-1'))
+
+      releaseSend()
+      await expect(createPromise).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: '已取消创建 Task',
+      })
+      expect(stop).toHaveBeenCalledWith('chat-timeout-1')
+      expect(closeServer).toHaveBeenCalledTimes(1)
+      expect(worktreeRemove).toHaveBeenCalledWith({
+        root: '/repo/demo',
+        path: wtPath,
+        force: true,
+      })
+      expect(branchDelete).toHaveBeenCalledWith({
+        root: '/repo/demo',
+        branch: 'feat/cancel-timeout',
+        force: true,
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('task.create atomically persists orchestrator into meta.json before ensureHost and initialInput dispatch', async () => {
+    const brokerRoot = await newDir('starhive-task-atomic-orch-')
+    const repo = await createRepo()
+    const wtPath = join(brokerRoot, 'wt-atomic')
+    await mkdir(wtPath, { recursive: true })
+
+    let orchestratorDuringEnsureHost: unknown
+    let orchestratorDuringInitialSend: unknown
+    const orchestrator = {
+      deviceId: 'dev-root',
+      hostId: 'bot:scn_starhive_dev',
+      botId: 'bot:scn_starhive_dev',
+      botName: 'Starhive Dev',
+      boundAt: '2026-12-29T01:00:00.000Z',
+    }
+
+    const ctx = {
+      root: brokerRoot,
+      logger: silentLogger,
+      now: () => new Date('2026-12-29T01:00:00.000Z'),
+      notifyChatsChanged: vi.fn(),
+      listSummaryCache: new Map(),
+      resolveChatCwd: async (p: string) => p,
+      allocateChatId: async () => 'chat-atomic-1',
+      ensureHost: async (chatId: string) => {
+        orchestratorDuringEnsureHost = (await readChatMeta(brokerRoot, chatId))?.orchestrator
+        return {} as never
+      },
+      runtimeFor: () => ({}) as never,
+      requestHost: async (_rt: unknown, op: string, body: { chatId: string }) => {
+        if (op === 'send') {
+          orchestratorDuringInitialSend = (await readChatMeta(brokerRoot, body.chatId))?.orchestrator
+        }
+        return { ok: true }
+      },
+      runtimes: new Map(),
+      launcher: { stop: vi.fn(async () => undefined) },
+      closeServer: vi.fn(async () => undefined),
+      sink: { sendEvent: () => true, sendTaskSetupProgress: () => true },
+      setupScriptTimeoutMs: 5_000,
+      env: process.env,
+      git: {
+        inspectDirectory: async () => ({ vcsKind: 'git-remote', defaultBranch: 'main' }),
+        worktreeCreate: async () => ({ path: wtPath, branch: 'feat/atomic-orch', baseBranch: 'main' }),
+        worktreeRemove: vi.fn(async () => undefined),
+        branchDelete: vi.fn(async () => undefined),
+      },
+    } as unknown as ChatManagerOpsContext
+
+    const handlers = createTaskOpHandlers(ctx, async () => {
+      throw new Error('unexpected archive')
+    })
+
+    const res = await handlers.handleTaskCreate({
+      opId: 'atomic-orch-1',
+      projectPath: repo,
+      engine: 'dsh',
+      branch: 'feat/atomic-orch',
+      orchestrator,
+      initialInput: {
+        clientMessageId: 'init-atomic-1',
+        text: 'hello',
+      },
+    })
+    expect(res.chatId).toBe('chat-atomic-1')
+    expect(orchestratorDuringEnsureHost).toEqual(orchestrator)
+    expect(orchestratorDuringInitialSend).toEqual(orchestrator)
+  })
 })

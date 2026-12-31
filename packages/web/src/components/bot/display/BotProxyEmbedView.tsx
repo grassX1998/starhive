@@ -1,18 +1,40 @@
 import {
+  toForwardCompatibleSchema,
+  webProxyBatchHealthResponseSchema,
   webProxyHealthResponseSchema,
   webProxyTargetsResponseSchema,
   type BotUiPageDefinition,
+  type DeviceSummary,
   type WebProxyHealthResponse,
   type WebProxyPublicTarget,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 
+import { detectHostKind, getClientBridge } from '../../../lib/clientBridge'
 import styles from './BotProxyEmbedView.module.css'
+import { ProxyOverviewGrid } from './ProxyOverviewGrid'
+import {
+  ProxyEmbedToolbar,
+  ProxyExternalOnlyCard,
+  ProxyQueryAuthModal,
+  type ProxyViewMode,
+} from './ProxyStagePanels'
+import { ProxyTargetManagerModal } from './ProxyTargetManagerModal'
+import {
+  ALL_GROUPS_VALUE,
+  describeTargetHealth,
+  extractProxyGroups,
+  resolveEffectiveQueryAuth,
+  targetGroupName,
+} from './proxyEmbedHelpers'
 
 export interface BotProxyEmbedViewProps {
   botId: string
   page: BotUiPageDefinition
   hidden?: boolean
+  canWrite?: boolean
+  devices?: readonly DeviceSummary[]
+  compact?: boolean
   onBackToOverview?: () => void
 }
 
@@ -38,43 +60,54 @@ function writeStoredTargetId(botId: string, pageId: string, targetId: string): v
 
 /**
  * 宿主层受控白名单反代嵌入视图（用于 `kind: 'proxy-embed'` 的 Bot UI 页面）：
- * - 仅允许加载服务端白名单 `/api/proxy/targets` 中登记的同源 `/proxy/<id>/` 目标；
- * - 提供顶部实例下拉切换、在线状态探活、刷新、一次性 Token 授权弹窗（绝不落盘）与新标签页兜底；
- * - 复用外层 `BotDisplayShell` 的 `hidden` 保活机制，切 Tab 不中断目标 WebSocket 会话。
+ * - 对接 `/api/proxy/targets` 与 `/api/proxy/targets/health`，支持「服务总览（按 group 分组卡片墙）」与「内嵌视图」切换；
+ * - 通用一次性 queryAuth 弹窗（按 `queryAuth.param` 如 `?k=` 或 DSH `?token=` 动态拼接，提交后立即清空绝不落盘）；
+ * - 支持 `embedMode === 'external-only'` 外跳兜底卡片、Web 同源安全提示与集群服务管理弹窗入口。
  */
 export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
-  const { botId, page, hidden = false, onBackToOverview } = props
-  const isDesktop = typeof window !== 'undefined' && window.__STARHIVE_DESKTOP__ !== undefined
+  const {
+    botId,
+    page,
+    hidden = false,
+    canWrite = false,
+    devices = [],
+    compact = false,
+    onBackToOverview,
+  } = props
+  const isDesktop = detectHostKind() === 'desktop'
   const [desktopProxyOrigin, setDesktopProxyOrigin] = useState<string | null>(null)
   const [loadingProxyOrigin, setLoadingProxyOrigin] = useState(isDesktop)
   const [serverTargets, setServerTargets] = useState<WebProxyPublicTarget[]>([])
   const [loadingTargets, setLoadingTargets] = useState(true)
   const [targetsError, setTargetsError] = useState<string | null>(null)
+  const [viewMode, setViewMode] = useState<ProxyViewMode>('embed')
+  const [selectedGroup, setSelectedGroup] = useState<string>(ALL_GROUPS_VALUE)
   const [selectedId, setSelectedId] = useState<string | null>(() => readStoredTargetId(botId, page.id))
-  const [health, setHealth] = useState<WebProxyHealthResponse | null>(null)
+  const [healthMap, setHealthMap] = useState<Record<string, WebProxyHealthResponse>>({})
+  const [batchCheckedAt, setBatchCheckedAt] = useState<string | null>(null)
   const [probingHealth, setProbingHealth] = useState(false)
+  const [probingAll, setProbingAll] = useState(false)
   const [iframeSrc, setIframeSrc] = useState<string | null>(null)
   const [reloadNonce, setReloadNonce] = useState(0)
   const [forceLoadWhenOffline, setForceLoadWhenOffline] = useState(false)
 
-  const [tokenModalOpen, setTokenModalOpen] = useState(false)
+  const [authModalTargetId, setAuthModalTargetId] = useState<string | null>(null)
   const [tokenInput, setTokenInput] = useState('')
+  const [managerOpen, setManagerOpen] = useState(false)
   const tokenInputRef = useRef<HTMLInputElement | null>(null)
   const pendingAuthReprobeRef = useRef(false)
   const iframeLoadCountRef = useRef(0)
 
   const fetchDesktopProxyOrigin = useCallback(async () => {
-    const desktop = typeof window !== 'undefined' ? window.__STARHIVE_DESKTOP__ : undefined
-    if (desktop === undefined) {
+    const bridge = getClientBridge()
+    if (bridge.kind !== 'desktop') {
       setDesktopProxyOrigin(null)
       setLoadingProxyOrigin(false)
       return
     }
     setLoadingProxyOrigin(true)
     try {
-      const info = await desktop.getBackendInfo()
-      const origin = info.proxyOrigin?.trim()
-      setDesktopProxyOrigin(origin && origin.length > 0 ? origin.replace(/\/$/, '') : null)
+      setDesktopProxyOrigin(await bridge.resolveProxyOrigin())
     } catch {
       setDesktopProxyOrigin(null)
     } finally {
@@ -110,7 +143,7 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`)
       }
-      const parsed = webProxyTargetsResponseSchema.parse(await res.json())
+      const parsed = toForwardCompatibleSchema(webProxyTargetsResponseSchema).parse(await res.json())
       setServerTargets(parsed.targets)
     } catch (err) {
       setTargetsError(err instanceof Error ? err.message : String(err))
@@ -119,9 +152,35 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
     }
   }, [])
 
+  const fetchBatchHealth = useCallback(async () => {
+    setProbingAll(true)
+    try {
+      const res = await fetch('/api/proxy/targets/health', {
+        method: 'GET',
+        credentials: 'include',
+        headers: { accept: 'application/json' },
+      })
+      if (!res.ok) return
+      const parsed = toForwardCompatibleSchema(webProxyBatchHealthResponseSchema).parse(await res.json())
+      setHealthMap(prev => {
+        const next = { ...prev }
+        for (const item of parsed.results) {
+          next[item.id] = item
+        }
+        return next
+      })
+      setBatchCheckedAt(parsed.checkedAt)
+    } catch {
+      // 忽略批量探活不可用（单目标探活会继续兜底）
+    } finally {
+      setProbingAll(false)
+    }
+  }, [])
+
   useEffect(() => {
     void fetchTargets()
-  }, [fetchTargets])
+    void fetchBatchHealth()
+  }, [fetchBatchHealth, fetchTargets])
 
   const availableTargets = useMemo(() => {
     const allowedIds = page.proxyTargets
@@ -135,17 +194,33 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
     return ordered
   }, [page.proxyTargets, serverTargets])
 
-  const activeTarget = useMemo(() => {
-    if (availableTargets.length === 0) return null
-    if (selectedId !== null) {
-      const found = availableTargets.find(t => t.id === selectedId)
-      if (found !== undefined) return found
-    }
-    return availableTargets[0] ?? null
-  }, [availableTargets, selectedId])
+  const groups = useMemo(() => extractProxyGroups(availableTargets), [availableTargets])
 
   useEffect(() => {
-    if (activeTarget === null) return
+    if (selectedGroup !== ALL_GROUPS_VALUE && !groups.includes(selectedGroup)) {
+      setSelectedGroup(ALL_GROUPS_VALUE)
+    }
+  }, [groups, selectedGroup])
+
+  const filteredTargets = useMemo(() => {
+    if (selectedGroup === ALL_GROUPS_VALUE) return availableTargets
+    return availableTargets.filter(t => targetGroupName(t) === selectedGroup)
+  }, [availableTargets, selectedGroup])
+
+  const activeTarget = useMemo(() => {
+    if (filteredTargets.length === 0) return null
+    if (selectedId !== null) {
+      const found = filteredTargets.find(t => t.id === selectedId)
+      if (found !== undefined) return found
+    }
+    return filteredTargets[0] ?? null
+  }, [filteredTargets, selectedId])
+
+  useEffect(() => {
+    if (activeTarget === null) {
+      setIframeSrc(null)
+      return
+    }
     if (selectedId !== activeTarget.id) {
       setSelectedId(activeTarget.id)
     }
@@ -153,7 +228,11 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
     setForceLoadWhenOffline(false)
     iframeLoadCountRef.current = 0
     pendingAuthReprobeRef.current = false
-    setIframeSrc(resolveProxyUrl(activeTarget.mountPath))
+    if (activeTarget.embedMode === 'external-only' || activeTarget.resolved === false) {
+      setIframeSrc(null)
+    } else {
+      setIframeSrc(resolveProxyUrl(activeTarget.mountPath))
+    }
   }, [activeTarget, botId, page.id, resolveProxyUrl, selectedId])
 
   const probeHealth = useCallback(async (targetId: string) => {
@@ -167,191 +246,215 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`)
       }
-      const parsed = webProxyHealthResponseSchema.parse(await res.json())
-      setHealth(parsed)
+      const parsed = toForwardCompatibleSchema(webProxyHealthResponseSchema).parse(await res.json())
+      setHealthMap(prev => ({ ...prev, [targetId]: parsed }))
     } catch (err) {
-      setHealth({
-        id: targetId,
-        online: false,
-        latencyMs: 0,
-        checkedAt: new Date().toISOString(),
-        error: err instanceof Error ? err.message : String(err),
-      })
+      setHealthMap(prev => ({
+        ...prev,
+        [targetId]: {
+          id: targetId,
+          online: false,
+          latencyMs: 0,
+          checkedAt: new Date().toISOString(),
+          error: err instanceof Error ? err.message : String(err),
+        },
+      }))
     } finally {
       setProbingHealth(false)
     }
   }, [])
 
   useEffect(() => {
-    if (activeTarget === null) {
-      setHealth(null)
-      return
-    }
+    if (activeTarget === null) return
     void probeHealth(activeTarget.id)
   }, [activeTarget, probeHealth])
 
+  const authModalTarget = useMemo(
+    () =>
+      authModalTargetId === null
+        ? null
+        : availableTargets.find(t => t.id === authModalTargetId) ?? null,
+    [authModalTargetId, availableTargets],
+  )
+  const authModalConfig = useMemo(
+    () => resolveEffectiveQueryAuth(authModalTarget),
+    [authModalTarget],
+  )
+
   useEffect(() => {
-    if (tokenModalOpen) {
+    if (authModalTarget !== null) {
       tokenInputRef.current?.focus()
     }
-  }, [tokenModalOpen])
+  }, [authModalTarget])
+
+  const openTargetExternal = useCallback(
+    (target: WebProxyPublicTarget, preferDirect: boolean, query?: string) => {
+      if (preferDirect && target.directUrl !== undefined) {
+        const suffix = query ?? ''
+        const sep = target.directUrl.includes('?') ? '&' : '?'
+        const url =
+          suffix.length > 0 ? `${target.directUrl}${sep}${suffix.replace(/^\?/, '')}` : target.directUrl
+        void getClientBridge().openExternal(url)
+        return
+      }
+      const fullUrl = resolveProxyUrl(target.mountPath, query)
+      if (fullUrl === null) return
+      void getClientBridge().openExternal(fullUrl)
+    },
+    [resolveProxyUrl],
+  )
 
   const handleRefresh = useCallback(() => {
     if (isDesktop && desktopProxyOrigin === null) {
       void fetchDesktopProxyOrigin()
     }
-    if (activeTarget === null) {
+    if (viewMode === 'overview') {
       void fetchTargets()
+      void fetchBatchHealth()
       return
     }
-    setIframeSrc(resolveProxyUrl(activeTarget.mountPath))
-    setReloadNonce(n => n + 1)
+    if (activeTarget === null) {
+      void fetchTargets()
+      void fetchBatchHealth()
+      return
+    }
+    if (activeTarget.embedMode !== 'external-only' && activeTarget.resolved !== false) {
+      setIframeSrc(resolveProxyUrl(activeTarget.mountPath))
+      setReloadNonce(n => n + 1)
+    }
     void probeHealth(activeTarget.id)
-  }, [activeTarget, desktopProxyOrigin, fetchDesktopProxyOrigin, fetchTargets, isDesktop, probeHealth, resolveProxyUrl])
+  }, [
+    activeTarget,
+    desktopProxyOrigin,
+    fetchBatchHealth,
+    fetchDesktopProxyOrigin,
+    fetchTargets,
+    isDesktop,
+    probeHealth,
+    resolveProxyUrl,
+    viewMode,
+  ])
 
   const handleOpenInNewTab = useCallback(() => {
     if (activeTarget === null) return
-    const fullUrl = resolveProxyUrl(activeTarget.mountPath)
-    if (fullUrl === null) return
-    const desktop = typeof window !== 'undefined' ? window.__STARHIVE_DESKTOP__ : undefined
-    if (desktop !== undefined) {
-      void desktop.openExternal(fullUrl)
-      return
-    }
-    window.open(fullUrl, '_blank', 'noopener')
-  }, [activeTarget, resolveProxyUrl])
+    openTargetExternal(activeTarget, activeTarget.embedMode === 'external-only')
+  }, [activeTarget, openTargetExternal])
 
   const handleSubmitToken = useCallback(
     (e: FormEvent) => {
       e.preventDefault()
-      if (activeTarget === null) return
+      if (authModalTarget === null || authModalConfig === null) return
       const trimmed = tokenInput.trim()
       if (trimmed === '') return
-      const fullUrl = resolveProxyUrl(activeTarget.mountPath, `?token=${encodeURIComponent(trimmed)}`)
-      if (fullUrl === null) return
+      const query = `?${encodeURIComponent(authModalConfig.param)}=${encodeURIComponent(trimmed)}`
       // 仅内存态一次性拼接导航，提交后立即清空输入状态，绝不落盘
+      setTokenInput('')
+      setAuthModalTargetId(null)
+      if (authModalTarget.embedMode === 'external-only') {
+        openTargetExternal(authModalTarget, false, query)
+        return
+      }
+      const fullUrl = resolveProxyUrl(authModalTarget.mountPath, query)
+      if (fullUrl === null) return
+      if (selectedId !== authModalTarget.id) {
+        setSelectedId(authModalTarget.id)
+      }
+      setViewMode('embed')
       pendingAuthReprobeRef.current = true
       setIframeSrc(fullUrl)
       setReloadNonce(n => n + 1)
       setForceLoadWhenOffline(true)
-      setTokenInput('')
-      setTokenModalOpen(false)
     },
-    [activeTarget, resolveProxyUrl, tokenInput],
+    [authModalConfig, authModalTarget, openTargetExternal, resolveProxyUrl, selectedId, tokenInput],
   )
 
   const handleIframeLoad = useCallback(() => {
     if (activeTarget === null) return
     const prevLoads = iframeLoadCountRef.current
     iframeLoadCountRef.current = prevLoads + 1
+    const activeH = healthMap[activeTarget.id]
     if (pendingAuthReprobeRef.current) {
       pendingAuthReprobeRef.current = false
       void probeHealth(activeTarget.id)
       return
     }
-    if (prevLoads > 0 && health?.id === activeTarget.id && health.authRequired === true) {
+    if (prevLoads > 0 && activeH?.authRequired === true) {
       void probeHealth(activeTarget.id)
     }
-  }, [activeTarget, health, probeHealth])
+  }, [activeTarget, healthMap, probeHealth])
 
-  const activeHealth = health !== null && activeTarget !== null && health.id === activeTarget.id ? health : null
+  const handleManagerTargetsChanged = useCallback(
+    (focusTargetId?: string) => {
+      if (focusTargetId !== undefined) {
+        setSelectedId(focusTargetId)
+      }
+      void fetchTargets()
+      void fetchBatchHealth()
+    },
+    [fetchBatchHealth, fetchTargets],
+  )
+
+  const activeHealth = activeTarget !== null ? (healthMap[activeTarget.id] ?? null) : null
   const isOffline = activeHealth !== null && !activeHealth.online
-  const isAutoAuth = activeTarget?.autoAuth === true
+  const activeQueryAuth = useMemo(() => resolveEffectiveQueryAuth(activeTarget), [activeTarget])
+  const healthDesc = describeTargetHealth(activeTarget, activeHealth, probingHealth)
+  const canOpenProxy = !isDesktop || desktopProxyOrigin !== null
 
+  const baseDot = styles.dot ?? ''
   const dotClass =
-    activeHealth === null
-      ? styles.dot
-      : !activeHealth.online
-        ? `${styles.dot} ${styles.dotOffline}`
-        : activeHealth.authRequired === true
-          ? `${styles.dot} ${styles.dotAuth}`
-          : `${styles.dot} ${styles.dotOnline}`
-
-  const healthLabel =
-    probingHealth && activeHealth === null
-      ? '检测中…'
-      : activeHealth === null
-        ? '未检测'
-        : !activeHealth.online
-          ? '离线'
-          : activeHealth.authRequired === true
-            ? `在线（需授权 · ${activeHealth.latencyMs}ms）`
-            : isAutoAuth
-              ? `在线（自动免密 · ${activeHealth.latencyMs}ms）`
-              : `在线 · ${activeHealth.latencyMs}ms`
+    healthDesc.tone === 'online'
+      ? `${baseDot} ${styles.dotOnline ?? ''}`
+      : healthDesc.tone === 'auth'
+        ? `${baseDot} ${styles.dotAuth ?? ''}`
+        : healthDesc.tone === 'offline'
+          ? `${baseDot} ${styles.dotOffline ?? ''}`
+          : baseDot
 
   return (
     <div
-      className={styles.container}
+      className={`${styles.container}${compact ? ` ${styles.compact}` : ''}`}
       data-testid={`bot-proxy-embed-${page.id}`}
+      data-compact={compact ? 'true' : undefined}
       style={hidden ? { display: 'none' } : undefined}
     >
-      <div className={styles.toolbar} data-testid="proxy-embed-toolbar">
-        <div className={styles.toolbarLeft}>
-          <select
-            className={styles.select}
-            aria-label="选择反代实例"
-            data-testid="proxy-embed-target-select"
-            value={activeTarget?.id ?? ''}
-            disabled={availableTargets.length === 0}
-            onChange={e => setSelectedId(e.target.value)}
-          >
-            {availableTargets.length === 0 ? (
-              <option value="">无可用白名单实例</option>
-            ) : (
-              availableTargets.map(t => (
-                <option key={t.id} value={t.id}>
-                  {t.label}
-                </option>
-              ))
-            )}
-          </select>
+      <ProxyEmbedToolbar
+        viewMode={viewMode}
+        groups={groups}
+        selectedGroup={selectedGroup}
+        filteredTargets={filteredTargets}
+        activeTarget={activeTarget}
+        activeHealth={activeHealth}
+        activeQueryAuth={activeQueryAuth}
+        dotClass={dotClass}
+        healthLabel={healthDesc.label}
+        canOpenProxy={canOpenProxy}
+        canWrite={canWrite}
+        onSelectViewMode={nextMode => {
+          setViewMode(nextMode)
+          if (nextMode === 'overview') void fetchBatchHealth()
+        }}
+        onSelectGroup={setSelectedGroup}
+        onSelectTargetId={id => {
+          setSelectedId(id)
+          setViewMode('embed')
+        }}
+        onRefresh={handleRefresh}
+        onOpenAuthModal={() => {
+          if (activeTarget !== null) setAuthModalTargetId(activeTarget.id)
+        }}
+        onOpenInNewTab={handleOpenInNewTab}
+        onOpenManager={() => setManagerOpen(true)}
+      />
 
-          {activeTarget !== null ? (
-            <span className={styles.healthBadge} data-testid="proxy-embed-health-badge">
-              <span className={dotClass} aria-hidden="true" />
-              <span>{healthLabel}</span>
-            </span>
-          ) : null}
+      {!isDesktop ? (
+        <div
+          className={styles.trustNotice}
+          role="note"
+          data-testid="proxy-embed-same-origin-notice"
+        >
+          <span>安全提示：Web 端内嵌页与主站同源，仅应登记受信任内网服务。</span>
         </div>
-
-        <div className={styles.toolbarRight}>
-          <button
-            type="button"
-            className={styles.actionBtn}
-            data-testid="proxy-embed-refresh-btn"
-            onClick={handleRefresh}
-          >
-            刷新
-          </button>
-          <button
-            type="button"
-            className={`${styles.actionBtn} ${
-              activeHealth?.authRequired === true
-                ? styles.actionBtnAuthAttention
-                : isAutoAuth
-                  ? ''
-                  : styles.actionBtnPrimary
-            }`.trim()}
-            data-testid="proxy-embed-token-btn"
-            data-auth-required={activeHealth?.authRequired === true ? 'true' : undefined}
-            data-auto-auth={isAutoAuth ? 'true' : undefined}
-            disabled={activeTarget === null || (isDesktop && desktopProxyOrigin === null)}
-            onClick={() => setTokenModalOpen(true)}
-          >
-            {activeHealth?.authRequired === true ? '需 Token 授权' : 'Token 授权'}
-          </button>
-          <button
-            type="button"
-            className={styles.actionBtn}
-            data-testid="proxy-embed-open-tab-btn"
-            disabled={activeTarget === null || (isDesktop && desktopProxyOrigin === null)}
-            onClick={handleOpenInNewTab}
-          >
-            新标签页打开
-          </button>
-        </div>
-      </div>
+      ) : null}
 
       <div className={styles.stage}>
         {loadingTargets ? (
@@ -373,19 +476,84 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
               ) : null}
             </div>
           </div>
-        ) : activeTarget === null ? (
+        ) : availableTargets.length === 0 ? (
           <div className={styles.stateCard} data-testid="proxy-embed-empty">
             <div className={styles.stateTitle}>未匹配到服务端白名单实例</div>
             <div className={styles.stateDesc}>
-              请在节点配置文件 node-config.json 的 web.proxyTargets 中登记受信任的内网实例，并确保与页面声明的 proxyTargets ID 一致。
+              可通过「管理服务」登记集群服务，或在节点配置文件 node-config.json 的 web.proxyTargets 中登记受信任的内网实例。
             </div>
             <div className={styles.stateActions}>
+              {canWrite ? (
+                <button
+                  type="button"
+                  className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}
+                  onClick={() => setManagerOpen(true)}
+                >
+                  管理服务
+                </button>
+              ) : null}
               <button type="button" className={styles.actionBtn} onClick={() => void fetchTargets()}>
                 重新加载
               </button>
               {onBackToOverview !== undefined ? (
                 <button type="button" className={styles.actionBtn} onClick={onBackToOverview}>
                   切回概览
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : viewMode === 'overview' ? (
+          <ProxyOverviewGrid
+            targets={filteredTargets}
+            groups={groups}
+            selectedGroup={selectedGroup}
+            onSelectGroup={setSelectedGroup}
+            activeTargetId={activeTarget?.id ?? null}
+            healthMap={healthMap}
+            batchCheckedAt={batchCheckedAt}
+            probingAll={probingAll}
+            canOpenProxy={canOpenProxy}
+            canWrite={canWrite}
+            onRefreshAllHealth={() => void fetchBatchHealth()}
+            onSelectTarget={target => {
+              setSelectedId(target.id)
+              setViewMode('embed')
+            }}
+            onOpenExternal={target => openTargetExternal(target, target.embedMode === 'external-only')}
+            onRequestAuth={target => setAuthModalTargetId(target.id)}
+            {...(canWrite ? { onOpenManager: () => setManagerOpen(true) } : {})}
+          />
+        ) : activeTarget === null ? null : activeTarget.embedMode === 'external-only' ? (
+          <ProxyExternalOnlyCard
+            target={activeTarget}
+            dotClass={dotClass}
+            healthLabel={healthDesc.label}
+            canOpenProxy={canOpenProxy}
+            onProbeHealth={() => void probeHealth(activeTarget.id)}
+            onOpenDirect={() => openTargetExternal(activeTarget, true)}
+            onOpenProxy={() => openTargetExternal(activeTarget, false)}
+          />
+        ) : activeTarget.resolved === false ? (
+          <div className={styles.stateCard} data-testid="proxy-embed-unresolved">
+            <div className={styles.stateTitle}>实例「{activeTarget.label}」节点端点暂未解析</div>
+            <div className={styles.stateDesc}>
+              目标集群设备当前离线或尚未上报可用 Tailnet IP，待节点恢复在线后将自动解析。
+            </div>
+            <div className={styles.stateActions}>
+              <button
+                type="button"
+                className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}
+                onClick={() => void fetchTargets()}
+              >
+                刷新状态
+              </button>
+              {canWrite ? (
+                <button
+                  type="button"
+                  className={styles.actionBtn}
+                  onClick={() => setManagerOpen(true)}
+                >
+                  管理服务
                 </button>
               ) : null}
             </div>
@@ -443,55 +611,31 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
           />
         ) : null}
 
-        {tokenModalOpen && activeTarget !== null ? (
-          <div
-            className={styles.modalBackdrop}
-            role="dialog"
-            aria-modal="true"
-            aria-label="一次性 Token 授权"
-            data-testid="proxy-embed-token-modal"
-          >
-            <form className={styles.modalCard} onSubmit={handleSubmitToken}>
-              <div className={styles.modalTitle}>为「{activeTarget.label}」输入 Launch Token</div>
-              <div className={styles.modalHint}>
-                {isAutoAuth
-                  ? '服务端已启用自动免密授权；若自动签发未生效（如目标节点离线或未配置 dsh 凭据），可在此粘贴 Launch Token 兜底换取会话 Cookie（提交后立即清空，绝不落盘）。'
-                  : 'Token 仅用于本次向目标实例换取 HttpOnly 隔离会话 Cookie，提交后立即清空，不会保存在本地或配置文件中。'}
-              </div>
-              <input
-                ref={tokenInputRef}
-                type="password"
-                autoComplete="off"
-                className={styles.tokenInput}
-                placeholder="粘贴 dsh 启动日志中的 launch token"
-                data-testid="proxy-embed-token-input"
-                value={tokenInput}
-                onChange={e => setTokenInput(e.target.value)}
-              />
-              <div className={styles.modalActions}>
-                <button
-                  type="button"
-                  className={styles.actionBtn}
-                  onClick={() => {
-                    setTokenInput('')
-                    setTokenModalOpen(false)
-                  }}
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}
-                  data-testid="proxy-embed-token-submit"
-                  disabled={tokenInput.trim() === ''}
-                >
-                  授权并加载
-                </button>
-              </div>
-            </form>
-          </div>
+        {authModalTarget !== null && authModalConfig !== null ? (
+          <ProxyQueryAuthModal
+            target={authModalTarget}
+            config={authModalConfig}
+            value={tokenInput}
+            inputRef={tokenInputRef}
+            onChange={setTokenInput}
+            onSubmit={handleSubmitToken}
+            onCancel={() => {
+              setTokenInput('')
+              setAuthModalTargetId(null)
+            }}
+          />
         ) : null}
       </div>
+
+      {canWrite ? (
+        <ProxyTargetManagerModal
+          open={managerOpen}
+          devices={devices}
+          initialTargetId={activeTarget?.id ?? null}
+          onClose={() => setManagerOpen(false)}
+          onTargetsChanged={handleManagerTargetsChanged}
+        />
+      ) : null}
     </div>
   )
 }

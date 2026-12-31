@@ -1,5 +1,10 @@
-import type { ChatSummary } from '@starhive/protocol'
+import {
+  foldPlanMissionTasks,
+  scopedTaskKey,
+  type ChatSummary,
+} from '@starhive/protocol'
 
+import { parseProjectKey } from '../../state/projects'
 import type { ParentSubtaskRollup } from '../../state/subtaskGraph'
 
 export type CompositeQueueBucket = 'attention' | 'review' | 'finished' | 'running' | 'idle' | 'offline'
@@ -11,16 +16,53 @@ export type CompositeAttentionKind =
   | 'pr_closed_unmerged'
   | 'recycle_stalled'
 
-export interface SidebarPlanMissionIndex {
-  /** missionChatId -> active owner Plan ChatSummary */
-  ownerPlanByMissionId: ReadonlyMap<string, ChatSummary>
-  /** planChatId -> active managed Mission ChatSummary */
-  managedMissionByPlanId: ReadonlyMap<string, ChatSummary>
+export interface InboxChatApprovalPreview {
+  requestId: string
+  kind: 'approval' | 'question' | 'promotion'
+  summary: string
+  tool?: string
+  command?: string
+  target?: string
 }
 
-/**
- * 扫描活跃项目会话，构建 Plan Task ↔ Mission 双向绑定索引（仅配对双方均未归档的活跃条目）。
- */
+export function formatChatApprovalSummary(preview: InboxChatApprovalPreview): string {
+  const detail = preview.command?.trim() || preview.target?.trim() || preview.summary.trim()
+  if (preview.tool && !detail.startsWith(preview.tool)) {
+    return `${preview.tool}: ${detail}`
+  }
+  return detail
+}
+
+export function waitingKindLabel(kind?: 'approval' | 'question' | 'promotion'): string {
+  if (kind === 'question') return '待回答'
+  if (kind === 'promotion') return '待晋升'
+  return '待审批'
+}
+
+export function waitingBannerLabel(
+  kind: 'approval' | 'question' | 'promotion' | undefined,
+  count: number,
+): string {
+  if (kind === 'question') return `等待回答 (${count})`
+  if (kind === 'promotion') return `等待晋升 (${count})`
+  return `等待审批 (${count})`
+}
+
+export interface AttentionChatTarget {
+  chatId: string
+  chat: ChatSummary
+  preferredFace?: 'plan' | 'mission'
+}
+
+export interface SidebarPlanMissionIndex {
+  /** missionChatId（及跨设备复合键）-> active owner Plan ChatSummary */
+  ownerPlanByMissionId: ReadonlyMap<string, ChatSummary>
+  /** planChatId（及跨设备复合键）-> active managed Mission ChatSummary */
+  managedMissionByPlanId: ReadonlyMap<string, ChatSummary>
+  /** 已被收拢到活跃 Mission 下的阶段子任务标识集合（含跨设备复合键）。 */
+  foldedChildIds: ReadonlySet<string>
+}
+
 export function resolveCompositeApprovalChatId(item: {
   chat: Pick<ChatSummary, 'chatId' | 'pendingApprovals'>
   boundMission?: Pick<ChatSummary, 'chatId' | 'pendingApprovals'>
@@ -32,26 +74,72 @@ export function resolveCompositeApprovalChatId(item: {
   return undefined
 }
 
+/**
+ * 统一解析注意力条目对应的目标会话与默认视图面（Plan / Mission），供五端入口共享：
+ * - `waiting`：优先落到真正待审批的 chat（Plan 或 boundMission）；
+ * - `mission_attention`：落到 boundMission；
+ * - 其余（含 `plan_approval`）：落到主 chat（Plan）。
+ */
+export function resolveAttentionChatTarget(item: {
+  chat: ChatSummary
+  boundMission?: ChatSummary
+  attentionKind?: CompositeAttentionKind
+}): AttentionChatTarget {
+  if (item.attentionKind === 'waiting') {
+    const approvalChatId = resolveCompositeApprovalChatId(item)
+    if (
+      approvalChatId !== undefined &&
+      item.boundMission !== undefined &&
+      approvalChatId === item.boundMission.chatId
+    ) {
+      return { chatId: item.boundMission.chatId, chat: item.boundMission, preferredFace: 'mission' }
+    }
+    return { chatId: item.chat.chatId, chat: item.chat, preferredFace: 'plan' }
+  }
+  if (item.attentionKind === 'mission_attention' && item.boundMission !== undefined) {
+    return { chatId: item.boundMission.chatId, chat: item.boundMission, preferredFace: 'mission' }
+  }
+  return { chatId: item.chat.chatId, chat: item.chat, preferredFace: 'plan' }
+}
+
+/**
+ * 复用 `@starhive/protocol` 唯一折叠器 `foldPlanMissionTasks` 构建跨项目、跨设备的
+ * Plan Task ↔ Mission 双向绑定与阶段子任务索引（支持 `managedMissionId` 与 `ownerPlanChatId` 双向配对）。
+ */
 export function indexActivePlanMissionPairs(
   projectChats: Record<string, ChatSummary[]>,
+  deviceChats?: Record<string, ChatSummary[]>,
 ): SidebarPlanMissionIndex {
-  const activeById = new Map<string, ChatSummary>()
-  for (const list of Object.values(projectChats)) {
+  const pool: ChatSummary[] = []
+  const deviceByRef = new WeakMap<ChatSummary, string>()
+  const seen = new Set<string>()
+  const add = (list: readonly ChatSummary[], deviceId?: string): void => {
     for (const chat of list) {
-      if (chat.archived !== true) activeById.set(chat.chatId, chat)
+      if (chat.archived === true) continue
+      const key = scopedTaskKey(deviceId, chat.chatId)
+      if (seen.has(key)) continue
+      seen.add(key)
+      if (deviceId !== undefined) deviceByRef.set(chat, deviceId)
+      pool.push(chat)
     }
   }
-  const ownerPlanByMissionId = new Map<string, ChatSummary>()
-  const managedMissionByPlanId = new Map<string, ChatSummary>()
-  for (const chat of activeById.values()) {
-    const missionId = chat.managedMissionId
-    if (missionId === undefined || missionId === chat.chatId) continue
-    const mission = activeById.get(missionId)
-    if (mission === undefined) continue
-    ownerPlanByMissionId.set(missionId, chat)
-    managedMissionByPlanId.set(chat.chatId, mission)
+  for (const [pKey, list] of Object.entries(projectChats)) {
+    add(list, parseProjectKey(pKey)?.deviceId)
   }
-  return { ownerPlanByMissionId, managedMissionByPlanId }
+  if (deviceChats !== undefined) {
+    for (const [devId, list] of Object.entries(deviceChats)) {
+      add(list, devId)
+    }
+  }
+  const folded = foldPlanMissionTasks(pool, {
+    skipArchived: true,
+    getDeviceId: chat => deviceByRef.get(chat),
+  })
+  return {
+    ownerPlanByMissionId: folded.boundPlanByMissionId,
+    managedMissionByPlanId: folded.boundMissionByPlanId,
+    foldedChildIds: folded.foldedChildIds,
+  }
 }
 
 /**

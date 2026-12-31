@@ -4,6 +4,7 @@ import { CHAT_UI } from '../../copy'
 import type { ChatToolItem, SubagentActivityStats } from '../../state/chat/types'
 import { isExplicitTaskDelegationToolName } from './delegationTool'
 import { isSendMessageToolName } from './sendMessageTool'
+import { isStepsToolName } from './stepsTool'
 
 export type { SubagentActivityStats }
 
@@ -20,6 +21,7 @@ export type ToolCardKind =
   | 'web'
   | 'write'
   | 'message'
+  | 'steps'
   | 'other'
 
 const SHELL_NAMES = ['bash', 'shell', 'sh', 'zsh', 'command', 'exec', 'terminal', 'run', 'powershell', 'cmd']
@@ -70,6 +72,8 @@ export function protocolToolKind(kind: string | undefined): ToolCardKind | undef
       return 'agent'
     case 'message':
       return 'message'
+    case 'steps':
+      return 'steps'
     default:
       return undefined
   }
@@ -134,6 +138,7 @@ export function toolDetailLines(
 /** 按工具名推断展示类型；summary 只用于兜底识别命令。 */
 export function inferToolKind(name: string, summary = ''): ToolCardKind {
   if (isSendMessageToolName(name)) return 'message'
+  if (isStepsToolName(name)) return 'steps'
   if (isExplicitTaskDelegationToolName(name)) return 'delegation'
   const normalized = normalize(name)
   if (normalized !== '') {
@@ -221,38 +226,87 @@ export interface SubagentDisplayTitle {
   fullTitle: string
 }
 
+const REDUNDANT_SUBAGENT_PREFIX_RE = /^(?:子代理\s*[:：]\s*|委派子任务\s*[:：]?\s*)+/
+const GENERIC_SUBAGENT_PLACEHOLDERS = new Set([
+  '',
+  '子代理',
+  '子代理任务',
+  '委派子任务',
+  'invoke_subagent',
+  'subagent',
+  'agent',
+  'task',
+])
+
+export function stripSubagentTitlePrefix(raw: string): string {
+  return raw.trim().replace(REDUNDANT_SUBAGENT_PREFIX_RE, '').trim()
+}
+
+export function isGenericSubagentTitle(raw: string | undefined): boolean {
+  if (raw === undefined) return true
+  return GENERIC_SUBAGENT_PLACEHOLDERS.has(stripSubagentTitlePrefix(raw).toLowerCase())
+}
+
+function firstLineSnippet(text: string | undefined, maxLen = 60): string | undefined {
+  if (text === undefined) return undefined
+  const line = text
+    .split(/\r?\n/)
+    .map(item => item.trim().replace(/^#{1,6}\s+/, '').trim())
+    .find(item => item.length > 0 && !/^(?:<!--|-->|```|<\/?[a-z_][a-z0-9_-]*>)/i.test(item))
+  if (line === undefined || isGenericSubagentTitle(line)) return undefined
+  return line.length > maxLen ? `${line.slice(0, maxLen - 1)}…` : line
+}
+
 /**
- * 子代理展示标题：有 subagentType 时用 `<subagentType>：<任务描述>` 替代泛化的「子代理：」/「委派子任务」前缀；
- * 没有 subagentType 时保持原有 summary 不变。
+ * 子代理展示标题：
+ * - 无论是否存在 `subagentType`，均剥离冗余的「子代理：」/「委派子任务」前缀；
+ * - 命中泛化占位文案时依次回退到 `detail.description` / `input` 角色或首行指令 / 短 `childRef`；
+ * - 存在 `subagentType` 时输出 `<subagentType>：<任务描述>`。
  */
 export function subagentDisplayTitle(
-  item: Pick<ChatToolItem, 'summary' | 'detail' | 'input'>,
+  item: Pick<ChatToolItem, 'summary' | 'detail' | 'input'> & { childRef?: string },
 ): SubagentDisplayTitle {
   const subagentType = subagentTypeOf(item)
-  if (subagentType === undefined) {
-    return { description: item.summary, fullTitle: item.summary }
-  }
   const detailDesc =
-    item.detail !== undefined && 'description' in item.detail ? item.detail.description.trim() : ''
-  const rawSummary = item.summary.trim()
-  const strippedSummary = rawSummary.replace(/^(?:子代理\s*[:：]\s*|委派子任务\s+)/, '').trim()
-  let description =
-    detailDesc.length > 0 && detailDesc !== '子代理任务'
-      ? detailDesc
-      : strippedSummary.length > 0 && strippedSummary !== '子代理' && strippedSummary !== '委派子任务'
-        ? strippedSummary
-        : ''
-  const lowerType = subagentType.toLowerCase()
-  if (description.toLowerCase().startsWith(lowerType)) {
-    const rest = description.slice(subagentType.length)
-    if (/^\s*[:：·-]\s*/.test(rest)) {
-      description = rest.replace(/^\s*[:：·-]\s*/, '').trim()
-    } else if (rest.trim() === '') {
-      description = ''
+    item.detail !== undefined && 'description' in item.detail
+      ? stripSubagentTitlePrefix(item.detail.description)
+      : ''
+  const strippedSummary = stripSubagentTitlePrefix(item.summary)
+  const inputRole = readInputField(item.input, ['Role', 'role', 'title', 'Title', 'description', 'Description'])
+  const inputPrompt = firstLineSnippet(
+    readInputField(item.input, ['Prompt', 'prompt', 'instruction', 'Instruction']),
+  )
+
+  const candidates = [detailDesc, strippedSummary, inputRole, inputPrompt]
+  let description = candidates.find(val => val !== undefined && !isGenericSubagentTitle(val)) ?? ''
+
+  if (subagentType !== undefined) {
+    const lowerType = subagentType.toLowerCase()
+    if (description.toLowerCase().startsWith(lowerType)) {
+      const rest = description.slice(subagentType.length)
+      if (/^\s*[:：·-]\s*/.test(rest)) {
+        description = rest.replace(/^\s*[:：·-]\s*/, '').trim()
+      } else if (rest.trim() === '') {
+        description = ''
+      }
+    }
+    const fullTitle = description.length > 0 ? `${subagentType}：${description}` : subagentType
+    return {
+      subagentType,
+      description: description.length > 0 ? description : subagentType,
+      fullTitle,
     }
   }
-  const fullTitle = description.length > 0 ? `${subagentType}：${description}` : subagentType
-  return { subagentType, description: description.length > 0 ? description : subagentType, fullTitle }
+
+  if (description.length === 0) {
+    description =
+      item.childRef !== undefined && item.childRef.trim().length > 0
+        ? `子会话 ${item.childRef.trim().slice(0, 8)}`
+        : strippedSummary.length > 0
+          ? strippedSummary
+          : '子代理任务'
+  }
+  return { description, fullTitle: description }
 }
 
 /** 紧凑耗时格式化（如 `12s` / `1m24s` / `1h05m`），供子代理状态条与右侧面板共用。 */
@@ -280,8 +334,11 @@ export function effectiveToolDurationMs(
   return item.durationMs
 }
 
-/** 从嵌套子工具调用中汇总子代理执行步数与当前/最近动作。 */
-export function summarizeSubagentChildren(children: readonly ChatToolItem[]): SubagentActivityStats {
+/** 从嵌套子工具调用与父工具 detail.stepCount 中汇总子代理执行步数与当前/最近动作。 */
+export function summarizeSubagentChildren(
+  children: readonly ChatToolItem[],
+  parentDetail?: ChatToolDetail,
+): SubagentActivityStats {
   let activeToolSummary: string | undefined
   let lastToolSummary: string | undefined
   for (const child of children) {
@@ -293,8 +350,12 @@ export function summarizeSubagentChildren(children: readonly ChatToolItem[]): Su
       }
     }
   }
+  const detailStepCount =
+    parentDetail !== undefined && 'stepCount' in parentDetail && typeof parentDetail.stepCount === 'number'
+      ? parentDetail.stepCount
+      : 0
   return {
-    stepCount: children.length,
+    stepCount: Math.max(detailStepCount, children.length),
     ...(activeToolSummary !== undefined ? { activeToolSummary } : {}),
     ...(lastToolSummary !== undefined ? { lastToolSummary } : {}),
   }

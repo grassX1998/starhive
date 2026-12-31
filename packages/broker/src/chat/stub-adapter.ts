@@ -108,27 +108,7 @@ export class StubEngineAdapter implements EngineAdapter {
     this.queue.push(event)
   }
 
-  prepareUserAnchor(payload: SendPayload) {
-    const nativeSession = this.resumeId ?? ''
-    if (this.engine === 'claude') {
-      const userUuid = payload.clientMessageId ?? `stub-u-${++this.msgCounter}`
-      const prevUuid = this.lastMessageUuid
-      this.lastMessageUuid = userUuid
-      return {
-        nativeSession,
-        claude: {
-          userUuid,
-          ...(prevUuid !== undefined ? { prevUuid } : {}),
-        },
-      }
-    }
-    if (this.engine === 'opencode') {
-      const messageId = `stub-oc-${++this.msgCounter}`
-      return {
-        nativeSession,
-        opencode: { messageId },
-      }
-    }
+  prepareUserAnchor(_payload: SendPayload) {
     return undefined
   }
 
@@ -168,8 +148,7 @@ export class StubEngineAdapter implements EngineAdapter {
         delivery: payload.delivery,
         state: 'queued',
         version: 1,
-        actions:
-          this.engine === 'opencode' ? ['cancel', 'steer', 'replace'] : ['cancel', 'steer'],
+        actions: ['cancel', 'steer'],
       }
       this.queueItems = this.turn !== null ? [...this.queueItems, item] : [item]
       this.queue.push({ type: 'queue', items: this.queueItems })
@@ -187,11 +166,11 @@ export class StubEngineAdapter implements EngineAdapter {
         kind: 'plan',
         tool: 'ExitPlanMode',
         summary: '审阅实现计划',
-        target: '.claude/plans/stub-plan.md',
+        target: '.starhive/plans/stub-plan.md',
         choices: ['once', 'reject'],
         plan: {
           text: '# 实现计划\n\n1. 编写模块\n2. 补充单测\n',
-          path: '.claude/plans/stub-plan.md',
+          path: '.starhive/plans/stub-plan.md',
           editable: true,
         },
       })

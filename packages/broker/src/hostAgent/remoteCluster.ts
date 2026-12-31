@@ -1,7 +1,9 @@
 import {
   normalizeCrossPlatformPath,
   type BrokerReqBody, type BrokerReqOp, type BrokerResBody,
-  type DeviceSummary, type EngineName, type HostAgentDeviceOverview,
+  type ChatAttachment,
+  type DeviceSummary, type EngineName, type HostAgentConfirmationRecommendedAction,
+  type HostAgentDeviceOverview,
   type HostAgentRemoteBoardResponse,
   type HostAgentRemoteProjectRegisterResponse, type HostAgentRemoteTaskApplyCopyResponse,
   type HostAgentRemoteTaskConfirmationResponse, type HostAgentRemoteTaskCreateResponse,
@@ -15,12 +17,15 @@ import {
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
+import { BrokerRequestError } from '../shared/errors.js'
 import { normalizeTaskDetailTextOptions, type TaskDetailTextOptions } from '../shared/textSlice.js'
+import { assertTargetDeviceEngineReady } from './engineGuard.js'
 import {
-  extractEngines, isTrustedRole, projectNameOf, remoteProjectKey, withRpcTimeout,
+  extractEngines, isMemberRole, projectNameOf, remoteProjectKey, withRpcTimeout,
   type CachedPeerOverview, type ClusterProjectItem, type HostRemoteClusterDeps, type HostRemotePeerPool,
 } from './remoteClusterTypes.js'
 import { normalizeProjectPath } from './store.js'
+import { forwardAttachmentsToRemoteDevice } from './taskAttachments.js'
 import type { PeerEffectiveRole } from './types.js'
 
 export type { ClusterProjectItem, HostRemoteClusterDeps, HostRemotePeerPool }
@@ -38,8 +43,8 @@ const MAX_CLUSTER_PROJECTS_TOTAL = 100
 /**
  * 跨设备感知、轻量概览缓存与统一 mTLS 1 跳路由器：
  * - 聚合本机与 `MtlsPeerPool` 在线节点元数据及 NS1 有效角色；
- * - 读操作对 `root` / `trusted` / `untrusted` 开放；
- * - 写操作在发起端预检本机角色（纵深防御第 2 层），最终由目标节点入站 PeerServer 硬拦截。
+ * - 活跃入域成员（`root` / `member`）平权访问；
+ * - 写操作在发起端预检本机成员身份（纵深防御第 2 层），最终由目标节点入站 PeerServer 硬拦截。
  */
 export class HostRemoteCluster {
   private readonly overviewCache = new Map<string, CachedPeerOverview>()
@@ -61,8 +66,8 @@ export class HostRemoteCluster {
   get selfHostname(): string { return this.deps.getSelfHostname() }
   get selfRole(): PeerEffectiveRole { return this.deps.getSelfRole?.() ?? 'root' }
   getPeerRole(deviceId: string): PeerEffectiveRole { return this.deps.getPeerRole?.(deviceId) ?? 'unknown' }
-  canDispatchRemoteWrite(): boolean { return isTrustedRole(this.selfRole) }
-  private canProbePeerOverview(): boolean { return isTrustedRole(this.selfRole) }
+  canDispatchRemoteWrite(): boolean { return isMemberRole(this.selfRole) }
+  private canProbePeerOverview(): boolean { return isMemberRole(this.selfRole) }
 
   invalidatePeerCache(deviceId: string): void {
     this.overviewCache.delete(deviceId)
@@ -79,7 +84,7 @@ export class HostRemoteCluster {
   private assertSelfCanWriteRemote(): void {
     if (!this.canDispatchRemoteWrite()) {
       throw new Error(
-        `权限拒绝：当前节点角色为 "${this.selfRole}"，仅允许跨设备只读查询；如需跨设备派发或操控任务，请在 root / trusted 管理节点发起（FORBIDDEN_UNTRUSTED_PEER）`,
+        `权限拒绝：当前节点角色为 "${this.selfRole}"，已吊销或未入域，无权发起跨设备写操作（FORBIDDEN_UNTRUSTED_PEER）`,
       )
     }
   }
@@ -90,7 +95,7 @@ export class HostRemoteCluster {
   ): Promise<HostRemotePeerPool> {
     const pool = this.deps.getPeerPool()
     if (pool === null) {
-      throw new Error(`跨设备连接池未就绪，无法访问目标设备 ${deviceId}`)
+      throw new BrokerRequestError('BROKER_DISCONNECTED', `跨设备连接池未就绪，无法访问目标设备 ${deviceId}`)
     }
     const summary = pool.getSummary(deviceId)
     if (summary === undefined) {
@@ -100,7 +105,7 @@ export class HostRemoteCluster {
       pool.isOnline(deviceId) ||
       (options.connectIfOffline !== false && (await pool.ensureConnected(deviceId, CONNECT_TIMEOUT_MS)))
     if (!connected) {
-      throw new Error(`目标设备 "${summary.hostname}" (${deviceId}) 当前离线或不可达`)
+      throw new BrokerRequestError('BROKER_DISCONNECTED', `目标设备 "${summary.hostname}" (${deviceId}) 当前离线或不可达`)
     }
     if (options.requireRemoteHost && !pool.hasFeature(deviceId, 'hostAgent.remote.v1')) {
       throw new Error(
@@ -256,8 +261,11 @@ export class HostRemoteCluster {
       ...(selfSummary?.os !== undefined ? { os: selfSummary.os } : {}),
       ...(selfSummary?.arch !== undefined ? { arch: selfSummary.arch } : {}),
       ...(selfEngines !== undefined ? { engines: selfEngines } : {}),
+      ...(selfSummary?.tailnet !== undefined ? { tailnet: selfSummary.tailnet } : {}),
+      ...(selfSummary?.metrics !== undefined ? { metrics: selfSummary.metrics } : {}),
       supportsRemoteHost: true,
       canDispatch: true,
+      ...(selfSummary?.terminalReady !== undefined ? { terminalReady: selfSummary.terminalReady } : {}),
       managedProjectsCount: this.deps.listLocalManagedProjects().length,
       activeTasksCount: localBoard.activeTasks.filter(t => t.isRemote !== true).length,
       blockedDecisionsCount: localBoard.pendingDecisions.filter(d => d.isRemote !== true).length,
@@ -302,8 +310,11 @@ export class HostRemoteCluster {
           ...(summary.os !== undefined ? { os: summary.os } : {}),
           ...(summary.arch !== undefined ? { arch: summary.arch } : {}),
           ...(peerEngines !== undefined ? { engines: peerEngines } : {}),
+          ...(summary.tailnet !== undefined ? { tailnet: summary.tailnet } : {}),
+          ...(summary.metrics !== undefined ? { metrics: summary.metrics } : {}),
           supportsRemoteHost,
           canDispatch: online && supportsRemoteHost && selfCanWrite,
+          ...(summary.terminalReady !== undefined ? { terminalReady: summary.terminalReady } : {}),
           managedProjectsCount: ov?.managedProjectsCount ?? 0,
           activeTasksCount: ov?.activeTasksCount ?? 0,
           blockedDecisionsCount: ov?.blockedDecisionsCount ?? 0,
@@ -416,16 +427,31 @@ export class HostRemoteCluster {
     return pool.request(deviceId, op, body, timeoutMs)
   }
 
+  async forwardAttachmentsToRemote(
+    deviceId: string,
+    attachments: readonly ChatAttachment[],
+    options?: { home?: string },
+  ): Promise<ChatAttachment[]> {
+    if (attachments.length === 0) return []
+    this.assertSelfCanWriteRemote()
+    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
+    return forwardAttachmentsToRemoteDevice(pool, deviceId, attachments, options)
+  }
+
   async createRemoteTask(
     deviceId: string,
     input: {
       projectPath: string; title: string; prompt: string; engine?: EngineName; model?: string
       branch?: string; baseRef?: string; workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'
       allowSharedInplace?: boolean; deliveryOverride?: TaskDeliveryOverride; taskIntent?: TaskIntent
-      recyclePolicy?: TaskRecyclePolicy; idempotencyKey?: string; callerHostId?: string
-      callerBotId?: string; callerBotName?: string
+      recyclePolicy?: TaskRecyclePolicy; idempotencyKey?: string; blueprintRef?: import('@starhive/protocol').TaskBlueprintRef; callerHostId?: string
+      callerBotId?: string; callerBotName?: string; attachments?: ChatAttachment[]
     },
   ): Promise<HostAgentRemoteTaskCreateResponse> {
+    if (input.engine !== undefined) {
+      const peerSummary = this.deps.getPeerPool()?.listSummaries().find(s => s.deviceId === deviceId)
+      assertTargetDeviceEngineReady(peerSummary, input.engine, this.resolveHostname(deviceId))
+    }
     return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskCreate', {
       ...input, projectPath: normalizeCrossPlatformPath(input.projectPath), callerHostname: this.deps.getSelfHostname(),
     }, CREATE_RPC_TIMEOUT_MS)
@@ -437,8 +463,13 @@ export class HostRemoteCluster {
       title: string; prompt: string; engine?: EngineName; model?: string; branch?: string; baseRef?: string
       workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'; allowSharedInplace?: boolean
       taskIntent?: TaskIntent; idempotencyKey?: string; callerHostId?: string; callerBotId?: string; callerBotName?: string
+      attachments?: ChatAttachment[]
     },
   ): Promise<HostAgentRemoteTaskCreateResponse> {
+    if (input.engine !== undefined) {
+      const peerSummary = this.deps.getPeerPool()?.listSummaries().find(s => s.deviceId === deviceId)
+      assertTargetDeviceEngineReady(peerSummary, input.engine, this.resolveHostname(deviceId))
+    }
     const callerBotId = this.resolveCallerBotId(input.callerBotId)
     return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.deviceTaskCreate', {
       ...input, ...(callerBotId !== undefined ? { callerBotId } : {}), callerHostname: this.deps.getSelfHostname(),
@@ -517,6 +548,7 @@ export class HostRemoteCluster {
     input: {
       chatId: string; text: string; delivery?: 'queue' | 'steer' | 'interrupt'
       taskIntent?: TaskIntent; notifyOn?: 'terminal' | 'every_turn' | 'silent'; origin?: 'user' | 'event'
+      attachments?: ChatAttachment[]
     },
   ): Promise<HostAgentRemoteTaskOkResponse> {
     return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskSend', input, WRITE_RPC_TIMEOUT_MS, false)
@@ -526,7 +558,7 @@ export class HostRemoteCluster {
     deviceId: string,
     input: {
       chatId: string; targetMode?: TaskPromoteTargetMode; baseRef?: string; branch?: string
-      fetchRemote?: boolean; deliveryOverride?: TaskDeliveryOverride; carryUncommitted?: TaskPromoteUncommittedStrategy
+      fetchRemote?: boolean; deliveryOverride?: TaskDeliveryOverride; notifyOn?: 'terminal' | 'every_turn' | 'silent'; carryUncommitted?: TaskPromoteUncommittedStrategy
       handoffNotes?: string; message?: string; origin?: 'user' | 'event'; callerBotId?: string
     },
   ): Promise<HostAgentRemoteTaskPromoteResponse> {
@@ -557,7 +589,13 @@ export class HostRemoteCluster {
 
   async setRemoteConfirmationState(
     deviceId: string,
-    input: { chatId: string; state: 'awaiting_confirmation' | 'resolved'; category?: TaskConfirmationCategory; summary?: string },
+    input: {
+      chatId: string
+      state: 'awaiting_confirmation' | 'resolved'
+      category?: TaskConfirmationCategory
+      summary?: string
+      recommendedAction?: HostAgentConfirmationRecommendedAction
+    },
   ): Promise<HostAgentRemoteTaskConfirmationResponse> {
     return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskConfirmation', input, WRITE_RPC_TIMEOUT_MS)
   }

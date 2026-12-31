@@ -57,6 +57,12 @@ const UTF8_MIME: Record<string, string> = {
 const BINARY_MIME: Record<string, string> = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
   '.gif': 'image/gif', '.ico': 'image/x-icon', '.woff': 'font/woff', '.woff2': 'font/woff2',
+  '.pdf': 'application/pdf', '.zip': 'application/zip', '.epub': 'application/epub+zip',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg',
+  '.mp4': 'video/mp4', '.webm': 'video/webm',
 }
 
 function mimeInfoForExt(ext: string): { mimeType: string; encoding: 'utf8' | 'base64' } {
@@ -393,15 +399,13 @@ export class BotUiWorkspace {
       throw new BrokerRequestError('BAD_REQUEST', `数据文件 data/${key} 超过 1 MiB 大小限制`)
     }
     const content = await readFile(targetPath, 'utf8')
-    let json: unknown
     if (ext === '.json') {
-      try { json = JSON.parse(content) } catch { throw new BrokerRequestError('BAD_REQUEST', `数据文件 data/${key} 不是合法 JSON`) }
+      try { JSON.parse(content) } catch { throw new BrokerRequestError('BAD_REQUEST', `数据文件 data/${key} 不是合法 JSON`) }
     }
     return {
       key,
       ext: ext as BotUiAllowedDataExt,
       content,
-      ...(json !== undefined ? { json } : {}),
       sizeBytes: Buffer.byteLength(content, 'utf8'),
       updatedAt: st.mtime.toISOString(),
     }

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import {
   ENGINE_LOCK,
+  type AgentConfig,
   type DeviceSummary,
   type EngineVersionTarget,
 } from '@starhive/protocol'
@@ -31,9 +32,7 @@ function makeDevice(overrides: Partial<DeviceSummary> = {}): DeviceSummary {
     status: 'online',
     lastSeenAt: new Date().toISOString(),
     engines: {
-      claude: { status: 'missing' },
       codex: { status: 'missing' },
-      opencode: { status: 'missing' },
       agy: { status: 'missing' },
     },
     ...overrides,
@@ -43,21 +42,14 @@ function makeDevice(overrides: Partial<DeviceSummary> = {}): DeviceSummary {
 function makeFakeRouter(
   devices: DeviceSummary[],
   opts?: {
-    features?: Record<string, Set<string>>
     requestImpl?: PeerRouter['request']
   },
 ): PeerRouter {
   const byId = new Map(devices.map(d => [d.deviceId, d]))
-  const hasFeat = (id: string, feat: string): boolean => {
-    const custom = opts?.features?.[id]
-    return custom !== undefined ? custom.has(feat) : true
-  }
   return {
     selfDeviceId: devices[0]?.deviceId ?? 'dev-self',
     isOnline: id => byId.get(id)?.status === 'online',
     hasCap: () => true,
-    hasFeature: (id, feat) => hasFeat(id, feat),
-    hasEnginesV2: id => hasFeat(id, 'engines.v1') && hasFeat(id, 'engines.v2'),
     currentGen: () => 1,
     getSummary: id => byId.get(id),
     listSummaries: () => [...byId.values()],
@@ -116,7 +108,7 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
       deviceId: workerIdentity.deviceId,
       signPubKey: workerIdentity.sign.pubKey,
       boxPubKey: workerIdentity.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'worker-node',
     })
     const joined = WorkspaceRuntime.importSnapshot({
@@ -198,7 +190,7 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
       targets: { agy: customVersion },
       applyOnline: true,
     })
-    expect(putRes.rev).toBe(1)
+    expect(putRes.rev).toBe(0)
     expect(putRes.engineVersions?.agy?.version).toBe(customVersion)
     expect(putRes.dispatched).toEqual([
       { deviceId: 'dev-ubuntu', engine: 'agy', version: customVersion },
@@ -214,7 +206,7 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
       targets: { agy: null },
       applyOnline: false,
     })
-    expect(resetRes.rev).toBe(2)
+    expect(resetRes.rev).toBe(0)
     expect(resetRes.engineVersions).toBeUndefined()
     expect(resetRes.dispatched).toEqual([])
   })
@@ -236,9 +228,7 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
         deviceId: 'dev-aligned',
         hostname: 'aligned-node',
         engines: {
-          claude: { status: 'missing' },
           codex: { status: 'missing' },
-          opencode: { status: 'missing' },
           agy: { status: 'ready', activeVersion: readyVer },
         },
       }),
@@ -264,17 +254,17 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
     expect(byId.get('dev-aligned')?.status).toBe('skipped')
     expect(byId.get('dev-fail')).toMatchObject({ status: 'failed', reason: 'disk full' })
 
-    // claude 尚未配置 win32-x64 锁表时仍跳过 Windows 节点
-    const claudeBulk = await orch.updateSystemAllOnline('claude')
-    const claudeById = new Map(claudeBulk.results.map(item => [item.deviceId, item]))
-    expect(claudeById.get('dev-win')?.status).toBe('skipped')
+    // codex 尚未配置 win32-x64 锁表时仍跳过 Windows 节点
+    const codexBulk = await orch.updateSystemAllOnline('codex')
+    const codexById = new Map(codexBulk.results.map(item => [item.deviceId, item]))
+    expect(codexById.get('dev-win')?.status).toBe('skipped')
 
     // Active member workspace can write; revoked workspace cannot write
     const memberWs = createWorkspace('untrusted')
     const memberOrch = new ZeroHubEngineOrchestrator({ workspace: memberWs, router })
     await expect(memberOrch.ensure('dev-ok', 'agy')).resolves.toBeDefined()
 
-    const revokedWs = { ...memberWs, canWrite: false, isTrusted: false } as unknown as WorkspaceRuntime
+    const revokedWs = { ...memberWs, canWrite: false } as unknown as WorkspaceRuntime
     const revokedOrch = new ZeroHubEngineOrchestrator({ workspace: revokedWs, router })
     await expect(revokedOrch.ensure('dev-ok', 'agy')).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
@@ -314,22 +304,10 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
             latestVersion: '9.9.9',
           },
           {
-            engine: 'claude' as const,
-            lockedVersion: ENGINE_LOCK.claude['linux-x64'].version,
-            configuredVersion: ENGINE_LOCK.claude['linux-x64'].version,
-            latestVersion: '0.0.1', // older -> must not downgrade
-          },
-          {
             engine: 'codex' as const,
             lockedVersion: ENGINE_LOCK.codex['linux-x64'].version,
             configuredVersion: ENGINE_LOCK.codex['linux-x64'].version,
-            latestVersion: ENGINE_LOCK.codex['linux-x64'].version,
-          },
-          {
-            engine: 'opencode' as const,
-            lockedVersion: ENGINE_LOCK.opencode['linux-x64'].version,
-            configuredVersion: ENGINE_LOCK.opencode['linux-x64'].version,
-            latestVersion: ENGINE_LOCK.opencode['linux-x64'].version,
+            latestVersion: '0.0.1', // older -> must not downgrade
           },
         ],
       })),
@@ -353,9 +331,9 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
 
     const autoRes = await delegating.runEngineAutoUpdate!()
     const agyItem = autoRes.items.find(i => i.engine === 'agy')
-    const claudeItem = autoRes.items.find(i => i.engine === 'claude')
+    const codexItem = autoRes.items.find(i => i.engine === 'codex')
     expect(agyItem).toMatchObject({ status: 'updated', toVersion: '9.9.9', dispatchedDevices: 1 })
-    expect(claudeItem).toMatchObject({ status: 'up-to-date' })
+    expect(codexItem).toMatchObject({ status: 'up-to-date' })
     expect(delegating.getEngineAutoUpdateStatus!().items.find(i => i.engine === 'agy')?.status).toBe(
       'updated',
     )
@@ -373,6 +351,82 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
       autoStart: false,
     })
     expect(updater.getStatus().running).toBe(false)
+    updater.close()
+  })
+
+  it('autoUpdater compares prereleases, defaults to agy/dsh, and backs off failed versions', async () => {
+    expect(compareEngineVersions('0.3.0-rc.4', '0.2.2-alpha.2')).toBe(1)
+    expect(compareEngineVersions('0.3.0-rc.5', '0.3.0-rc.4')).toBe(1)
+    expect(compareEngineVersions('0.4.0-alpha.1', '0.3.0-rc.5')).toBe(1)
+    expect(compareEngineVersions('0.3.0', '0.3.0-rc.5')).toBe(1)
+
+    let now = Date.parse('2026-12-26T10:00:00.000Z')
+    const cfg: AgentConfig = {
+      rev: 1,
+      updatedAt: new Date(now).toISOString(),
+      providers: [
+        {
+          id: 'test',
+          name: 'test',
+          baseUrl: 'https://example.invalid/v1',
+          keySecret: { secretId: 'provider.test' },
+        },
+      ],
+      instructions: { text: '' },
+      skills: [],
+      mcp: [],
+      engines: {
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'provider', providerId: 'test' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'test' },
+      },
+      deviceOverrides: {},
+      engineUpdate: { autoUpdate: true },
+    }
+
+    let failDsh = true
+    const attempted: string[] = []
+    const updater = new ZeroHubEngineAutoUpdater({
+      getConfig: () => cfg,
+      canWrite: () => true,
+      clock: () => now,
+      autoStart: false,
+      checkEngineUpdates: async () => ({
+        checkedAt: new Date(now).toISOString(),
+        engines: [
+          { engine: 'agy', lockedVersion: '1.5.18', configuredVersion: '1.5.18', latestVersion: '1.5.18' },
+          { engine: 'dsh', lockedVersion: 'system', configuredVersion: '0.2.2-alpha.2', latestVersion: '0.3.0-rc.4' },
+        ],
+      }),
+      updateEngineVersions: async req => {
+        const key = Object.keys(req.targets)[0] ?? ''
+        attempted.push(key)
+        if (key === 'dsh' && failDsh) throw new Error('npm transient 503')
+        return { rev: 2, updatedAt: new Date(now).toISOString(), dispatched: [] }
+      },
+    })
+
+    // First manual run fails dsh and records backoff
+    const r1 = await updater.runNow('dsh')
+    expect(r1.items.find(i => i.engine === 'dsh')?.status).toBe('failed')
+    expect(attempted).toEqual(['dsh'])
+
+    // Trigger private scheduled path via timer-free check: backoff skips within 15m, retries after 15m
+    const runScheduled = (updater as unknown as {
+      runOnce: (opts: { manual: boolean; engine?: 'dsh' }) => Promise<{ items: Array<{ engine: string; status: string; reason?: string }> }>
+    }).runOnce.bind(updater)
+    const r2 = await runScheduled({ manual: false, engine: 'dsh' })
+    expect(r2.items.find(i => i.engine === 'dsh')?.status).toBe('skipped')
+    expect(r2.items.find(i => i.engine === 'dsh')?.reason).toContain('冷却退避')
+    expect(attempted).toEqual(['dsh'])
+
+    // Advance 16 minutes -> backoff expires and retries cleanly
+    now += 16 * 60_000
+    failDsh = false
+    const r3 = await runScheduled({ manual: false, engine: 'dsh' })
+    expect(r3.items.find(i => i.engine === 'dsh')?.status).toBe('updated')
+    expect(attempted).toEqual(['dsh', 'dsh'])
+
     updater.close()
   })
 })

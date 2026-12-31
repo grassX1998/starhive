@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { readdirSync, readFileSync, readlinkSync } from 'node:fs'
 import { unlink, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isAbsolute, join, resolve, sep } from 'node:path'
 
 /** 测试专用 tmux socket 名，绝不复用默认 socket。 */
 export function uniqueTmuxSocket(prefix = 'sh2test'): string {
@@ -41,6 +42,53 @@ export function isProcessGroupAlive(pgid: number): boolean {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== 'ESRCH'
   }
+}
+
+/** 判断 Linux 下指定 pid 的命令行或 cwd 是否位于目标目录内。 */
+export function isPidUnderDirLinux(pid: number, dir: string): boolean {
+  const resolvedDir = resolve(dir)
+  const prefix = resolvedDir.endsWith(sep) ? resolvedDir : `${resolvedDir}${sep}`
+  const within = (p: string): boolean => {
+    const normalized = resolve(p)
+    return normalized === resolvedDir || normalized.startsWith(prefix)
+  }
+  try {
+    const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8')
+    if (cmdline.split('\0').some(part => part !== '' && isAbsolute(part) && within(part))) return true
+  } catch {
+    // ignore
+  }
+  try {
+    const cwd = readlinkSync(`/proc/${pid}/cwd`).replace(/ \(deleted\)$/, '')
+    if (isAbsolute(cwd) && within(cwd)) return true
+  } catch {
+    // ignore
+  }
+  return false
+}
+
+/** Linux 下扫描 `/proc` 查找命令行或 cwd 仍位于指定目录内的存活子进程（非 Linux 返回空）。 */
+export function findLingeringPidsUnderDir(dir: string): number[] {
+  if (process.platform !== 'linux') return []
+  let entries: string[]
+  try {
+    entries = readdirSync('/proc')
+  } catch {
+    return []
+  }
+  const found: number[] = []
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue
+    const pid = Number(entry)
+    if (pid <= 0 || pid === process.pid || !isPidUnderDirLinux(pid, dir)) continue
+    try {
+      process.kill(pid, 0)
+      found.push(pid)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EPERM') found.push(pid)
+    }
+  }
+  return found.sort((a, b) => a - b)
 }
 
 export function shellQuote(value: string): string {

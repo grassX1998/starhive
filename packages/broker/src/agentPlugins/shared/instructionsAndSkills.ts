@@ -1,6 +1,5 @@
 import {
   SYSTEM_SKILLS,
-  isBuiltinSkillEnabledInEffective,
   renderSystemSkillBrief,
   yamlQuotedString,
   type AgentText,
@@ -31,20 +30,17 @@ export function joinInstructions(parts: readonly string[]): string {
 }
 
 /**
- * 统一 AGENTS.md 合成管线：所有已注册插件（含系统引擎）均支持
- * 「统一正文 + 设备追加 + 按插件追加」。
+ * 统一 AGENTS.md 合成管线：全局正文 + 设备追加。
  */
 export function engineInstructionsFromBlobs(
   config: EffectiveAgentConfig,
-  engine: ChatEngine,
+  _engine: ChatEngine,
   blobs: ReadonlyMap<string, Buffer>,
 ): string {
   const parts: string[] = [textOf(config.instructions.text, blobs)]
   if (config.instructions.deviceAppend !== undefined) {
     parts.push(textOf(config.instructions.deviceAppend, blobs))
   }
-  const append = config.instructions.byEngine?.[engine]?.append
-  if (append !== undefined) parts.push(textOf(append, blobs))
   return joinInstructions(parts)
 }
 
@@ -64,7 +60,7 @@ export function skillMarkdown(skill: Pick<Skill, 'name' | 'description'>, body: 
   return `---\nname: ${yamlQuotedString(skill.name)}\ndescription: ${yamlQuotedString(skill.description)}\n---\n\n${body}\n`
 }
 
-/** 注入已启用的系统内置 Skills（若用户未定义同名 skill），避免与用户配置互相覆盖。 */
+/** 注入内置系统 Skills（若用户未定义同名 skill），避免与用户配置互相覆盖。 */
 export function appendSystemSkills(
   files: RenderedFile[],
   existingNames: readonly string[],
@@ -87,47 +83,34 @@ export function appendSystemSkills(
   return added
 }
 
-/** 筛选对指定 Agent 插件启用的内置 Skills（遵循 agentConfig.v4 `builtinSkills` 开关）。 */
-export function enabledSystemSkillsFor(
-  config: Pick<EffectiveAgentConfig, 'builtinSkills'>,
-  engine: ChatEngine,
-  systemSkills: readonly SystemSkillDefinition[] = SYSTEM_SKILLS,
-): SystemSkillDefinition[] {
-  return systemSkills.filter(skill => isBuiltinSkillEnabledInEffective(config, skill.id, engine))
-}
-
 export interface SystemSkillInstructionOptions {
   includeTaskScoped?: boolean
 }
 
-/** 统一拼接已启用内置 Skills 的插件适配指令引导（默认跳过仅限 Task 会话的内置 Skill）。 */
+/** 统一拼接内置 Skills 的插件适配指令引导（默认跳过仅限 Task 会话的内置 Skill）。 */
 export function withSystemSkillInstructions(
   base: string,
   engine: ChatEngine,
-  config?: Pick<EffectiveAgentConfig, 'builtinSkills'>,
   systemSkills: readonly SystemSkillDefinition[] = SYSTEM_SKILLS,
   options?: SystemSkillInstructionOptions,
 ): string {
-  const activeSkills = (
-    config === undefined ? systemSkills : enabledSystemSkillsFor(config, engine, systemSkills)
-  ).filter(skill => options?.includeTaskScoped === true || skill.sessionScope !== 'task')
+  const activeSkills = systemSkills.filter(
+    skill => options?.includeTaskScoped === true || skill.sessionScope !== 'task',
+  )
   const briefs = activeSkills.map(skill => renderSystemSkillBrief(skill, engine))
   return joinInstructions([base, ...briefs])
 }
 
-/** 渲染仅在 STARHIVE_TASK_MODE=1 会话条件注入的内置 Skill 引导（被配置停用时返回空串）。 */
+/** 渲染仅在 STARHIVE_TASK_MODE=1 会话条件注入的内置 Skill 引导。 */
 export function renderTaskScopedSkillBriefs(
   engine: ChatEngine,
-  config: Pick<EffectiveAgentConfig, 'builtinSkills'> | null,
   systemSkills: readonly SystemSkillDefinition[] = SYSTEM_SKILLS,
 ): string {
   const taskSkills = systemSkills.filter(skill => skill.sessionScope === 'task')
-  const active =
-    config === null ? taskSkills : enabledSystemSkillsFor(config, engine, taskSkills)
-  return joinInstructions(active.map(skill => renderSystemSkillBrief(skill, engine)))
+  return joinInstructions(taskSkills.map(skill => renderSystemSkillBrief(skill, engine)))
 }
 
-/** 渲染某目录型插件的用户 Skills 与已启用内置 Skills，返回写入的内置 Skill 数量。 */
+/** 渲染某目录型插件的用户 Skills 与内置 Skills，返回写入数量。 */
 export function renderDirectorySkills(
   files: RenderedFile[],
   config: EffectiveAgentConfig,
@@ -152,7 +135,6 @@ export function renderDirectorySkills(
       })
     }
   })
-  const activeSystem = enabledSystemSkillsFor(config, engine)
-  const systemCount = appendSystemSkills(files, skillNames, activeSystem, skillsRoot)
+  const systemCount = appendSystemSkills(files, skillNames, SYSTEM_SKILLS, skillsRoot)
   return { userCount: enabledSkills.length, systemCount }
 }

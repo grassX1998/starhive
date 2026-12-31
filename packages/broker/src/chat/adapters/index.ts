@@ -9,7 +9,5 @@ export function createEngineAdapter(engine: ChatEngine): EngineAdapter {
 }
 
 export { createAgyAdapter } from './agy.js'
-export { createClaudeAdapter } from './claude.js'
 export { createCodexAdapter } from './codex.js'
 export { createDshAdapter } from './dsh.js'
-export { createOpenCodeAdapter } from './opencode.js'

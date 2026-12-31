@@ -71,19 +71,35 @@ export const TASK_TRIGGER_ORIGINS = ['local', 'external'] as const
 export const taskTriggerOriginSchema = z.enum(TASK_TRIGGER_ORIGINS)
 export type TaskTriggerOrigin = z.infer<typeof taskTriggerOriginSchema>
 
-export const taskDeliveryOverrideSchema = z
+/**
+ * 3 天滚动升级窗口（2026-12-31 移除 Blast Radius 体量门禁后可删）：
+ * 静默剥离存量 JSON / 旧节点 RPC 中的 `maxAutoMergeFiles` / `maxAutoMergeDiffLines`，
+ * 避免 `.strict()` 校验失败导致存量 `flows.json` / `triggers.json` / `mission.json` / SCM 配置丢失。
+ */
+export function stripLegacyBlastRadiusFields(value: unknown): unknown {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return value
+  const record = value as Record<string, unknown>
+  if (!('maxAutoMergeFiles' in record) && !('maxAutoMergeDiffLines' in record)) return value
+  const { maxAutoMergeFiles: _f, maxAutoMergeDiffLines: _l, ...rest } = record
+  return rest
+}
+
+const taskDeliveryOverrideObjectSchema = z
   .object({
     mode: projectDeliveryModeSchema.optional(),
     autoMerge: z.boolean().optional(),
     autoFixCi: z.boolean().optional(),
     autoFixConflict: z.boolean().optional(),
     draft: z.boolean().optional(),
-    maxAutoMergeFiles: z.number().int().min(0).max(500).optional(),
-    maxAutoMergeDiffLines: z.number().int().min(0).max(50_000).optional(),
   })
   .strict()
 
-export type TaskDeliveryOverride = z.infer<typeof taskDeliveryOverrideSchema>
+export type TaskDeliveryOverride = z.infer<typeof taskDeliveryOverrideObjectSchema>
+
+export const taskDeliveryOverrideSchema = z.preprocess(
+  stripLegacyBlastRadiusFields,
+  taskDeliveryOverrideObjectSchema,
+) as unknown as z.ZodType<TaskDeliveryOverride, z.ZodTypeDef, TaskDeliveryOverride>
 
 export const taskPrInfoSchema = z
   .object({

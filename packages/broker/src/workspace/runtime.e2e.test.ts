@@ -220,7 +220,7 @@ describe('Zero-Hub Workspace runtime + CA-less mTLS + tailnet-admin P2P', () => 
       deviceId: workerIdentity.deviceId,
       signPubKey: workerIdentity.sign.pubKey,
       boxPubKey: workerIdentity.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'hub-node',
     })
     WorkspaceRuntime.importSnapshot({
@@ -236,19 +236,17 @@ describe('Zero-Hub Workspace runtime + CA-less mTLS + tailnet-admin P2P', () => 
     let adminReady = false
     let workerReady = false
     const workerBroker = new BrokerClient({
-      credentials: { deviceId: 'dev-worker', deviceSecret: '', gatewayUrl: '' },
-      gatewayUrl: '',
+      deviceId: 'dev-worker',
       tmuxSocket: uniqueTmuxSocket('zh-worker'),
       root: rootWorker,
       hostname: 'hub-node',
       version: '0.9.0-zh',
       tailnetDetector: async () => ({ ip: '100.64.0.3', name: 'hub-node' }),
-      toolsDetector: async () => ({ codex: false, claude: false }),
+      toolsDetector: async () => ({ codex: false }),
       onReady: () => {
         workerReady = true
       },
       mesh: {
-        zeroHub: true,
         peerEnabled: true,
         peerPort: 0,
         peerHosts: ['127.0.0.1'],
@@ -276,19 +274,17 @@ describe('Zero-Hub Workspace runtime + CA-less mTLS + tailnet-admin P2P', () => 
     portMap.set('dev-worker', workerPeerPort)
 
     const adminBroker = new BrokerClient({
-      credentials: { deviceId: 'dev-admin', deviceSecret: '', gatewayUrl: '' },
-      gatewayUrl: '',
+      deviceId: 'dev-admin',
       tmuxSocket: uniqueTmuxSocket('zh-admin'),
       root: rootAdmin,
       hostname: 'macbook-root',
       version: '0.9.0-zh',
       tailnetDetector: async () => ({ ip: '100.64.0.4', name: 'macbook' }),
-      toolsDetector: async () => ({ codex: false, claude: false }),
+      toolsDetector: async () => ({ codex: false }),
       onReady: () => {
         adminReady = true
       },
       mesh: {
-        zeroHub: true,
         peerEnabled: true,
         peerPort: 0,
         peerHosts: ['127.0.0.1'],

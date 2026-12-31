@@ -10,6 +10,7 @@ import {
 
 import type { Logger } from '../../log.js'
 import { readTaskRemoteStatus } from '../../scm/remoteStatusStore.js'
+import { isRecycleStalledTaskMeta } from '../../shared/taskAutoRecyclePolicy.js'
 import {
   HISTORY_PAGE_DEFAULT_BYTES,
   HISTORY_PAGE_DEFAULT_TURNS,
@@ -19,6 +20,7 @@ import {
   chatPaths,
   loadChatState,
   readChatLogPage,
+  readMissionLedger,
   unsupportedEventGap,
   type ChatLogReadResult,
   type ChatMeta,
@@ -44,29 +46,18 @@ export async function listSummarySignature(root: string, meta: ChatMeta): Promis
   return `${meta.updatedAt}|${meta.title ?? ''}|${meta.baseSeq}|${meta.mode}|${meta.closedAt ?? ''}|${meta.archived === true ? 1 : 0}|${meta.worktree?.branch ?? ''}|${meta.worktree?.cleanedAt ?? ''}|${meta.workspace?.mode ?? ''}|${meta.workspace?.mergedLocallyAt ?? ''}|${meta.workspace?.cleanedAt ?? ''}|${ev}|${sn}|${rm}|${ms}`
 }
 
-const CHAT_RECYCLE_STALL_THRESHOLD_MS = 24 * 60 * 60 * 1000
-
-function isAutoRecyclableSummaryMeta(meta: ChatMeta): boolean {
-  if (meta.kind !== 'task' || meta.taskKind === 'orchestrator') return false
-  if (meta.archived === true || meta.closedAt !== undefined) return false
-  if (meta.recyclePolicy === 'manual') return false
-  return (
-    meta.recyclePolicy === 'on_idle_grace' ||
-    meta.recyclePolicy === 'on_stage_done' ||
-    (meta.cronScout === true && meta.cronActionMode !== 'task') ||
-    meta.taskIntent === 'ops' ||
-    meta.taskIntent === 'explore' ||
-    meta.taskIntent === 'plan'
-  )
-}
-
 export function buildSummaryFromCached(
   meta: ChatMeta,
   cached: CachedListSummary,
   hostAlive: boolean,
   options?: { autoRecycleAt?: string; nowMs?: number; runtime?: ChatRuntime },
 ): ChatSummary {
-  const turnState = !hostAlive && meta.closedAt === undefined ? 'unknown' : cached.turnState
+  const turnState =
+    meta.retiredEngine !== undefined
+      ? 'idle'
+      : !hostAlive && meta.closedAt === undefined
+        ? 'unknown'
+        : cached.turnState
   const mode = isChatModeFor(meta.engine, cached.mode)
     ? cached.mode
     : isChatModeFor(meta.engine, meta.mode)
@@ -75,6 +66,7 @@ export function buildSummaryFromCached(
   const summary: ChatSummary = {
     chatId: meta.chatId,
     engine: meta.engine,
+    ...(meta.retiredEngine !== undefined ? { retiredEngine: meta.retiredEngine } : {}),
     cwd: meta.cwd,
     mode,
     turnState,
@@ -100,14 +92,10 @@ export function buildSummaryFromCached(
     (hostAlive && meta.closedAt === undefined && (cached.runningSubagents > 0 || cached.runningBgTasks > 0))
   if (
     options?.nowMs !== undefined &&
-    !isRunningNow &&
     cached.remoteStatus?.pr === undefined &&
-    isAutoRecyclableSummaryMeta(meta)
+    isRecycleStalledTaskMeta(meta, options.nowMs, isRunningNow)
   ) {
-    const updatedMs = Date.parse(meta.updatedAt)
-    if (Number.isFinite(updatedMs) && options.nowMs - updatedMs >= CHAT_RECYCLE_STALL_THRESHOLD_MS) {
-      summary.recycleStalled = true
-    }
+    summary.recycleStalled = true
   }
   if (meta.kind === 'task') {
     summary.deliveryMode = deriveTaskDeliveryMode({
@@ -122,8 +110,10 @@ export function buildSummaryFromCached(
   if (meta.archiveReason !== undefined) summary.archiveReason = meta.archiveReason
   if (meta.parentTask !== undefined) summary.parentTask = meta.parentTask
   if (meta.subtasks !== undefined && meta.subtasks.length > 0) summary.subtasks = meta.subtasks
+  if (meta.orchestrator !== undefined) summary.orchestrator = meta.orchestrator
   if (cached.remoteStatus !== undefined) summary.remoteStatus = cached.remoteStatus
   if (cached.missionProgress !== undefined) summary.missionProgress = cached.missionProgress
+  if (cached.ownerPlanChatId !== undefined) summary.ownerPlanChatId = cached.ownerPlanChatId
   if (meta.managedMissionId !== undefined) summary.managedMissionId = meta.managedMissionId
   if (meta.missionId !== undefined) summary.missionId = meta.missionId
   if (meta.findingMeta !== undefined) summary.findingMeta = meta.findingMeta
@@ -166,14 +156,14 @@ export async function collectSnapshot(
     requestHost: (runtime: ChatRuntime, op: ChatHostOp, body: unknown) => Promise<unknown>
     waitForAttach?: (runtime: ChatRuntime, meta: ChatMeta) => Promise<void>
   },
-  runtime: ChatRuntime,
+  runtime: ChatRuntime | undefined,
   meta: ChatMeta,
   fromSeq: number,
 ): Promise<ChatSnapshotResult> {
-  if (!runtime.connected && meta.closedAt === undefined) {
+  if (runtime !== undefined && !runtime.connected && meta.closedAt === undefined) {
     await deps.waitForAttach?.(runtime, meta)
   }
-  if (runtime.connected) {
+  if (runtime?.connected === true) {
     try {
       const input: ChatSnapshotInput = { fromSeq }
       const result = (await deps.requestHost(runtime, 'snapshot', input)) as ChatSnapshotResult
@@ -195,9 +185,20 @@ export async function collectSnapshot(
         result.summary = { ...result.summary, ...brokerSummaryPatch }
       }
       if (meta.kind === 'task') {
-        const remoteStatus = await readTaskRemoteStatus(deps.root, meta.chatId)
-        if (remoteStatus !== null) {
-          result.summary = { ...result.summary, remoteStatus }
+        const [remoteStatus, missionLedger] = await Promise.all([
+          readTaskRemoteStatus(deps.root, meta.chatId),
+          meta.taskKind === 'orchestrator'
+            ? readMissionLedger(deps.root, meta.chatId).catch(() => null)
+            : Promise.resolve(null),
+        ])
+        if (remoteStatus !== null || missionLedger?.ownerPlanChatId !== undefined) {
+          result.summary = {
+            ...result.summary,
+            ...(remoteStatus !== null ? { remoteStatus } : {}),
+            ...(missionLedger?.ownerPlanChatId !== undefined
+              ? { ownerPlanChatId: missionLedger.ownerPlanChatId }
+              : {}),
+          }
         }
       }
       applyRuntimeActivityToSummary(result.summary, runtime, Date.now())
@@ -206,13 +207,21 @@ export async function collectSnapshot(
       deps.logger.warn(`host snapshot failed, falling back to log: ${(error as Error).message}`)
     }
   }
-  const loaded = await loadChatState(deps.root, meta)
+  const [loaded, remoteStatus, missionLedger] = await Promise.all([
+    loadChatState(deps.root, meta),
+    meta.kind === 'task' ? readTaskRemoteStatus(deps.root, meta.chatId) : Promise.resolve(null),
+    meta.taskKind === 'orchestrator'
+      ? readMissionLedger(deps.root, meta.chatId).catch(() => null)
+      : Promise.resolve(null),
+  ])
   const state = loaded.state
-  const summary = buildChatSummary(meta, state, { hostAlive: false })
-  if (meta.kind === 'task') {
-    const remoteStatus = await readTaskRemoteStatus(deps.root, meta.chatId)
-    if (remoteStatus !== null) summary.remoteStatus = remoteStatus
-  }
+  const summary = buildChatSummary(meta, state, {
+    hostAlive: false,
+    ...(missionLedger?.ownerPlanChatId !== undefined
+      ? { ownerPlanChatId: missionLedger.ownerPlanChatId }
+      : {}),
+  })
+  if (remoteStatus !== null) summary.remoteStatus = remoteStatus
   const replayTo = state.lastSeq
   if (fromSeq < loaded.baseSeq) {
     const stored =
@@ -290,34 +299,39 @@ export function flushLiveBuffer(
 const REPLAY_BATCH_SIZE = 32
 
 export function scheduleReplay(
-  runtime: ChatRuntime,
+  target: ChatRuntime | { readonly chatId: string },
   subscriptionId: string,
   frames: readonly ChatReplayEvent[],
   replayTo: number,
   emit: (chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string) => void,
   onLiveEvent: (seq: number, event: ChatStreamEvent) => void = (seq, event) =>
-    emit(runtime.chatId, seq, event),
+    emit(target.chatId, seq, event),
   isManagerStopping?: () => boolean,
 ): void {
-  runtime.replayDepth += 1
+  const runtime = 'replayDepth' in target ? target : undefined
+  if (runtime !== undefined) runtime.replayDepth += 1
   let index = 0
   const finish = (): void => {
-    runtime.replayDepth = Math.max(0, runtime.replayDepth - 1)
-    if (runtime.replayDepth === 0) flushLiveBuffer(runtime, onLiveEvent)
+    if (runtime !== undefined) {
+      runtime.replayDepth = Math.max(0, runtime.replayDepth - 1)
+      if (runtime.replayDepth === 0) flushLiveBuffer(runtime, onLiveEvent)
+    }
   }
   const sendBatch = (): void => {
     try {
       const end = Math.min(index + REPLAY_BATCH_SIZE, frames.length)
       for (; index < end; index += 1) {
         const frame = frames[index]!
-        emit(runtime.chatId, frame.seq, frame.event, subscriptionId)
+        emit(target.chatId, frame.seq, frame.event, subscriptionId)
       }
       // 仅在 ChatManager 整体停机时中止分批回放；单个已关闭对话仍需完整回放历史事件。
       if (index < frames.length && !(isManagerStopping?.() ?? false)) {
         setImmediate(sendBatch)
         return
       }
-      runtime.maxReplayTo = Math.max(runtime.maxReplayTo, replayTo)
+      if (runtime !== undefined) {
+        runtime.maxReplayTo = Math.max(runtime.maxReplayTo, replayTo)
+      }
       finish()
     } catch (error) {
       finish()

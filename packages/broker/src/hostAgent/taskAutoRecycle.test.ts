@@ -632,21 +632,37 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
     }
   })
 
-  it('CORE_RULES_PROMPT forbids event Turn auto-archiving interactive explore / plan tasks and review_result noise on auto-recycled missions', () => {
+  it('Layer 0 CORE_RULES_PROMPT embeds slimmed event-turn rules forbidding interactive explore/plan auto-archive and review_result noise on auto-recycled missions', () => {
     const prompt = buildLayer0SystemPrefix({ scope: DEVICE_HOST_SCOPE })
-    expect(prompt).toContain('交互型 explore / plan 任务完成后严禁在 event Turn 擅自调用 archive_task')
-    expect(prompt).toContain('全阶段完成并进入自动安全回收的 Mission')
-    expect(prompt).toContain('awaiting_confirmation(review_result)')
     expect(prompt).not.toContain('提前收口')
+    expect(prompt).not.toContain('event Turn 专属归档与 L0 自主约束随事件轮次注入')
+    expect(prompt).toContain('交互型 explore/plan 禁自动 archive_task')
+    expect(prompt).toContain('自动安全回收的完成 Mission')
+    expect(prompt).toContain('awaiting_confirmation(review_result)')
   })
 
-  it.each([
-    ['bound to all-merged completed mission (bypasses manual) -> allowed', 'completed' as const, ['merged', 'completed'] as const, true],
-    ['bound to completed mission with skipped stage -> blocked', 'completed' as const, ['merged', 'skipped'] as const, false],
-    ['bound to cancelled mission -> blocked', 'cancelled' as const, ['merged'] as const, false],
-    ['bound to running mission -> blocked', 'running' as const, ['running'] as const, false],
-    ['unbound interactive plan task -> blocked', null, [] as const, false],
-  ])('evaluates non-worktree event archive gate for Mission owner Plan Task (%s)', async (_label, phase, statuses, expected) => {
+  it.each<
+    [
+      string,
+      'completed' | 'cancelled' | 'running' | null,
+      Array<{
+        status: 'merged' | 'completed' | 'skipped' | 'running'
+        kind?: 'verify'
+        verdict?: 'pass' | 'fail'
+      }>,
+      { skipVerifyPolicy?: boolean },
+      boolean,
+    ]
+  >([
+    ['bound to all-merged completed mission (bypasses manual) -> allowed', 'completed', [{ status: 'merged' }, { status: 'completed' }], {}, true],
+    ['bound to completed mission with skipped stage + verify PASS -> allowed', 'completed', [{ status: 'merged' }, { status: 'skipped' }, { status: 'completed', kind: 'verify', verdict: 'pass' }], {}, true],
+    ['bound to completed mission with skipped stage without verify -> blocked', 'completed', [{ status: 'merged' }, { status: 'skipped' }], {}, false],
+    ['bound to completed mission with skipped verify stage -> blocked', 'completed', [{ status: 'merged' }, { status: 'skipped', kind: 'verify' }], {}, false],
+    ['bound to completed mission with verificationPolicy=skip -> blocked', 'completed', [{ status: 'merged' }], { skipVerifyPolicy: true }, false],
+    ['bound to cancelled mission -> blocked', 'cancelled', [{ status: 'merged' }], {}, false],
+    ['bound to running mission -> blocked', 'running', [{ status: 'running' }], {}, false],
+    ['unbound interactive plan task -> blocked', null, [], {}, false],
+  ])('evaluates non-worktree event archive gate for Mission owner Plan Task (%s)', async (_label, phase, stageDefs, opts, expected) => {
     const root = makeRoot()
     const proj = '/repo/app'
     const planChatId = 't-plan-gate'
@@ -658,19 +674,36 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
         goal: '测试门禁',
         phase,
         ownerPlanChatId: planChatId,
+        ...(opts.skipVerifyPolicy === true
+          ? { verificationPolicy: { mode: 'skip' as const, skipReason: '跳过验收' } }
+          : {}),
         milestones: [],
-        stages: statuses.map((status, idx) => ({
-          id: `s${idx + 1}`,
+        stages: stageDefs.map((def, idx) => ({
+          id: def.kind === 'verify' ? '__verify__' : `s${idx + 1}`,
           title: `Stage ${idx + 1}`,
           prompt: 'run',
           projectPath: proj,
           dependsOn: [],
-          status,
-          advanceOn: 'pr_merged',
+          ...(def.kind !== undefined ? { kind: def.kind } : {}),
+          status: def.status,
+          advanceOn: def.kind === 'verify' ? 'completed' : 'pr_merged',
+          ...(def.verdict !== undefined
+            ? {
+                artifacts: {
+                  verifyResult: {
+                    verdict: def.verdict,
+                    tier: 'L2' as const,
+                    summary: def.verdict === 'pass' ? '验收通过' : '验收失败',
+                    checks: [],
+                    findings: [],
+                  },
+                },
+              }
+            : {}),
           failureCount: 0,
           updatedAt: '2026-12-16T00:00:00.000Z',
         })),
-        budget: { maxAutoTurns: 4, autoTurnsUsed: 0, maxChildTasks: 4, childTasksCreated: statuses.length, autoAdvanceEnabled: true },
+        budget: { maxAutoTurns: 4, autoTurnsUsed: 0, maxChildTasks: 4, childTasksCreated: stageDefs.length, autoAdvanceEnabled: true },
         updatedAt: '2026-12-16T00:00:00.000Z',
       })
     }
@@ -826,5 +859,92 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
     expect('reason' in rollbackEventRes && rollbackEventRes.reason).toBe('policy_denied')
     const diffRes = await bridge.getTaskDiff({ chatId: 't-copy-clean', scope: DEVICE_HOST_SCOPE })
     expect(diffRes.mode).toBe('copy')
+  })
+
+  it('T9：35 次 schedule 正常结束后准时自动归档；合法后台任务滞后归零后 onChatEvent 自动补挂定时器并安全归档', async () => {
+    const root = makeRoot()
+    const projectPath = '/workspace/starhive'
+
+    // (a) 35 次 schedule 全部正常 succeeded 后进入 idle，宽限期满准时归档
+    const scheduleEvents: Array<Parameters<typeof appendChatEvents>[2][number]> = []
+    let seq = 4
+    for (let i = 1; i <= 35; i += 1) {
+      scheduleEvents.push(
+        { seq: seq++, event: { type: 'tool_call', id: `sch-${i}`, name: 'schedule', kind: 'schedule', status: 'running', summary: '定时任务 60s' } },
+        { seq: seq++, event: { type: 'tool_call', id: `sch-${i}`, name: 'schedule', kind: 'schedule', status: 'succeeded', summary: '定时任务 60s' } },
+      )
+    }
+    await seedIdleTask(root, 't-35-schedules', projectPath, { taskIntent: 'ops', recyclePolicy: 'on_idle_grace' }, scheduleEvents)
+
+    // (b) 携带仍在运行的合法后台任务进入 idle：先被 actively_running 保护，待后台任务发出终态 tool_call 归零后自动补挂定时器并归档
+    await seedIdleTask(
+      root,
+      't-bg-then-done',
+      projectPath,
+      { taskIntent: 'ops', recyclePolicy: 'on_idle_grace' },
+      [
+        {
+          seq: 4,
+          event: {
+            type: 'tool_call',
+            id: 'bg-dev',
+            name: 'run_command',
+            kind: 'shell',
+            status: 'running',
+            summary: '运行命令 pnpm dev',
+            input: JSON.stringify({ CommandLine: 'pnpm dev', IsDaemon: true }),
+          },
+        },
+      ],
+    )
+
+    const archived: string[] = []
+    const fakeChat = {
+      dispatch: vi.fn(async (op: string, body: Record<string, unknown>) => {
+        if (op === 'task.archive') {
+          archived.push(String(body.chatId))
+          return { archived: true }
+        }
+        return {}
+      }),
+    } as unknown as ChatManager
+
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => fakeChat,
+      listManagedProjects: () => [projectPath],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      cronAutoRecycleGraceMs: 45,
+      streamImpl: vi.fn(),
+    })
+
+    try {
+      manager.onChatEvent({ chatId: 't-35-schedules', seq: seq - 1, event: { type: 'turn_state', state: 'idle' } })
+      manager.onChatEvent({ chatId: 't-bg-then-done', seq: 4, event: { type: 'turn_state', state: 'idle' } })
+
+      // (a) 准时归档；(b) 宽限期满后仍受 runningBgTasks 保护不提前回收
+      await waitFor(() => archived.includes('t-35-schedules'))
+      await new Promise(resolve => setTimeout(resolve, 90))
+      expect(archived).toEqual(['t-35-schedules'])
+
+      // (b) 合法后台任务结束并落盘终态 tool_call，随后经 onChatEvent 通知回收器重调度
+      const settledEv = {
+        type: 'tool_call' as const,
+        id: 'bg-dev',
+        name: 'run_command',
+        kind: 'shell',
+        status: 'succeeded' as const,
+        summary: '运行命令 pnpm dev',
+      }
+      await appendChatEvents(root, 't-bg-then-done', [{ seq: 5, event: settledEv }])
+      manager.onChatEvent({ chatId: 't-bg-then-done', seq: 5, event: settledEv })
+
+      await waitFor(() => archived.includes('t-bg-then-done'))
+      expect(archived).toEqual(['t-35-schedules', 't-bg-then-done'])
+    } finally {
+      manager.stop()
+    }
   })
 })

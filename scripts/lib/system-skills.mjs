@@ -13,12 +13,20 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 let tsHookRegistered = false
+let hookRootDir = REPO_ROOT
 
-function ensureTsResolveHook() {
+function ensureTsResolveHook(rootDir = REPO_ROOT) {
+  hookRootDir = rootDir
   if (tsHookRegistered) return
   tsHookRegistered = true
   registerHooks({
     resolve(specifier, context, nextResolve) {
+      if (specifier === '@starhive/protocol') {
+        const protocolEntry = resolve(hookRootDir, 'packages/protocol/src/index.ts')
+        if (existsSync(protocolEntry)) {
+          return nextResolve(pathToFileURL(protocolEntry).href, context)
+        }
+      }
       if (
         specifier.endsWith('.js') &&
         (specifier.startsWith('./') || specifier.startsWith('../')) &&
@@ -67,7 +75,7 @@ export function countLines(text) {
  * @param {string} [rootDir]
  */
 export async function loadProtocolSystemSkills(rootDir = REPO_ROOT) {
-  ensureTsResolveHook()
+  ensureTsResolveHook(rootDir)
   const skillsUrl = pathToFileURL(
     resolve(rootDir, 'packages/protocol/src/systemSkills/index.ts'),
   ).href
@@ -79,5 +87,32 @@ export async function loadProtocolSystemSkills(rootDir = REPO_ROOT) {
     SYSTEM_SKILLS: skillsMod.SYSTEM_SKILLS,
     renderSystemSkillBrief: skillsMod.renderSystemSkillBrief,
     AGENT_PLUGINS: pluginsMod.AGENT_PLUGINS,
+  }
+}
+
+/**
+ * 直接从源码加载 Broker 的 `starhive-tasks` MCP 工具 Schema 与 `CORE_RULES_PROMPT`。
+ * @param {string} [rootDir]
+ */
+export async function loadBrokerPromptBudgets(rootDir = REPO_ROOT) {
+  ensureTsResolveHook(rootDir)
+  const mcpUrl = pathToFileURL(resolve(rootDir, 'packages/broker/src/chat/taskMcpServer.ts')).href
+  const stateProjectionUrl = pathToFileURL(
+    resolve(rootDir, 'packages/broker/src/hostAgent/stateProjection.ts'),
+  ).href
+  const [mcpMod, stateProjectionMod] = await Promise.all([
+    import(mcpUrl),
+    import(stateProjectionUrl),
+  ])
+  return {
+    taskMcpExecuteTools: mcpMod.visibleTaskMcpTools({
+      STARHIVE_TASK_MODE: '1',
+      STARHIVE_TASK_INTENT: 'execute',
+    }),
+    taskMcpPlanTools: mcpMod.visibleTaskMcpTools({
+      STARHIVE_TASK_MODE: '1',
+      STARHIVE_TASK_INTENT: 'plan',
+    }),
+    coreRulesPrompt: stateProjectionMod.CORE_RULES_PROMPT,
   }
 }

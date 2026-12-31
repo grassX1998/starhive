@@ -38,9 +38,9 @@ const sampleTrigger = {
 }
 
 describe('taskTrigger RPC & stream protocol', () => {
-  it('validates hostAgent.triggers.{list,cancel} broker/ui frames and bot.rpc actions', () => {
-    expect(isHostAgentV1OnlyOp('hostAgent.triggers.list')).toBe(true)
-    expect(isHostAgentV1OnlyOp('hostAgent.triggers.cancel')).toBe(true)
+  it('validates bot.rpc triggers.{list,cancel} actions and rejects retired standalone hostAgent.triggers.* frames', () => {
+    expect(isHostAgentV1OnlyOp('hostAgent.triggers.list')).toBe(false)
+    expect(isHostAgentV1OnlyOp('hostAgent.triggers.cancel')).toBe(false)
     expect(botRpcActionSchema.safeParse('triggers.list').success).toBe(true)
     expect(botRpcActionSchema.safeParse('triggers.cancel').success).toBe(true)
 
@@ -53,7 +53,7 @@ describe('taskTrigger RPC & stream protocol', () => {
           body: { status: 'active', limit: 50 },
         }),
       ).ok,
-    ).toBe(true)
+    ).toBe(false)
 
     expect(
       parseUiFrame(
@@ -64,7 +64,7 @@ describe('taskTrigger RPC & stream protocol', () => {
           body: { deviceId: 'dev-1', triggerId: 'trg_abc123', reason: '不再需要' },
         }),
       ).ok,
-    ).toBe(true)
+    ).toBe(false)
 
     expect(
       hostAgentTriggersListResponseSchema.safeParse({

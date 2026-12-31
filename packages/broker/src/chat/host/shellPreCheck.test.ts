@@ -181,7 +181,7 @@ describe('HostInteractionController shell pre-check integration', () => {
 
     const meta = {
       chatId: 'chatguard001',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/workspace/starhive',
       mode: 'default',
       createdAt: '2026-01-01T00:00:00.000Z',

@@ -33,7 +33,7 @@ const NOW = '2026-12-15T10:00:00.000Z'
 function makeMeta(chatId: string, overrides: Partial<ChatMeta> = {}): ChatMeta {
   return {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/repo/starhive',
     mode: 'bypassPermissions',
     title: `Task ${chatId}`,
@@ -632,7 +632,7 @@ describe('PR 2 · Plan Task 提议与绑定 Mission（双向绑定 / Draft-First
     const sentPrompts: string[] = []
     await handleTaskSetIntentOp(
       {
-        root, now: () => new Date(NOW), tasksAllowed: () => true, listSummaryCache: new Map(), notifyChatsChanged: vi.fn(),
+        root, now: () => new Date(NOW), listSummaryCache: new Map(), notifyChatsChanged: vi.fn(),
         ensureHost: vi.fn(async () => (await readChatMeta(root, chatId))!),
         runtimeFor: vi.fn(() => ({}) as never),
         requestHost: vi.fn(async (_rt, op, body) => {

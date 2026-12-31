@@ -138,7 +138,7 @@ describe('BackgroundTasksBar 与运行中后台任务提取', () => {
     expect(screen.getByText(CHAT_UI.bgTaskShell)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: CHAT_UI.bgTaskView }))
-    expect(onOpenChild).toHaveBeenCalledWith('s1:a1', '委派子任务 代码审查')
+    expect(onOpenChild).toHaveBeenCalledWith('s1:a1', '代码审查')
 
     fireEvent.click(screen.getByRole('button', { name: CHAT_UI.bgTaskLocate }))
     expect(onFocus).toHaveBeenCalledWith('toolu_bash')

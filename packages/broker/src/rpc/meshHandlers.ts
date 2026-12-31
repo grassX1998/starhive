@@ -1,8 +1,4 @@
 import {
-  hasAgentConfigV6,
-  hasAgentConfigV8,
-  hasMeshV1,
-  hasTelemetryPullV1,
   isHiddenSystemWorkspacePath,
   type BrokerFeature,
   type BrokerRequestFrame,
@@ -10,13 +6,14 @@ import {
 } from '@starhive/protocol'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
+import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { LocalUsageStore } from '../mesh/localUsage.js'
 import { issueDshBrowserCookie } from '../proxy/dshCookieIssuer.js'
 import type { BrokerTailnetPolicyService } from '../tailnet/index.js'
 import type { SudoService } from '../sudo/service.js'
 import { handleTelemetryPullClusters } from '../telemetry/pullServer.js'
-import { UpdateInProgressError, UpdateInvalidError, type Updater } from '../updater.js'
+import { UpdateGuardError, UpdateInProgressError, UpdateInvalidError, type Updater } from '../updater.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { BrokerRequestError } from './router.js'
 
@@ -44,6 +41,7 @@ export interface MeshRpcContext {
   brokerRoot?: string | null
   selfDeviceId?: string
   homeDir?: string
+  logger?: Logger
 }
 
 const CORE_MESH_OPS = new Set<string>([
@@ -61,6 +59,7 @@ const PEER_EXTENDED_MESH_OPS = new Set<string>([
   'tailnet.policy.publish',
   'tailnet.policy.rollback',
   'tailnet.policy.simulate',
+  'tailnet.issueClientPreAuthKey',
   'broker.directUpdate',
   'agentConfig.syncSkillSource',
   'agentConfig.fetchSkillSource',
@@ -86,9 +85,6 @@ export async function dispatchMeshRequest(
   frame: BrokerRequestFrame,
   ctx: MeshRpcContext,
 ): Promise<unknown> {
-  if (!hasMeshV1(ctx.negotiated)) {
-    throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires mesh.v1`)
-  }
   switch (frame.op) {
     case 'projects.list': {
       const all = (ctx.projects?.list() ?? []).filter(p => !isHiddenSystemWorkspacePath(p.path))
@@ -127,7 +123,7 @@ export async function dispatchMeshRequest(
       return ctrl.getConfig()
     }
     case 'node.webConfig.set': {
-      assertTrustedCaller(ctx, '修改节点 Web 服务配置')
+      assertMemberCaller(ctx, '修改节点 Web 服务配置')
       const ctrl = ctx.webController
       if (ctrl === null || ctrl === undefined) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local web controller unavailable')
@@ -139,21 +135,33 @@ export async function dispatchMeshRequest(
     case 'tailnet.policy.validate':
       return requireTailnetPolicy(ctx).validate(frame.body.model)
     case 'tailnet.policy.publish':
-      assertTrustedCaller(ctx, '发布域内网络策略')
+      assertMemberCaller(ctx, '发布域内网络策略')
       return requireTailnetPolicy(ctx).publish(frame.body, ctx.peerDeviceId ?? '')
     case 'tailnet.policy.rollback':
-      assertTrustedCaller(ctx, '回滚域内网络策略')
+      assertMemberCaller(ctx, '回滚域内网络策略')
       return requireTailnetPolicy(ctx).rollback(frame.body, ctx.peerDeviceId ?? '')
     case 'tailnet.policy.simulate':
       return requireTailnetPolicy(ctx).simulate(frame.body)
+    case 'tailnet.issueClientPreAuthKey':
+      assertMemberCaller(ctx, '签发客户端 Tailnet 一次性入网凭证')
+      return requireTailnetPolicy(ctx).issueClientPreAuthKey(
+        frame.body,
+        ctx.peerDeviceId ?? ctx.selfDeviceId ?? '',
+      )
     case 'broker.directUpdate': {
-      assertTrustedCaller(ctx, '触发节点直连更新')
+      assertMemberCaller(ctx, '触发节点直连更新')
       if (ctx.updater === null || ctx.updater === undefined) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'broker updater is unavailable')
       }
       try {
         ctx.updater.startDirect(frame.body)
       } catch (error) {
+        if (error instanceof UpdateGuardError) {
+          ctx.logger?.warn(
+            `rejected broker.directUpdate from ${ctx.peerDeviceId ?? 'local'} to ${frame.body.version}: [${error.code}] ${error.message}`,
+          )
+          throw new BrokerRequestError(error.code, error.message)
+        }
         if (error instanceof UpdateInProgressError) {
           throw new BrokerRequestError('CONFLICT', error.message)
         }
@@ -165,15 +173,15 @@ export async function dispatchMeshRequest(
       return {}
     }
     case 'agentConfig.syncSkillSource': {
-      const svc = requireTrustedSkillSyncPeer(ctx, frame.op)
+      const svc = requireMemberSkillSyncPeer(ctx, frame.op)
       return svc.syncSkillSource(frame.body.sourceId)
     }
     case 'agentConfig.fetchSkillSource': {
-      const svc = requireTrustedSkillSyncPeer(ctx, frame.op)
+      const svc = requireMemberSkillSyncPeer(ctx, frame.op)
       return svc.fetchSkillSourceReadOnly(frame.body)
     }
     case 'agentConfig.fetchSkillBlob': {
-      const svc = requireTrustedSkillSyncPeer(ctx, frame.op)
+      const svc = requireMemberSkillSyncPeer(ctx, frame.op)
       return svc.fetchSkillBlob(frame.body)
     }
     case 'sudo.status': {
@@ -181,7 +189,7 @@ export async function dispatchMeshRequest(
       return svc.getStatus()
     }
     case 'sudo.exec': {
-      assertTrustedCaller(ctx, '执行免密 sudo 命令')
+      assertMemberCaller(ctx, '执行免密 sudo 命令')
       const svc = requireSudoService(ctx)
       return svc.exec(frame.body, {
         deviceId: ctx.peerDeviceId ?? 'local',
@@ -190,18 +198,12 @@ export async function dispatchMeshRequest(
       })
     }
     case 'sudo.audit': {
-      assertTrustedCaller(ctx, '查询 sudo 审计日志')
+      assertMemberCaller(ctx, '查询 sudo 审计日志')
       const svc = requireSudoService(ctx)
       return svc.listAudit(frame.body.limit)
     }
     case 'telemetry.pullClusters': {
-      if (!hasTelemetryPullV1(ctx.negotiated)) {
-        throw new BrokerRequestError(
-          'UNSUPPORTED_BY_DEVICE',
-          'telemetry.pullClusters requires telemetry.pull.v1',
-        )
-      }
-      assertTrustedCaller(ctx, '拉取节点遥测聚类摘要')
+      assertMemberCaller(ctx, '拉取节点遥测聚类摘要')
       const brokerRoot = ctx.brokerRoot ?? ctx.workspace?.root ?? null
       const selfDeviceId = ctx.selfDeviceId ?? ctx.workspace?.deviceId
       if (brokerRoot === null || selfDeviceId === undefined || selfDeviceId.length === 0) {
@@ -218,7 +220,7 @@ export async function dispatchMeshRequest(
       })
     }
     case 'proxy.issueUpstreamAuth': {
-      assertTrustedCaller(ctx, '签发上游反代短效鉴权凭据')
+      assertMemberCaller(ctx, '签发上游反代短效鉴权凭据')
       const selfDeviceId = ctx.selfDeviceId ?? ctx.workspace?.deviceId ?? 'local'
       return issueDshBrowserCookie({
         authority: frame.body.authority,
@@ -233,34 +235,31 @@ export async function dispatchMeshRequest(
   }
 }
 
-function assertTrustedCaller(ctx: MeshRpcContext, actionLabel: string): void {
+function assertMemberCaller(ctx: MeshRpcContext, actionLabel: string): void {
   const caller = ctx.peerDeviceId ?? ''
   if (ctx.isRemote !== false && (ctx.peerRole === 'revoked' || ctx.peerRole === 'unknown')) {
     throw new BrokerRequestError('UNAUTHORIZED', `设备 ${caller} 已吊销或未授权，无权${actionLabel}`)
   }
   const ws = ctx.workspace
   if (ws === null || ws === undefined) return
-  if (!ws.isTrustedRole(caller)) {
+  if (!ws.isMember(caller)) {
     throw new BrokerRequestError('UNAUTHORIZED', `设备 ${caller} 已吊销或未授权，无权${actionLabel}`)
   }
 }
 
-function requireTrustedSkillSyncPeer(
+function requireMemberSkillSyncPeer(
   ctx: MeshRpcContext,
   op: string,
 ): WorkspaceAgentConfigService {
-  if (!hasAgentConfigV8(ctx.negotiated) && !hasAgentConfigV6(ctx.negotiated)) {
-    throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${op} requires agentConfig.v8`)
-  }
   const ws = ctx.workspace
   const caller = ctx.peerDeviceId ?? ''
   if (ws === null || ws === undefined) {
     throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'workspace runtime unavailable')
   }
-  if (!ws.isTrustedRole(caller)) {
+  if (!ws.isMember(caller)) {
     throw new BrokerRequestError(
       'UNAUTHORIZED',
-      `设备 ${caller} 非管理角色，无权调用 ${op}`,
+      `设备 ${caller} 已吊销或未授权，无权调用 ${op}`,
     )
   }
   const svc = ctx.workspaceAgentConfig

@@ -7,12 +7,10 @@ import {
   type EffectiveAgentConfig,
   type EngineAuthStatus,
   type ProviderConfig,
-  type Subagent,
 } from '@starhive/protocol'
 
 import { createDshAdapter } from '../chat/adapters/dsh.js'
 import { DSH_PATCH_FILENAME } from '../chat/adapters/dsh/helpers.js'
-import { safeName, uniqueSafeNames } from '../shared/naming.js'
 import {
   collectMcpSecretEnv,
   collectSkillEnv,
@@ -24,7 +22,6 @@ import {
 import {
   engineInstructionsFromBlobs,
   renderDirectorySkills,
-  textOf,
   withSystemSkillInstructions,
 } from './shared/instructionsAndSkills.js'
 import type {
@@ -85,7 +82,7 @@ function collectDshModels(
       ...(contextWindow !== undefined ? { contextWindow } : {}),
     })
   }
-  for (const item of provider.models?.dsh ?? []) {
+  for (const item of provider.models ?? []) {
     add(item.id, item.label, item.contextWindow)
   }
   if (defaultModel !== undefined) add(defaultModel)
@@ -153,15 +150,6 @@ function renderDshPatchYaml(options: {
   return `${lines.join('\n')}\n`
 }
 
-function dshAgentMarkdown(agent: Subagent, prompt: string): string {
-  const model = agent.modelByEngine?.dsh ?? agent.model
-  const lines = ['---', `name: ${yamlQuotedString(agent.name)}`, `description: ${yamlQuotedString(agent.description)}`]
-  if (model !== undefined) lines.push(`model: ${yamlQuotedString(model)}`)
-  if (agent.tools !== 'all') lines.push(`tools: ${agent.tools.join(', ')}`)
-  lines.push('---', '', prompt, '')
-  return lines.join('\n')
-}
-
 function buildDshEnv(
   config: EffectiveAgentConfig,
   secrets: SecretValueLookup,
@@ -224,7 +212,6 @@ function renderDshConfig(context: RenderContext): RenderedEngine {
   const instructions = withSystemSkillInstructions(
     engineInstructionsFromBlobs(config, 'dsh', blobs),
     'dsh',
-    config,
   )
   if (instructions.length > 0) {
     files.push({
@@ -235,17 +222,6 @@ function renderDshConfig(context: RenderContext): RenderedEngine {
   }
 
   renderDirectorySkills(files, config, 'dsh', blobs)
-
-  const enabledAgents = config.agents.filter(agent => agent.engines.dsh?.enabled === true)
-  const agentNames = uniqueSafeNames(enabledAgents.map(agent => agent.name))
-  enabledAgents.forEach((agent, index) => {
-    const name = agentNames[index] ?? safeName(agent.name)
-    files.push({
-      path: `agents/${name}.md`,
-      data: Buffer.from(dshAgentMarkdown(agent, textOf(agent.prompt, blobs)), 'utf8'),
-      executable: false,
-    })
-  })
 
   return {
     engine: 'dsh',

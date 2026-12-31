@@ -91,52 +91,43 @@ export const usageProjectBreakdownSchema = usageSummaryMetricsSchema
     matched: z.boolean(),
     engines: z.array(engineNameSchema),
   })
-  .strict()
 
 export type UsageProjectBreakdown = z.infer<typeof usageProjectBreakdownSchema>
 
-export const usageDeviceBreakdownSchema = usageSummaryMetricsSchema
-  .extend({
-    deviceId: nonEmptyStringSchema,
-    hostname: nonEmptyStringSchema,
-    os: nonEmptyStringSchema,
-    projects: z.array(usageProjectBreakdownSchema),
-  })
-  .strict()
+export const usageDeviceBreakdownSchema = usageSummaryMetricsSchema.extend({
+  deviceId: nonEmptyStringSchema,
+  hostname: nonEmptyStringSchema,
+  os: nonEmptyStringSchema,
+  projects: z.array(usageProjectBreakdownSchema),
+})
 
 export type UsageDeviceBreakdown = z.infer<typeof usageDeviceBreakdownSchema>
 
-export const usageEngineBreakdownSchema = usageSummaryMetricsSchema
-  .extend({
-    engine: engineNameSchema,
-    authMode: usageAuthModeSchema,
-    providerId: nonEmptyStringSchema.max(64).optional(),
-  })
-  .strict()
+export const usageEngineBreakdownSchema = usageSummaryMetricsSchema.extend({
+  engine: engineNameSchema,
+  authMode: usageAuthModeSchema,
+  providerId: nonEmptyStringSchema.max(64).optional(),
+})
 
 export type UsageEngineBreakdown = z.infer<typeof usageEngineBreakdownSchema>
 
-export const usageModelBreakdownSchema = usageSummaryMetricsSchema
-  .extend({
-    model: nonEmptyStringSchema.max(200),
-    engine: engineNameSchema,
-    authMode: usageAuthModeSchema,
-    providerId: nonEmptyStringSchema.max(64).optional(),
-    pricingSource: usagePricingSourceSchema,
-  })
-  .strict()
+export const usageModelBreakdownSchema = usageSummaryMetricsSchema.extend({
+  model: nonEmptyStringSchema.max(200),
+  engine: engineNameSchema,
+  authMode: usageAuthModeSchema,
+  providerId: nonEmptyStringSchema.max(64).optional(),
+  pricingSource: usagePricingSourceSchema,
+})
 
 export type UsageModelBreakdown = z.infer<typeof usageModelBreakdownSchema>
 
-export const usageQueryResponseSchema = z
-  .object({
-    range: usageRangeSchema,
-    generatedAt: timestampSchema,
-    totals: usageSummaryMetricsSchema,
-    devices: z.array(usageDeviceBreakdownSchema),
-    byEngine: z.array(usageEngineBreakdownSchema),
-    byModel: z.array(usageModelBreakdownSchema),
-  })
-  .strict()
+export const usageQueryResponseSchema = z.object({
+  range: usageRangeSchema,
+  generatedAt: timestampSchema,
+  totals: usageSummaryMetricsSchema,
+  devices: z.array(usageDeviceBreakdownSchema),
+  byEngine: z.array(usageEngineBreakdownSchema),
+  byModel: z.array(usageModelBreakdownSchema),
+})
 
 export type UsageQueryResponse = z.infer<typeof usageQueryResponseSchema>

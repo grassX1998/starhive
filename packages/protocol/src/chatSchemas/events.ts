@@ -2,7 +2,6 @@ import { z } from 'zod'
 import { filePathSchema, nonEmptyStringSchema, opaqueIdSchema, timestampSchema } from '../common.js'
 import { MAX_APPROVAL_REQUEST_BYTES, MAX_CHAT_DELTA_CHARS, MAX_CHAT_INTERACTION_EVENT_BYTES, MAX_CHAT_TEXT_CHARS, MAX_PENDING_APPROVALS } from '../constants.js'
 import { encodedJsonBytes } from '../frames.js'
-import { taskDeliveryModeSchema, taskIntentSchema, taskWorkspaceModeSchema } from '../taskWorkspacePrimitives.js'
 import {
   chatApprovalBySchema, chatApprovalChoicesSchema, chatApprovalDecisionSchema,
   chatApprovalKindSchema, chatApprovalRequestIdSchema, chatApprovalStatusSchema,
@@ -83,7 +82,7 @@ export const chatToolCallEventSchema = z
   })
   .strict()
 
-/** chat.v3：工具输出续读（OpenCode 按字节 cursor；Claude 仅后台任务尾部）。 */
+/** chat.v3：工具输出续读（OpenCode 按字节 cursor）。 */
 export const chatToolOutputEventSchema = z
   .object({
     type: z.literal('tool_output'),
@@ -260,7 +259,6 @@ export const chatApprovalResponseEventObjectSchema = z
  * - 决定已写入日志但原生调用未确认时崩溃：恢复后记 expired，note 写「结果未知」。
  *
  * session 决策的原生映射：
- * - Claude：SDK 给了 session 作用域 suggestions 时回 updatedPermissions。
  * - Codex：回 acceptForSession。
  * - OpenCode：host 内存规则，之后匹配到的请求都回 once，绝不回 always。
  */
@@ -362,7 +360,7 @@ export const chatQueueEventSchema = z
   .extend(chatQueueStateSchema.shape)
   .strict()
 
-/** chat.v3：待办列表；来自 Claude TodoWrite 或 OpenCode todowrite。 */
+/** chat.v3：待办列表；来自 OpenCode todowrite 或引擎原生待办事件。 */
 export const chatTodoEventSchema = z
   .object({ type: z.literal('todo') })
   .extend(chatTodoStateSchema.shape)
@@ -421,41 +419,13 @@ export const chatModelChangedEventSchema = z
   .extend(chatModelStateSchema.shape)
   .strict()
 
-/** chat.v3：Task 工作区动态晋升里程碑事件（inplace → worktree / copy）。 */
-export const chatWorkspacePromotedEventSchema = z
-  .object({
-    type: z.literal('workspace_promoted'),
-    fromMode: taskWorkspaceModeSchema,
-    toMode: taskWorkspaceModeSchema,
-    previousIntent: taskIntentSchema.optional(),
-    taskIntent: taskIntentSchema,
-    cwd: filePathSchema,
-    branch: nonEmptyStringSchema.optional(),
-    baseBranch: nonEmptyStringSchema.optional(),
-    deliveryMode: taskDeliveryModeSchema,
-    effectiveDeliveryMode: z.enum(['autopilot', 'prompt', 'manual', 'none']).optional(),
-    carriedUncommitted: z.boolean().optional(),
-    promotedAt: timestampSchema,
-  })
-  .strict()
+import {
+  chatWorkspacePromotedEventSchema,
+  chatWorkspacePromotionRequestEventSchema,
+  chatWorkspacePromotionResponseEventSchema,
+} from './promotionEvents.js'
 
-export type ChatWorkspacePromotedEvent = z.infer<typeof chatWorkspacePromotedEventSchema>
-
-/** chat.v3：Plan Task 申请晋升工作区的交互确认卡事件（仅前端展示确认，绝不未授权写盘）。 */
-export const chatWorkspacePromotionRequestEventSchema = z
-  .object({
-    type: z.literal('workspace_promotion_req'),
-    requestId: opaqueIdSchema,
-    targetMode: z.enum(['worktree', 'copy', 'inplace-write']),
-    reason: z.string().min(1).max(2000),
-    baseRef: nonEmptyStringSchema.max(200).optional(),
-    branch: nonEmptyStringSchema.max(200).optional(),
-    suggestedMessage: z.string().max(2000).optional(),
-    requestedAt: timestampSchema,
-  })
-  .strict()
-
-export type ChatWorkspacePromotionRequestEvent = z.infer<typeof chatWorkspacePromotionRequestEventSchema>
+export * from './promotionEvents.js'
 
 export const chatTurnStateEventSchema = z
   .object({
@@ -526,6 +496,7 @@ export const chatSnapshotEventV3Schema = chatSnapshotEventSchema
     model: chatModelSnapshotSchema.optional(),
     revert: chatRevertSnapshotSchema.optional(),
     questions: z.array(chatQuestionRequestEventSchema).max(MAX_PENDING_APPROVALS).optional(),
+    promotions: z.array(chatWorkspacePromotionRequestEventSchema).max(MAX_PENDING_APPROVALS).optional(),
     /** 当前仍在运行的工具（子代理 / 后台任务等），用于长对话尾页回放或重连后立即恢复状态。 */
     runningTools: z.array(chatToolCallEventSchema).max(64).optional(),
   })
@@ -616,6 +587,7 @@ export const chatEventSchemaV3 = z
     chatModelChangedEventSchema,
     chatWorkspacePromotedEventSchema,
     chatWorkspacePromotionRequestEventSchema,
+    chatWorkspacePromotionResponseEventSchema,
     chatSnapshotEventV3Schema,
   ])
   .superRefine((event, ctx) => {

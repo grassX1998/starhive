@@ -1,5 +1,7 @@
 import {
+  isMissionTaskLike,
   isSubtaskSummary,
+  scopedTaskKey,
   type ChatSummary,
   type DeviceSummary,
   type TaskFindingSeverity,
@@ -16,9 +18,11 @@ import {
   type ParentSubtaskRollup,
 } from '../../state/subtaskGraph'
 import {
-  classifyPlanMissionComposite,
-  indexActivePlanMissionPairs,
-  resolveCompositeApprovalChatId,
+  classifyPlanMissionComposite, indexActivePlanMissionPairs, resolveCompositeApprovalChatId,
+} from './planMissionComposite'
+export {
+  formatChatApprovalSummary, resolveAttentionChatTarget, waitingBannerLabel, waitingKindLabel,
+  type AttentionChatTarget, type InboxChatApprovalPreview,
 } from './planMissionComposite'
 import type { TaskQueueScope } from './taskQueueStorage'
 
@@ -496,7 +500,7 @@ export function selectSidebarTaskQueue(options: {
   const ranked: Array<{ item: TaskQueueItem; subRank: number }> = []
 
   const { incomingParentCoords, activeMissionIds } = indexSidebarTaskRelations(projectChats, deviceChats)
-  const { ownerPlanByMissionId, managedMissionByPlanId } = indexActivePlanMissionPairs(projectChats)
+  const { ownerPlanByMissionId, managedMissionByPlanId, foldedChildIds } = indexActivePlanMissionPairs(projectChats, deviceChats)
 
   const allDevices = groups.map(group => group.device)
   for (const group of groups) {
@@ -509,12 +513,14 @@ export function selectSidebarTaskQueue(options: {
         if (chat.archived === true) continue
         // 严格只读跨项目 Subtask、归属活跃 Mission 的阶段子任务及已合并至来源 Plan Task 的 Mission 不作为独立顶层条目刷屏。
         if (isSubtaskSummary(chat)) continue
-        if (ownerPlanByMissionId.has(chat.chatId)) continue
+        const scopedKey = scopedTaskKey(group.device.deviceId, chat.chatId)
+        if (ownerPlanByMissionId.has(scopedKey) || ownerPlanByMissionId.has(chat.chatId)) continue
         const parentMissionId = chat.orchestrator?.parentTaskId
         if (
-          parentMissionId !== undefined &&
-          parentMissionId !== chat.chatId &&
-          activeMissionIds.has(parentMissionId)
+          foldedChildIds.has(scopedKey) ||
+          (parentMissionId !== undefined &&
+            parentMissionId !== chat.chatId &&
+            activeMissionIds.has(parentMissionId))
         ) {
           continue
         }
@@ -522,8 +528,8 @@ export function selectSidebarTaskQueue(options: {
         if (isTask) hasAnyTask = true
         else hasAnySession = true
 
-        const boundMission = managedMissionByPlanId.get(chat.chatId)
-        const isMission = chat.taskKind === 'orchestrator' || chat.missionProgress !== undefined
+        const boundMission = managedMissionByPlanId.get(scopedKey) ?? managedMissionByPlanId.get(chat.chatId)
+        const isMission = isMissionTaskLike(chat)
         const hasPotentialSubtasks =
           (chat.subtasks !== undefined && chat.subtasks.length > 0) ||
           incomingParentCoords.has(`${group.device.deviceId}\u0000${chat.chatId}`)

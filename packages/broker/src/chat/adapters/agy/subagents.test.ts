@@ -10,6 +10,12 @@ import { mapCodexItem } from '../codex/items.js'
 import { CodexSubagentUsageTracker } from '../codex/subagents.js'
 import { parseAgyTranscriptEntries, readAgyChildHistory } from './childHistory.js'
 import { extractAgySubagentRef } from './helpers.js'
+import { parseAgyPlanEntries, toolPresentation } from './protocol.js'
+import {
+  applyChatStateEvent,
+  countRunningTasks,
+  reconstructChat,
+} from '../../storage/state-reducer.js'
 import { enrichAgySubagentEvents, parseAgyChildToolCallId } from './subagents.js'
 import { AgyToolTracker, type AgyToolUpdateCallbacks } from './tools.js'
 
@@ -297,7 +303,7 @@ describe('agy 子代理跟踪、工具隔离与子会话历史解析', () => {
       events.filter(e => e.type === 'tool_call' && e.id === 'call_spawn_b').at(-1),
     ).toMatchObject({ status: 'running' })
 
-    // 4. 子代理 B 被 kill：巡检后标记为 failed
+    // 4. 子代理 B 被 kill（无异常错误）：巡检后标记为中性 cancelled
     await writeSubagentMeta(brainRoot, CHILD_B, {
       typeName: 'self',
       role: 'Chat Refactorer',
@@ -307,7 +313,7 @@ describe('agy 子代理跟踪、工具隔离与子会话历史解析', () => {
     await tracker.pollSubagentsOnce()
     expect(
       events.filter(e => e.type === 'tool_call' && e.id === 'call_spawn_b').at(-1),
-    ).toMatchObject({ status: 'failed', childRef: CHILD_B })
+    ).toMatchObject({ status: 'cancelled', childRef: CHILD_B })
 
     // 5. 父会话再次 send_message 唤醒 A：A 切回 running，且旧 step_index=2 不会误触发立即完成
     tracker.handleUpdate(
@@ -858,5 +864,448 @@ describe('agy 子代理跟踪、工具隔离与子会话历史解析', () => {
       (e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.childRef === CHILD_A,
     )
     expect(afterDone).toHaveLength(countAfterWake)
+  })
+
+  it('Swarm Worker 正常产出后被 kill 标为 cancelled 并带权威 stepCount；尾部有 ERROR 时仍标 failed', async () => {
+    const brainRoot = await setupBrainRoot()
+    await writeSubagentMeta(brainRoot, CHILD_A, {
+      typeName: 'worker',
+      role: 'Swarm Worker A',
+      state: 'SUBAGENT_STATE_RUNNING',
+      spawnStepIndex: 1,
+    })
+    await writeChildTranscript(brainRoot, CHILD_A, [
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        tool_calls: [{ name: 'read_file' }, { name: 'run_command' }],
+      },
+      {
+        step_index: 2,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        tool_calls: [{ name: 'post_board' }],
+        content: '已完成调研并发布结论',
+      },
+    ])
+
+    const tracker = new AgyToolTracker(60_000)
+    trackers.push(tracker)
+    const events: AdapterEvent[] = []
+    const cb = createCallbacks(events)
+
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_swarm_a',
+        name: 'invoke_subagent',
+        kind: 'other',
+        status: 'completed',
+        rawInput: { TypeName: 'worker', Role: 'Swarm Worker A' },
+        rawOutput: { conversationId: CHILD_A },
+      },
+      cb,
+    )
+    // 首轮轮询应增量统计到 3 步并推送更新
+    await tracker.pollSubagentsOnce()
+    const mid = events
+      .filter((e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.id === 'call_swarm_a')
+      .at(-1)
+    expect(mid?.status).toBe('running')
+    expect(mid?.detail && 'stepCount' in mid.detail ? mid.detail.stepCount : undefined).toBe(3)
+
+    // Coordinator 正常 kill 回收
+    await writeSubagentMeta(brainRoot, CHILD_A, {
+      typeName: 'worker',
+      role: 'Swarm Worker A',
+      state: 'SUBAGENT_STATE_KILLED',
+      spawnStepIndex: 1,
+    })
+    await tracker.pollSubagentsOnce()
+    const killedClean = events
+      .filter((e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.id === 'call_swarm_a')
+      .at(-1)
+    expect(killedClean?.status).toBe('cancelled')
+    expect(killedClean?.detail && 'stepCount' in killedClean.detail ? killedClean.detail.stepCount : undefined).toBe(3)
+
+    // 另一子代理 killed 但 transcript 尾部存在 ERROR → 仍定性为 failed
+    await writeSubagentMeta(brainRoot, CHILD_B, {
+      typeName: 'worker',
+      role: 'Swarm Worker B',
+      state: 'SUBAGENT_STATE_KILLED',
+      spawnStepIndex: 2,
+    })
+    await writeChildTranscript(brainRoot, CHILD_B, [
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        status: 'ERROR',
+        tool_calls: [{ name: 'run_command' }],
+        content: '上游超时错误',
+      },
+    ])
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_swarm_b',
+        name: 'invoke_subagent',
+        kind: 'other',
+        status: 'completed',
+        rawInput: { TypeName: 'worker', Role: 'Swarm Worker B' },
+        rawOutput: { conversationId: CHILD_B },
+      },
+      cb,
+    )
+    await tracker.pollSubagentsOnce()
+    const killedErr = events
+      .filter((e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.id === 'call_swarm_b')
+      .at(-1)
+    expect(killedErr?.status).toBe('failed')
+    expect(killedErr?.output).toContain('上游超时错误')
+    expect(killedErr?.detail && 'stepCount' in killedErr.detail ? killedErr.detail.stepCount : undefined).toBe(1)
+
+    // 历史回放 enrichAgySubagentEvents 同步补齐权威 stepCount（含已有 childRef）
+    const replayed = enrichAgySubagentEvents(PARENT_ID, [
+      {
+        seq: 1,
+        event: {
+          type: 'tool_call' as const,
+          id: 'replay-a',
+          name: 'invoke_subagent',
+          status: 'cancelled' as const,
+          summary: '委派子任务 Swarm Worker A',
+          kind: 'task',
+          childRef: CHILD_A,
+          detail: { description: 'Swarm Worker A', subagentType: 'worker' },
+        },
+      },
+    ])
+    const ev0 = replayed[0]?.event
+    expect(ev0?.type === 'tool_call' && ev0.detail && 'stepCount' in ev0.detail ? ev0.detail.stepCount : undefined).toBe(3)
+  })
+
+  it('update_steps 映射为 kind: steps 并带进度摘要，parseAgyPlanEntries 不再将 skipped/failed 降级为 pending', () => {
+    const pres = toolPresentation(
+      {
+        name: 'update_steps',
+        kind: 'other',
+        title: '',
+        rawInput: {
+          steps: [
+            { title: '调研代码', status: 'done' },
+            { title: '实现修复', status: 'in_progress' },
+            { title: '跳过步骤', status: 'skipped' },
+            { title: '失败步骤', status: 'failed' },
+          ],
+        },
+        path: undefined,
+        startedAt: 0,
+        reported: undefined,
+      },
+      undefined,
+      undefined,
+    )
+    expect(pres).toEqual({ kind: 'steps', summary: '执行步骤 · 1/4 · 实现修复' })
+
+    const parsed = parseAgyPlanEntries([
+      { title: '调研代码', status: 'done' },
+      { title: '实现修复', status: 'in_progress' },
+      { title: '跳过步骤', status: 'skipped' },
+      { title: '失败步骤', status: 'failed' },
+      { title: '等待步骤', status: 'pending' },
+    ])
+    expect(parsed.map(item => item.status)).toEqual([
+      'completed',
+      'in_progress',
+      'cancelled',
+      'cancelled',
+      'pending',
+    ])
+  })
+
+  it('迟到终态子工具严禁复活已终态父子代理，但运行中子工具可正常唤醒', async () => {
+    const brainRoot = await setupBrainRoot()
+    await writeSubagentMeta(brainRoot, CHILD_A, { typeName: 'self', role: 'Auditor' })
+    let now = 1_000
+    const tracker = new AgyToolTracker({ pollIntervalMs: 60_000, now: () => now })
+    trackers.push(tracker)
+    const events: AdapterEvent[] = []
+    const cb = createCallbacks(events)
+
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_a',
+        name: 'invoke_subagent',
+        kind: 'other',
+        status: 'in_progress',
+        rawInput: { TypeName: 'self', Role: 'Auditor' },
+      },
+      cb,
+    )
+    tracker.handleUpdate({ toolCallId: 'call_a', name: 'invoke_subagent', status: 'completed' }, cb)
+    await writeChildTranscript(brainRoot, CHILD_A, [
+      { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', content: '已完成审计' },
+    ])
+    await tracker.pollSubagentsOnce()
+    expect(events.filter(e => e.type === 'tool_call' && e.id === 'call_a').at(-1)).toMatchObject({
+      status: 'succeeded',
+    })
+
+    // 迟到的终态子工具（completed / failed）不得复活 call_a
+    const countAfterDone = events.filter(e => e.type === 'tool_call' && e.id === 'call_a').length
+    tracker.handleUpdate(
+      { toolCallId: `${CHILD_A}:late_send_msg`, name: 'send_message', status: 'completed' },
+      cb,
+    )
+    tracker.handleUpdate(
+      { toolCallId: `${CHILD_A}:late_fail_tool`, name: 'run_command', status: 'failed' },
+      cb,
+    )
+    now += 40 * 60_000
+    await tracker.pollSubagentsOnce()
+    const callAEvents = events.filter(e => e.type === 'tool_call' && e.id === 'call_a')
+    expect(callAEvents).toHaveLength(countAfterDone)
+    expect(callAEvents.at(-1)).toMatchObject({ status: 'succeeded' })
+
+    // 收到新的 in_progress 子工具则正常唤醒为 running
+    tracker.handleUpdate(
+      { toolCallId: `${CHILD_A}:new_run`, name: 'read_file', status: 'in_progress' },
+      cb,
+    )
+    expect(events.filter(e => e.type === 'tool_call' && e.id === 'call_a').at(-1)).toMatchObject({
+      status: 'running',
+    })
+  })
+
+  it('bindChild 替换 synthetic 时补发收敛事件，ReconstructedChat.runningTools 零幽灵残留', async () => {
+    const brainRoot = await setupBrainRoot()
+    const tracker = new AgyToolTracker(60_000)
+    trackers.push(tracker)
+    const state = reconstructChat(
+      {
+        chatId: 'chat-bind-sync',
+        engine: 'agy',
+        cwd: '/repo',
+        mode: 'bypassPermissions',
+        createdAt: '2026-12-30T00:00:00.000Z',
+        updatedAt: '2026-12-30T00:00:00.000Z',
+        configRev: 0,
+        baseSeq: 0,
+        hostInstances: [],
+        pendingNativeConfirms: [],
+      },
+      [],
+    )
+    const events: AdapterEvent[] = []
+    const cb: AgyToolUpdateCallbacks = {
+      ...createCallbacks(events),
+      emit: event => {
+        events.push(event)
+        if (event.type === 'tool_call') applyChatStateEvent(state, event as ChatStreamEvent)
+      },
+    }
+
+    // 1. 早到子工具触发 synthetic 记录
+    tracker.handleUpdate(
+      { toolCallId: `${CHILD_A}:early_1`, name: 'read_file', kind: 'read', status: 'completed' },
+      cb,
+    )
+    expect(state.runningTools.has(`agy-subagent-${CHILD_A}`)).toBe(true)
+
+    // 2. 真实 invoke_subagent 绑定同 childConvId：旧 synthetic 必须收到终态收敛，runningTools 仅剩真实卡片
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_real_a',
+        name: 'invoke_subagent',
+        status: 'completed',
+        rawInput: { Role: 'Real Worker' },
+        rawOutput: { conversationId: CHILD_A },
+      },
+      cb,
+    )
+    expect(state.runningTools.has(`agy-subagent-${CHILD_A}`)).toBe(false)
+    expect([...state.runningTools.keys()]).toEqual(['call_real_a'])
+    expect(countRunningTasks(state.runningTools, 'idle')).toEqual({
+      runningSubagents: 1,
+      runningBgTasks: 0,
+    })
+
+    // 3. 完成后彻底归零
+    await writeChildTranscript(brainRoot, CHILD_A, [
+      { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'done' },
+    ])
+    await tracker.pollSubagentsOnce()
+    expect(state.runningTools.size).toBe(0)
+    expect(countRunningTasks(state.runningTools, 'idle')).toEqual({
+      runningSubagents: 0,
+      runningBgTasks: 0,
+    })
+  })
+
+  it.each([
+    [
+      'PLANNER_RESPONSE(finish) + GENERIC(DONE) → succeeded',
+      [
+        {
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          tool_calls: [{ name: 'finish', args: { summary: '工作流子代理结果' } }],
+        },
+        { step_index: 2, type: 'GENERIC', status: 'DONE' },
+      ],
+      'succeeded',
+      '工作流子代理结果',
+    ],
+    [
+      'PLANNER_RESPONSE(CANCELED) 美式拼写 → cancelled',
+      [{ step_index: 1, type: 'PLANNER_RESPONSE', status: 'CANCELED', content: '用户取消' }],
+      'cancelled',
+      '用户取消',
+    ],
+    [
+      'GENERIC(ERROR) → failed',
+      [{ step_index: 1, type: 'GENERIC', status: 'ERROR', content: '执行异常' }],
+      'failed',
+      '执行异常',
+    ],
+    [
+      'GENERIC(CANCELED) → cancelled',
+      [{ step_index: 1, type: 'GENERIC', status: 'CANCELED', content: '已中断' }],
+      'cancelled',
+      '已中断',
+    ],
+  ] as const)('终态协议对齐：%s', async (_label, transcriptLines, expectedStatus, expectedOutput) => {
+    const brainRoot = await setupBrainRoot()
+    const tracker = new AgyToolTracker(60_000)
+    trackers.push(tracker)
+    const events: AdapterEvent[] = []
+    const cb = createCallbacks(events)
+
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_proto',
+        name: 'invoke_subagent',
+        status: 'completed',
+        rawInput: { Role: 'Proto Worker' },
+        rawOutput: { conversationId: CHILD_A },
+      },
+      cb,
+    )
+    await writeChildTranscript(brainRoot, CHILD_A, transcriptLines as unknown as Record<string, unknown>[])
+    await tracker.pollSubagentsOnce()
+    expect(events.filter(e => e.type === 'tool_call' && e.id === 'call_proto').at(-1)).toMatchObject({
+      status: expectedStatus,
+      output: expectedOutput,
+    })
+  })
+
+  it('超过 128 KiB 的超长末行自动扩窗收敛，且半行 tail===undefined 不污染 mtime/size 缓存', async () => {
+    const brainRoot = await setupBrainRoot()
+    const tracker = new AgyToolTracker(60_000)
+    trackers.push(tracker)
+    const events: AdapterEvent[] = []
+    const cb = createCallbacks(events)
+
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_big',
+        name: 'invoke_subagent',
+        status: 'completed',
+        rawInput: { Role: 'Big Output Worker' },
+        rawOutput: { conversationId: CHILD_A },
+      },
+      cb,
+    )
+    const dir = join(brainRoot, CHILD_A, '.system_generated', 'logs')
+    await mkdir(dir, { recursive: true })
+    const transcriptPath = join(dir, 'transcript.jsonl')
+    // 先写入不完整半行：pollOnce 不应把其缓存为 unchanged
+    await writeFile(transcriptPath, '{"step_index":1,"type":"PLANNER_RESPONSE"', 'utf8')
+    await tracker.pollSubagentsOnce()
+    expect(events.filter(e => e.type === 'tool_call' && e.id === 'call_big').at(-1)).toMatchObject({
+      status: 'running',
+    })
+
+    // 再写入 >180 KiB 单行 DONE（超越默认 128 KiB 尾窗），必须自动扩窗并收敛为 succeeded
+    const longContent = 'A'.repeat(180 * 1024)
+    await writeFile(
+      transcriptPath,
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', content: longContent }) + '\n',
+      'utf8',
+    )
+    await tracker.pollSubagentsOnce()
+    expect(events.filter(e => e.type === 'tool_call' && e.id === 'call_big').at(-1)).toMatchObject({
+      status: 'succeeded',
+    })
+  })
+
+  it('pollOnce 惰性回填落盘 descriptor 元数据，且 manage_subagents(kill/kill_all) 主动结算', async () => {
+    const brainRoot = await setupBrainRoot()
+    const tracker = new AgyToolTracker(60_000)
+    trackers.push(tracker)
+    const events: AdapterEvent[] = []
+    const cb = createCallbacks(events)
+
+    // 无 descriptor 到达孤立子工具：不生成 "委派子任务 子代理任务"
+    tracker.handleUpdate(
+      { toolCallId: `${CHILD_A}:step_1`, name: 'read_file', kind: 'read', status: 'in_progress' },
+      cb,
+    )
+    const initialSynthetic = events.find(
+      (e): e is Extract<AdapterEvent, { type: 'tool_call' }> =>
+        e.type === 'tool_call' && e.id === `agy-subagent-${CHILD_A}`,
+    )
+    expect(initialSynthetic?.summary).not.toContain('委派子任务 子代理任务')
+
+    // descriptor 延迟落盘后，pollOnce 惰性回填 role / typeName / summary / detail
+    await writeSubagentMeta(brainRoot, CHILD_A, { typeName: 'research', role: '架构排查专家' })
+    await tracker.pollSubagentsOnce()
+    expect(
+      events.filter(e => e.type === 'tool_call' && e.id === `agy-subagent-${CHILD_A}`).at(-1),
+    ).toMatchObject({
+      status: 'running',
+      summary: '架构排查专家',
+      detail: { description: '架构排查专家', subagentType: 'research' },
+    })
+
+    // 再启动一个子代理 B，测试 manage_subagents(kill) 精准结算 A，再 kill_all 结算 B
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_b',
+        name: 'invoke_subagent',
+        status: 'completed',
+        rawInput: { Role: 'Worker B' },
+        rawOutput: { conversationId: CHILD_B },
+      },
+      cb,
+    )
+    tracker.handleUpdate(
+      {
+        toolCallId: 'ctrl_kill_a',
+        name: 'manage_subagents',
+        status: 'completed',
+        rawInput: { Action: 'kill', ConversationIds: [CHILD_A] },
+      },
+      cb,
+    )
+    expect(
+      events.filter(e => e.type === 'tool_call' && e.id === `agy-subagent-${CHILD_A}`).at(-1),
+    ).toMatchObject({ status: 'cancelled' })
+    expect(events.filter(e => e.type === 'tool_call' && e.id === 'call_b').at(-1)).toMatchObject({
+      status: 'running',
+    })
+
+    tracker.handleUpdate(
+      {
+        toolCallId: 'ctrl_kill_all',
+        name: 'manage_subagents',
+        status: 'completed',
+        rawInput: { Action: 'kill_all' },
+      },
+      cb,
+    )
+    expect(events.filter(e => e.type === 'tool_call' && e.id === 'call_b').at(-1)).toMatchObject({
+      status: 'cancelled',
+    })
   })
 })

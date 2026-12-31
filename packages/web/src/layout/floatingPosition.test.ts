@@ -13,6 +13,7 @@ describe('computeFloatingPosition 视口定位与自动翻转', () => {
       left: 40,
       top: 108,
       placement: 'bottom-start',
+      maxHeight: 684,
     })
   })
 
@@ -26,6 +27,7 @@ describe('computeFloatingPosition 视口定位与自动翻转', () => {
       left: 40,
       top: 536,
       placement: 'top-start',
+      maxHeight: 708,
     })
   })
 
@@ -41,7 +43,7 @@ describe('computeFloatingPosition 视口定位与自动翻转', () => {
     expect(pos.top).toBe(560)
   })
 
-  it('超小视口不出现越界负坐标', () => {
+  it('超小视口不出现越界负坐标并按剩余空间钳制 maxHeight', () => {
     const pos = computeFloatingPosition({
       anchor: { left: 0, top: 0, right: 20, bottom: 20 },
       menuSize: { width: 240, height: 300 },
@@ -49,7 +51,8 @@ describe('computeFloatingPosition 视口定位与自动翻转', () => {
       margin: 8,
     })
     expect(pos.left).toBe(8)
-    expect(pos.top).toBe(8)
+    expect(pos.top).toBe(24)
+    expect(pos.maxHeight).toBe(168)
   })
 
   it('兼容同时含 x/y 与 left/top/right/bottom 的 DOMRect 锚点', () => {
@@ -63,6 +66,21 @@ describe('computeFloatingPosition 视口定位与自动翻转', () => {
       left: 40,
       top: 118,
       placement: 'bottom-start',
+      maxHeight: 674,
     })
+  })
+
+  it('矮视口下按选定方向剩余空间动态钳制 maxHeight 防止溢出', () => {
+    const pos = computeFloatingPosition({
+      anchor: { left: 20, top: 240, right: 120, bottom: 270 },
+      menuSize: { width: 220, height: 500 },
+      viewport: { width: 390, height: 320 },
+      placement: 'top-start',
+      gap: 4,
+      margin: 8,
+    })
+    expect(pos.placement).toBe('top-start')
+    expect(pos.maxHeight).toBe(228)
+    expect(pos.top).toBe(8)
   })
 })

@@ -9,7 +9,6 @@ import { ChatComposer } from './ChatComposer'
 import { featureSet as features, makeChatViewProps, makeComposerProps } from './chatTestHarness'
 import { ChatView } from './ChatView'
 import { PlanCard } from './PlanCard'
-import { TaskReviewSummaryCard } from './TaskReviewSummaryCard'
 
 const catalog: ChatCatalogResponse = {
   configRev: 1,
@@ -111,24 +110,34 @@ describe('chat.v3 第三批：计划审阅卡 PlanCard', () => {
     })
   })
 
-  it('PlanCard 执行模式菜单接入 FloatingMenu 支持 Esc 与外部点击关闭，TaskReviewSummaryCard 展示 Diff 规模摘要', () => {
-    render(
-      <>
-        <PlanCard request={planEvent} disabled={false} onDecide={vi.fn()} />
-        <TaskReviewSummaryCard
-          baseBranch="main"
-          mergeCheck={{ isAncestor: false, hasCommits: true, dirtyFiles: 2, unpushedCommits: 1, headSha: 'abc123' }}
-          diffStat={{ files: 4, additions: 58, deletions: 12 }}
-          merged={false}
-          canLocalMerge
-          hasPendingChanges={false}
-          disabled={false}
-          onOpenLocalMerge={vi.fn()}
-          onArchive={vi.fn()}
-          onDismiss={vi.fn()}
-        />
-      </>,
+  it('手动 loadFullManually 在组件卸载时中断进行中的请求', async () => {
+    let manualSignal: AbortSignal | undefined
+    let resolveManual: ((text: string) => void) | undefined
+    const loadBlob = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('first load failed'))
+      .mockImplementationOnce(
+        (_ref, _onProgress, signal?: AbortSignal) =>
+          new Promise<string>(resolve => {
+            manualSignal = signal
+            resolveManual = resolve
+          }),
+      )
+    const { unmount } = render(
+      <PlanCard request={planEvent} disabled={false} loadBlob={loadBlob} onDecide={vi.fn()} />,
     )
+    expect(await screen.findByText(CHAT_UI.toolOutputFailed)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.planLoadFull }))
+    expect(loadBlob).toHaveBeenCalledTimes(2)
+    expect(manualSignal?.aborted).toBe(false)
+    unmount()
+    expect(manualSignal?.aborted).toBe(true)
+    resolveManual?.('stale plan')
+    await Promise.resolve()
+  })
+
+  it('PlanCard 执行模式菜单接入 FloatingMenu 支持 Esc 与外部点击关闭', () => {
+    render(<PlanCard request={planEvent} disabled={false} onDecide={vi.fn()} />)
 
     fireEvent.click(screen.getByRole('button', { name: CHAT_UI.planExecMenu }))
     expect(screen.getByRole('menu', { name: CHAT_UI.planExecMenu })).toBeInTheDocument()
@@ -139,8 +148,6 @@ describe('chat.v3 第三批：计划审阅卡 PlanCard', () => {
     expect(screen.getByRole('menu', { name: CHAT_UI.planExecMenu })).toBeInTheDocument()
     fireEvent.mouseDown(document.body)
     expect(screen.queryByRole('menu', { name: CHAT_UI.planExecMenu })).toBeNull()
-
-    expect(screen.getByTestId('task-review-diff-summary')).toHaveTextContent('4 个文件 +58 / -12')
   })
 })
 
@@ -151,7 +158,7 @@ describe('chat.v3 第三批：消息操作菜单、暂存回退横幅与子会�
     let state = createChatState({
       deviceId: 'd-1',
       chatId: 'abc123def456',
-      engine: 'claude',
+      engine: 'agy',
       mode: 'default',
     })
     state = chatReducer(state, {
@@ -217,8 +224,8 @@ describe('chat.v3 第三批：消息操作菜单、暂存回退横幅与子会�
     let state = createChatState({
       deviceId: 'd-1',
       chatId: 'abc123def456',
-      engine: 'opencode',
-      mode: 'build',
+      engine: 'codex',
+      mode: 'auto',
     })
     state = chatReducer(state, {
       type: 'event',
@@ -269,7 +276,7 @@ describe('chat.v3 第三批：消息操作菜单、暂存回退横幅与子会�
     })
     const { rerender } = render(<ChatView {...baseProps} />)
     fireEvent.click(screen.getByRole('button', { name: CHAT_UI.childEnter }))
-    expect(onOpenChildSession).toHaveBeenCalledWith('ses_child_1', '子代理：查代码')
+    expect(onOpenChildSession).toHaveBeenCalledWith('ses_child_1', '查代码')
 
     rerender(
       <ChatView
@@ -349,9 +356,9 @@ describe('chat.v3 第三批：排队项 replace、主动压缩、MCP 控制与�
     render(
       <ChatComposer
         {...makeComposerProps(catalog, {
-          engine: 'opencode',
-          mode: 'build',
-          modes: ['build', 'plan'],
+          engine: 'codex',
+          mode: 'auto',
+          modes: ['read-only', 'auto', 'full-access'],
           busy: true,
           features: features('queue', 'queueCancel', 'steer', 'compact', 'usage'),
           usage: {

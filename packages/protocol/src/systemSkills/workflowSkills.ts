@@ -17,11 +17,10 @@ export const STARHIVE_PLAN_SKILL: SystemSkillDefinition = {
 如果当前引擎/模式本身提供了原生的会话级计划存储目录，优先继续写入原生位置，Starhive 会自动从原生目录读取并展示：
 
 - **Antigravity**：使用当前会话的原生 artifact 目录（\`~/.gemini/antigravity-cli/brain/<conversation-id>/\`），例如 \`implementation_plan.md\`、\`task.md\` 等设计/计划文档。
-- **Claude Code（Plan 模式）**：沿用 Plan 模式指定的 \`$CLAUDE_CONFIG_DIR/plans/<slug>.md\`；退出计划模式或推进任务时同步更新进度。
 
 ## 2. 无原生目录（或普通模式）时写入会话共享计划目录
 
-OpenCode、Codex，以及未处于原生 Plan 模式的对话，在需要定方案或拆解执行计划时，统一写入本会话专属的环境变量目录：
+Codex、DSH，以及未处于原生 Plan 模式的对话，在需要定方案或拆解执行计划时，统一写入本会话专属的环境变量目录：
 
 - 目录：\`$STARHIVE_PLAN_DIR\`（与当前会话一对一绑定，随会话清理）
 - 主方案 / 设计文档：\`$STARHIVE_PLAN_FILE\`（即 \`$STARHIVE_PLAN_DIR/plan.md\`；如有多份文档，可按主题新建 \`$STARHIVE_PLAN_DIR/<topic>.md\`）
@@ -44,7 +43,9 @@ OpenCode、Codex，以及未处于原生 Plan 模式的对话，在需要定方�
 当处于顶层 \`explore\` 或 \`plan\` Task 且结论/方案定稿后，按改动规模选择对应落地路径（均通过内置 \`starhive-tasks\` MCP 工具推进，禁止直接 \`push\` 或建 PR）：
 
 - **单阶段落地（\`explore\` / \`plan\` 均支持）**：调用 \`request_workspace_promotion\` 向用户发送隔离工作区（\`worktree\` / \`copy\`）晋升确认卡，由用户确认晋升并切入执行后再实施交付。
-- **多阶段编排与监护（仅 \`plan\`）**：调用 \`propose_mission\` 提议多阶段 DAG Mission（有用户授权令牌时直接启动，否则 Draft-First 等待用户审阅批准；Broker 默认自动追加终态只读 \`__verify__\` 验收阶段，支持可选 \`verificationPolicy\` 配置 \`depth\`、\`onFail: "auto_fix"\`（可选 \`maxFixRounds\`，硬上限 2 轮，超限或高危熔断回落暂停）或 \`mode: "skip"\` + \`skipReason\`，跳过验收将禁用短宽限期自动归档）；推进期间通过 \`get_managed_mission\` 查进度、\`update_mission_stages\` 修订未完成阶段、\`control_mission\`（\`pause\` / \`resume\` / \`skip_stage\` / \`escalate\`）执行受控监护。
+- **多阶段编排与监护（仅 \`plan\`）**：调用 \`propose_mission\` 提议多阶段 DAG Mission（有用户授权令牌时直接启动，否则 Draft-First 等待用户审阅批准；Broker 默认自动追加终态只读 \`__verify__\` 验收阶段，支持可选 \`verificationPolicy\` 配置 \`depth\`、\`onFail: "auto_fix"\`（可选 \`maxFixRounds\`，硬上限 2 轮，超限或高危熔断回落暂停）或 \`mode: "skip"\` + \`skipReason\`，跳过验收将禁用短宽限期自动归档）；推进期间通过 \`get_managed_mission\` 查进度、\`update_mission_stages\` 修订未完成阶段、\`control_mission\`（\`pause\` / \`resume\` / \`skip_stage\` / \`rerun_verify\` / \`escalate\`）执行受控监护。
+- **跨工作区阶段目标（\`workspaceTarget\` · 4A 安全边界）**：\`propose_mission\` / \`update_mission_stages\` 的阶段支持受控枚举 \`workspaceTarget\`（\`project\` 默认业务项目 / \`device_workspace\` 本机设备工作区 / \`bot_ui\` 归属 Bot 自定义 UI 工作区）；选 \`device_workspace\` 或 \`bot_ui\` 时**严禁传入 \`projectPath\`**（由 Broker 内部按本机状态 / \`ownerBotId\` 安全解析并拦截路径穿越与符号链接逃逸），且禁止 \`advanceOn: "pr_merged"\` 与 \`workspaceMode: "copy" | "worktree"\`（默认 \`inplace\` + \`completed\` + \`allowSharedInplace: true\`）；\`bot_ui\` 阶段完成时由 Broker 自动执行 \`ui/pages.json\` Fail-Closed 校验与 \`ui_pages_changed\` 广播。
+- **需求追踪矩阵（\`acceptanceCriteria\` RTM，渐进强制）**：\`1–2\` 个实施阶段的小改动 \`acceptanceCriteria\` 保持可选；**\`≥3\` 个实施阶段**的 Plan Mission 在调用 \`propose_mission\` 时**强烈建议填写 \`acceptanceCriteria\`**，每条明确 \`id\`、\`summary\`、\`ownerStageId\`（须指向非 \`verify\` 实施阶段）、\`verifyKind\`（\`unit\` / \`runtime_e2e\` / \`cutover\` / \`ui_e2e\`）与 \`mandatory\`（默认 \`true\`）；一旦传入非空数组，Broker 将在建单/改图时 100% 强制静态认领校验，并在 \`__verify__\` 启用 0-Token Fail-Closed 门禁。
 `,
   renderBrief(plugin: AgentPluginDescriptor): string {
     const adapter = plugin.builtinSkillAdapter
@@ -119,7 +120,7 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
 
 先读取环境变量 \`STARHIVE_TASK_DELIVERY_POLICY_MODE\`（也可通过 \`starhive-task status\` 的 \`deliveryPolicy.mode\` 核对；四层优先级 \`Task.deliveryOverride > Project.deliveryDefaults > Node.deliveryDefaults > Global(autopilot)\`，缺省为 \`autopilot\`），在完成核心开发、本地校验（如 typecheck / test / lint）、存在未提交或未推送改动且当前分支尚未打开/合并 PR/MR 时按模式执行：
 
-- **\`autopilot\`（全局默认，免审批直交）**：**跳过** 2 题确认提问，直接执行 commit、\`starhive-task push\` 与 \`starhive-task pr create --title "<标题>"\`（自动继承自动合并与 CI/冲突自愈；仅外部触发命中高危路径或超出体量红线——默认 \`20\` 文件/\`1000\` 行，\`0\` 关闭——时确定性降级 Draft 并禁用自动合并，按 \`downgradeReason\` 汇报）。
+- **\`autopilot\`（全局默认，免审批直交）**：**跳过** 2 题确认提问，直接执行 commit、\`starhive-task push\` 与 \`starhive-task pr create --title "<标题>"\`（自动继承自动合并与 CI/冲突自愈；仅外部触发命中高危路径时确定性降级 Draft 并禁用自动合并，按 \`downgradeReason\` 汇报）。
 - **\`prompt\`（节点/项目/任务显式开启，\`STARHIVE_TASK_DELIVERY_PROMPT=1\`）**：在准备结束本轮前调用原生问题卡向用户确认交付方式（若用户本会话内已明确拒绝提交/建 PR 则跳过）。
 - **\`manual\`**：完成本地开发、提交与验证后仅向用户汇报结果，**不主动**执行 \`starhive-task push\` 或创建 PR（除非用户明确要求）。
 
@@ -136,10 +137,10 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
 ## 2. 安全交付步骤（禁止索要令牌，禁止轮询等待 CI）
 
 \`autopilot\` 模式下直接执行，\`prompt\` 模式下待用户确认后按顺序执行：
-1. 本地检查 \`git status\` / \`git diff\`，使用清晰的提交信息执行 \`git add\` 与 \`git commit\`；若本次净变更较大（\`> 200\` 行），可在提交或创建 PR 前按需建议并运行 \`starhive-task review\`（支持 \`--engine <claude|codex|opencode|agy|dsh>\`、\`--focus "<关注点>"\`、\`--latest\`）执行跨引擎异构对抗评审，默认不强制且不阻塞 \`--auto-merge\`；
+1. 本地检查 \`git status\` / \`git diff\`，使用清晰的提交信息执行 \`git add\` 与 \`git commit\`；若本次净变更较大（\`> 200\` 行），可在提交或创建 PR 前按需建议并运行 \`starhive-task review\`（支持 \`--engine <codex|agy|dsh>\`、\`--focus "<关注点>"\`、\`--latest\`）执行跨引擎异构对抗评审，默认不强制且不阻塞 \`--auto-merge\`；
 2. 使用 Starhive 受限桥接命令推送当前分支（自动复用 Broker 托管的凭据与代理，切勿索要 PAT，禁止强推保护分支）：
    - \`starhive-task push\`
-3. 创建 PR 并写入托管策略（\`autopilot\` 自动继承；外部触发命中高危路径或体量超限时降级 Draft；多行描述推荐 \`--body-file <path|->\`）：
+3. 创建 PR 并写入托管策略（\`autopilot\` 自动继承；外部触发命中高危路径时降级 Draft；多行描述推荐 \`--body-file <path|->\`）：
    - \`starhive-task pr create --title "<简洁清晰的标题>" [--body "<改动摘要与验证结果>" | --body-file <path|->] [--draft] [--auto-merge] [--auto-fix-ci] [--auto-resolve-conflict]\`
 4. 如需更新已创建 PR/MR 的标题、描述或托管策略，使用：
    - \`starhive-task pr update [--title "<新标题>"] [--body "<新描述>" | --body-file <path|->] [--auto-merge on|off] [--merge-method squash|merge|rebase] [--auto-fix-ci on|off] [--auto-resolve-conflict on|off]\`

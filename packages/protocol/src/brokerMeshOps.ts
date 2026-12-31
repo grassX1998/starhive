@@ -28,6 +28,8 @@ import {
   sudoStatusResponseSchema,
 } from './sudo.js'
 import {
+  tailnetIssueClientPreAuthKeyRequestSchema,
+  tailnetIssueClientPreAuthKeyResponseSchema,
   tailnetPolicyPublishRequestSchema,
   tailnetPolicyPublishResponseSchema,
   tailnetPolicyRollbackRequestSchema,
@@ -132,6 +134,12 @@ export const brokerMeshOps = {
     direction: 'gateway->broker',
     body: tailnetPolicySimulateRequestSchema,
     response: tailnetPolicySimulateResponseSchema,
+  },
+  'tailnet.issueClientPreAuthKey': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: tailnetIssueClientPreAuthKeyRequestSchema,
+    response: tailnetIssueClientPreAuthKeyResponseSchema,
   },
   'broker.directUpdate': {
     kind: 'req',

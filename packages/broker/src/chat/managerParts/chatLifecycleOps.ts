@@ -12,7 +12,6 @@ import {
   defaultChatModeFor,
   isChatModeFor,
   isSubagentToolCall,
-  isSystemEngine,
   type ChatArchiveReason,
   type ChatBlobGetResponse,
   type ChatCatalogResponse,
@@ -25,6 +24,7 @@ import {
 import { readTaskRemoteStatus } from '../../scm/remoteStatusStore.js'
 import { enrichAgySubagentEvents } from '../adapters/agy/subagentDisk.js'
 import { planRecoveryExpirations } from '../approvals.js'
+import { cleanupScopeAttachments } from '../attachmentGc.js'
 import { ChatOpError } from '../errors.js'
 import {
   HISTORY_PAGE_DEFAULT_BYTES,
@@ -32,10 +32,8 @@ import {
   appendChatEvents,
   compactLoggedEventsForLazy,
   ensureChatDir,
-  ensureOpencodeFamilyDir,
   listChatMetas,
   loadChatState,
-  patchChatMeta,
   readChatBlobChunk,
   readChatLog,
   readChatLogPage,
@@ -43,7 +41,6 @@ import {
   readMissionLedger,
   unsupportedEventGap,
   withChatMetaLock,
-  writeChatMeta,
   type ChatMeta,
 } from '../log.js'
 import { deriveFallbackTitle } from '../storage/snapshot-store.js'
@@ -57,10 +54,17 @@ import {
   scheduleReplay,
 } from './replay.js'
 import {
+  disposeChatRuntimeFromContext,
+  invalidateSummaryAndNotify,
+  patchChatMetaAndInvalidate,
+  writeChatMetaAndInvalidate,
+} from './runtimeLifecycle.js'
+import {
   archiveLinkedSubtasks,
   archiveTaskInternal,
   persistArchivedSubtaskSnapshots,
 } from './taskArchive.js'
+import { runWithChatLifecycleLock } from './taskLifecycleGuard.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 const CLOSE_HOST_TIMEOUT_MS = 4_000
@@ -89,8 +93,6 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     logger,
     now,
     launcher,
-    systemEnginesAllowed,
-    lazyEventsAllowed,
     notifyChatsChanged,
     runtimes,
     listSummaryCache,
@@ -101,9 +103,6 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     const engine = body.engine as ChatEngine
     if (!(CHAT_ENGINES as readonly string[]).includes(engine)) {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.create engine')
-    }
-    if (isSystemEngine(engine) && !systemEnginesAllowed()) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${engine} 需要协商 engines.v2`)
     }
     const cwdRaw = typeof body.cwd === 'string' ? body.cwd : ''
     if (cwdRaw.length === 0) throw new ChatOpError('BAD_REQUEST', 'invalid chat.create cwd')
@@ -127,11 +126,9 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       hostInstances: [],
       pendingNativeConfirms: [],
       ...(body.cronScout === true ? { cronScout: true } : {}),
-      ...(engine === 'opencode' ? { familyRoot: chatId } : {}),
     }
     await ensureChatDir(root, chatId)
-    if (engine === 'opencode') await ensureOpencodeFamilyDir(root, chatId)
-    await writeChatMeta(root, meta)
+    await writeChatMetaAndInvalidate(ctx, meta)
     await ctx.ensureHost(chatId)
     notifyChatsChanged()
     return { chatId }
@@ -143,9 +140,7 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     const cursor = isRecord(body) && typeof body.cursor === 'string' ? body.cursor : undefined
     const metas = await listChatMetas(root)
     const entries: ChatSummary[] = []
-    const hideSystemEngines = !systemEnginesAllowed()
     for (const meta of metas) {
-      if (hideSystemEngines && isSystemEngine(meta.engine)) continue
       if (meta.archived === true) {
         if (!includeArchived) continue
       } else if (!includeClosed && meta.closedAt !== undefined) {
@@ -165,7 +160,9 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
         )
         const fallbackTitle = deriveFallbackTitle(state.messages)
         const activeStages = (missionLedger?.stages ?? []).filter(
-          s => s.status === 'running' || s.status === 'pr_open',
+          s =>
+            (s.status === 'running' || s.status === 'pr_open') &&
+            !(s.kind === 'time_gate' && !s.chatId),
         ).length
         const missionProgress =
           missionLedger !== null ? buildMissionProgress(missionLedger, activeStages) : undefined
@@ -183,6 +180,9 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
           ...(fallbackTitle !== undefined ? { fallbackTitle } : {}),
           ...(remoteStatus !== null ? { remoteStatus } : {}),
           ...(missionProgress !== undefined ? { missionProgress } : {}),
+          ...(missionLedger?.ownerPlanChatId !== undefined
+            ? { ownerPlanChatId: missionLedger.ownerPlanChatId }
+            : {}),
         }
         listSummaryCache.set(meta.chatId, cached)
       }
@@ -223,14 +223,16 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     if (runtime?.connected === true && runtime.hostCaps.includes(HOST_CAP_SESSION_OPS3)) {
       try {
         await ctx.requestHost(runtime, 'rename', { ...parsed.data, clientProto: 3 })
+        invalidateSummaryAndNotify(ctx, parsed.data.chatId)
+        return {}
       } catch {
-        await patchChatMeta(root, parsed.data.chatId, {
+        await patchChatMetaAndInvalidate(ctx, parsed.data.chatId, {
           title: parsed.data.title,
           updatedAt: now().toISOString(),
         })
       }
     } else {
-      await patchChatMeta(root, parsed.data.chatId, {
+      await patchChatMetaAndInvalidate(ctx, parsed.data.chatId, {
         title: parsed.data.title,
         updatedAt: now().toISOString(),
       })
@@ -347,9 +349,11 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
           }
         })
       }
-      await patchChatMeta(root, meta.chatId, patch)
+      await patchChatMetaAndInvalidate(ctx, meta.chatId, patch)
     })
-    listSummaryCache.delete(meta.chatId)
+    if (parsed.data.archived === true) {
+      await disposeChatRuntimeFromContext(ctx, meta.chatId, true)
+    }
     notifyChatsChanged()
     if (parsed.data.archived === true) ctx.onChatArchived?.(meta.chatId)
     return {}
@@ -362,15 +366,12 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     const parsed = chatHistoryBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.history body')
     const meta = await ctx.requireMeta(parsed.data.chatId)
-    if (isSystemEngine(meta.engine) && !systemEnginesAllowed()) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${meta.engine} 对话需要协商 engines.v2`)
-    }
     const page = await readChatLogPage(root, meta.chatId, {
       beforeSeq: parsed.data.beforeSeq,
       minSeq: meta.baseSeq + 1,
       maxTurns: parsed.data.limitTurns ?? HISTORY_PAGE_DEFAULT_TURNS,
       maxBytes: HISTORY_PAGE_DEFAULT_BYTES,
-      lazyMode: lazyEventsAllowed(),
+      lazyMode: true,
     })
     const events: ChatHistoryResponse['events'] = [
       ...page.events,
@@ -414,15 +415,13 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.subscribe body')
     }
     const meta = await ctx.requireMeta(body.chatId)
-    if (isSystemEngine(meta.engine) && !systemEnginesAllowed()) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${meta.engine} 对话需要协商 engines.v2`)
-    }
     const fromSeq = typeof body.fromSeq === 'number' && body.fromSeq >= 0 ? body.fromSeq : 0
     const subscriptionId =
       typeof body.subscriptionId === 'string' && body.subscriptionId.length > 0
         ? body.subscriptionId
         : randomUUID()
-    const runtime = ctx.runtimeFor(body.chatId)
+    const isTerminal = meta.closedAt !== undefined || meta.archived === true
+    const runtime = isTerminal ? runtimes.get(body.chatId) : ctx.runtimeFor(body.chatId)
     const result = await collectSnapshot(
       { root, logger, requestHost: ctx.requestHost, waitForAttach: ctx.waitForAttach },
       runtime,
@@ -452,16 +451,16 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       )
     }
     const frames =
-      lazyEventsAllowed() && rawFrames.length > 0
+      rawFrames.length > 0
         ? await compactLoggedEventsForLazy(root, meta.chatId, rawFrames)
         : rawFrames
     scheduleReplay(
-      runtime,
+      runtime ?? { chatId: meta.chatId },
       subscriptionId,
       frames,
       result.replayTo,
       ctx.emit,
-      (seq, event) => ctx.handleLiveEvent(runtime, seq, event),
+      runtime !== undefined ? (seq, event) => ctx.handleLiveEvent(runtime, seq, event) : undefined,
       ctx.isStopping,
     )
     return { subscriptionId, summary: result.summary, replayTo: result.replayTo }
@@ -498,63 +497,69 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
   }
 
   async function closeChatInternal(chatId: string): Promise<void> {
-    const meta = await ctx.requireMeta(chatId)
-    if (meta.closedAt !== undefined) {
-      await ctx.closeServer(ctx.runtimeFor(chatId), true)
-      return
-    }
-    const runtime = ctx.runtimeFor(chatId)
-    runtime.stopping = true
-    try {
-      if (runtime.connected) {
-        try {
-          await ctx.requestHost(runtime, 'close', { chatId }, CLOSE_HOST_TIMEOUT_MS)
-        } catch (error) {
-          logger.warn(`chat.close host call failed: ${(error as Error).message}`)
-        }
-      } else {
-        const { state } = await loadChatState(root, meta)
-        const plan = planRecoveryExpirations({
-          startSeq: state.lastSeq,
-          pending: state.pending,
-          pendingNativeConfirms: meta.pendingNativeConfirms,
-          questions: state.questions,
-          runningTools: state.runningTools,
-          turnState: state.turnState,
-          turnStateReason: 'user_close',
-          note: '对话已关闭',
-          toolOutput: tool =>
-            isSubagentToolCall(tool)
-              ? '对话已关闭，子代理已停止'
-              : '对话已关闭，后台任务已停止',
-        })
-        if (plan.entries.length > 0) {
-          await appendChatEvents(root, chatId, plan.entries)
-          for (const entry of plan.entries) ctx.emit(chatId, entry.seq, entry.event)
-        }
-        meta.pendingNativeConfirms = plan.pendingNativeConfirms
+    return runWithChatLifecycleLock(ctx, chatId, async () => {
+      const meta = await ctx.requireMeta(chatId)
+      if (meta.closedAt !== undefined) {
+        await disposeChatRuntimeFromContext(ctx, chatId, true)
+        return
       }
-      await launcher.stop(chatId).catch(error => {
-        logger.warn(`failed to stop agent-host: ${(error as Error).message}`)
+      const runtime = runtimes.get(chatId)
+      if (runtime !== undefined) runtime.stopping = true
+      try {
+        if (runtime?.connected === true) {
+          try {
+            await ctx.requestHost(runtime, 'close', { chatId }, CLOSE_HOST_TIMEOUT_MS)
+          } catch (error) {
+            logger.warn(`chat.close host call failed: ${(error as Error).message}`)
+          }
+        } else {
+          const { state } = await loadChatState(root, meta)
+          const plan = planRecoveryExpirations({
+            startSeq: state.lastSeq,
+            pending: state.pending,
+            pendingNativeConfirms: meta.pendingNativeConfirms,
+            questions: state.questions,
+            runningTools: state.runningTools,
+            turnState: state.turnState,
+            turnStateReason: 'user_close',
+            note: '对话已关闭',
+            toolOutput: tool =>
+              isSubagentToolCall(tool)
+                ? '对话已关闭，子代理已停止'
+                : '对话已关闭，后台任务已停止',
+          })
+          if (plan.entries.length > 0) {
+            await appendChatEvents(root, chatId, plan.entries)
+            for (const entry of plan.entries) ctx.emit(chatId, entry.seq, entry.event)
+          }
+          meta.pendingNativeConfirms = plan.pendingNativeConfirms
+        }
+        await launcher.stop(chatId).catch(error => {
+          logger.warn(`failed to stop agent-host: ${(error as Error).message}`)
+        })
+      } finally {
+        await disposeChatRuntimeFromContext(ctx, chatId, true)
+      }
+      await withChatMetaLock(root, chatId, async () => {
+        const latest = await readChatMeta(root, chatId)
+        if (latest !== null && latest.closedAt === undefined) {
+          const closedAt = now().toISOString()
+          await patchChatMetaAndInvalidate(ctx, chatId, {
+            closedAt,
+            updatedAt: closedAt,
+            pendingNativeConfirms: [],
+          })
+        }
       })
-      await ctx.closeServer(runtime, true)
-    } finally {
-      runtime.stopping = false
-    }
-    await withChatMetaLock(root, chatId, async () => {
-      const latest = await readChatMeta(root, chatId)
-      if (latest !== null && latest.closedAt === undefined) {
-        const closedAt = now().toISOString()
-        await patchChatMeta(root, chatId, {
-          closedAt,
-          updatedAt: closedAt,
-          pendingNativeConfirms: [],
-        })
-      }
+      void cleanupScopeAttachments(chatId, {
+        ...(ctx.home !== undefined ? { home: ctx.home } : {}),
+        logger,
+      }).catch(error => {
+        logger.warn(`cleanupScopeAttachments failed for ${chatId}: ${(error as Error).message}`)
+      })
+      ctx.onChatClosed?.(chatId)
+      notifyChatsChanged()
     })
-    listSummaryCache.delete(chatId)
-    ctx.onChatClosed?.(chatId)
-    notifyChatsChanged()
   }
 
   async function handleClose(body: unknown): Promise<Record<string, never>> {

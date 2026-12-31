@@ -35,8 +35,8 @@ export interface HostQueueOrchestratorDeps {
     attachments?: readonly ChatAttachment[],
     replyTo?: HostAgentReplyContext,
   ) => number
-  /** 插话边界：把当前输出段落为一条 assistant 条目（origin 'user'，无 usage）。 */
-  appendAssistantSegment: (scope: HostAgentScope, segment: HostSteerSegment) => void
+  /** 插话边界：把当前输出段落为一条 assistant 条目（origin 'user'，无 usage），可选返回落盘 seq。 */
+  appendAssistantSegment: (scope: HostAgentScope, segment: HostSteerSegment) => number | void
   /** 以该条用户消息启动一轮 user turn（由 manager 登记 pendingSeq 并调用 runTurn）。 */
   launchUserTurn: (
     scope: HostAgentScope,
@@ -49,7 +49,12 @@ export interface HostQueueOrchestratorDeps {
   /** 排空期间禁止自动启动下一条排队消息（留待停机落盘并在重启后自动恢复）。 */
   isDraining?: () => boolean
   /** 排空期间收到新消息（且无在途轮次）时直接登记为重启后自动续跑的待执行轮次。 */
-  deferPendingTurn?: (scope: HostAgentScope, text: string, seq: number) => void
+  deferPendingTurn?: (
+    scope: HostAgentScope,
+    text: string,
+    seq: number,
+    attachments?: readonly ChatAttachment[],
+  ) => void
   /** 队列持久化 / 自动出队失败时的日志回调。 */
   logWarning?: (message: string) => void
 }
@@ -84,6 +89,7 @@ export interface HostSendQueueInput {
 
 export interface DrainedSteerEntry {
   text: string
+  seq?: number
   attachments?: readonly ChatAttachment[]
   replyTo?: HostAgentReplyContext
 }
@@ -281,7 +287,7 @@ export class HostAgentQueueOrchestrator {
     if (rt.inflight === 0) {
       if (draining) {
         const seq = this.deps.appendUserEntry(rt.scope, input.text, input.attachments, input.replyTo)
-        this.deps.deferPendingTurn?.(rt.scope, input.text, seq)
+        this.deps.deferPendingTurn?.(rt.scope, input.text, seq, input.attachments)
         this.rememberAccepted(rt, clientMessageId, 'queued', seq)
         return { hostId, clientMessageId, outcome: 'queued', acceptedSeq: seq }
       }
@@ -315,7 +321,7 @@ export class HostAgentQueueOrchestrator {
   drainSteerEntries(
     hostId: string,
     segment?: HostSteerSegment,
-  ): { entries: DrainedSteerEntry[]; segmented: boolean } {
+  ): { entries: DrainedSteerEntry[]; segmented: boolean; segmentSeq?: number } {
     const rt = this.hosts.get(hostId)
     if (rt === undefined) return { entries: [], segmented: false }
     const steers = rt.queue.steerEntries()
@@ -323,13 +329,17 @@ export class HostAgentQueueOrchestrator {
 
     const seg = segment ?? { text: '', toolCalls: [] }
     let segmented = false
+    let segmentSeq: number | undefined
     if (
       seg.text.trim().length > 0 ||
       (seg.reasoning !== undefined && seg.reasoning.trim().length > 0) ||
       seg.toolCalls.length > 0
     ) {
       try {
-        this.deps.appendAssistantSegment(rt.scope, seg)
+        const resSeq = this.deps.appendAssistantSegment(rt.scope, seg)
+        if (typeof resSeq === 'number' && Number.isInteger(resSeq) && resSeq > 0) {
+          segmentSeq = resSeq
+        }
         segmented = true
       } catch (error) {
         rt.queue.setPaused(true)
@@ -343,8 +353,9 @@ export class HostAgentQueueOrchestrator {
     let totalChars = 0
     for (const entry of steers) {
       if (entries.length > 0 && totalChars + entry.text.length > MAX_STEER_INJECT_CHARS) break
+      let userSeq: number
       try {
-        this.deps.appendUserEntry(rt.scope, entry.text, entry.attachments, entry.replyTo)
+        userSeq = this.deps.appendUserEntry(rt.scope, entry.text, entry.attachments, entry.replyTo)
       } catch (error) {
         rt.queue.setPaused(true)
         this.warn(`hostAgent steer persist failed (${entry.clientMessageId}): ${String(error)}`)
@@ -354,6 +365,7 @@ export class HostAgentQueueOrchestrator {
       totalChars += entry.text.length
       entries.push({
         text: entry.text,
+        ...(Number.isInteger(userSeq) && userSeq > 0 ? { seq: userSeq } : {}),
         ...(entry.attachments !== undefined && entry.attachments.length > 0
           ? { attachments: entry.attachments }
           : {}),
@@ -361,7 +373,11 @@ export class HostAgentQueueOrchestrator {
       })
     }
     this.emitQueue(rt)
-    return { entries, segmented }
+    return {
+      entries,
+      segmented,
+      ...(segmentSeq !== undefined ? { segmentSeq } : {}),
+    }
   }
 
   drainSteer(hostId: string, segment?: HostSteerSegment): HostSteerDrainResult {

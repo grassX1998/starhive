@@ -2,7 +2,9 @@ import {
   isExplicitBgToolCall,
   isInteractiveQuestionToolName,
   isSubagentToolCall,
+  isTaskOwnedByBot,
   projectDisplayName,
+  type BotTaskOwnershipFilter,
   type BrokerEvtBody,
   type ChatSummaryChangeTracker,
   type HostAgentScope,
@@ -44,12 +46,17 @@ async function inspectSubtaskSyncEvent(
   body: BrokerEvtBody<'chat.event'>,
   isIgnoredChat?: (chatId: string) => boolean,
   summaryTracker?: ChatSummaryChangeTracker,
+  botOwnership?: BotTaskOwnershipFilter,
 ): Promise<SubtaskDecisionSyncResult | null> {
   if (body.subscriptionId !== undefined) return null
   if (isIgnoredChat?.(body.chatId) === true) return null
 
   const ev = body.event
-  const isDecisionRes = ev.type === 'approval_res' || ev.type === 'question_res'
+  const isDecisionRes =
+    ev.type === 'approval_res' ||
+    ev.type === 'question_res' ||
+    ev.type === 'workspace_promotion_res' ||
+    ev.type === 'workspace_promoted'
   const isUserDirectMsg = ev.type === 'message' && ev.message.role === 'user'
   let isBgTaskChange = false
   if (summaryTracker !== undefined) {
@@ -69,11 +76,13 @@ async function inspectSubtaskSyncEvent(
     isBgTaskChange ||
     ev.type === 'approval_req' ||
     ev.type === 'question_req' ||
+    ev.type === 'workspace_promotion_req' ||
     ev.type === 'turn_state'
   if (!isBoardAffecting) return null
 
   const meta = await readChatMeta(brokerRoot, body.chatId).catch(() => null)
-  if (meta === null || meta.archived === true) return null
+  if (meta === null || meta.archived === true || meta.parentTask !== undefined) return null
+  if (botOwnership !== undefined && !isTaskOwnedByBot(meta.orchestrator, botOwnership)) return null
   const projectPath = normalizeProjectPath(meta.projectPath ?? meta.cwd)
 
   if (isUserDirectMsg) {
@@ -114,6 +123,32 @@ async function inspectSubtaskSyncEvent(
     }
   }
 
+  if (ev.type === 'workspace_promoted') {
+    const branchPart = ev.branch !== undefined ? `（分支 ${ev.branch}）` : ''
+    return {
+      scope: DEVICE_HOST_SCOPE,
+      projectPath,
+      chatId: meta.chatId,
+      ...(ev.requestId !== undefined ? { requestId: ev.requestId } : {}),
+      userHandledInSubtask: true,
+      resolvedSummary: `${projTag}任务「${title}」(${meta.chatId}) 工作区晋升已确认：已切换至 ${ev.toMode}${branchPart}`,
+    }
+  }
+
+  if (ev.type === 'workspace_promotion_res') {
+    const actionLabel = ev.action === 'reject' ? '驳回修改' : '关闭'
+    const notePart =
+      ev.note && ev.note.trim().length > 0 ? `（${ev.note.trim().slice(0, 160)}）` : ''
+    return {
+      scope: DEVICE_HOST_SCOPE,
+      projectPath,
+      chatId: meta.chatId,
+      requestId: ev.requestId,
+      userHandledInSubtask: true,
+      resolvedSummary: `${projTag}任务「${title}」(${meta.chatId}) 晋升申请已${actionLabel}${notePart}`,
+    }
+  }
+
   const qLabel = QUESTION_STATUS_LABELS[ev.status] ?? ev.status
   const ansPart =
     ev.summary && ev.summary.trim().length > 0 ? `（${ev.summary.trim().slice(0, 160)}）` : ''
@@ -133,6 +168,7 @@ export async function syncSubtaskEventToHosts(
   deps: {
     isIgnoredChat?: (chatId: string) => boolean
     summaryTracker?: ChatSummaryChangeTracker
+    botOwnership?: BotTaskOwnershipFilter
     isManagedProject: (projectPath: string) => boolean
     recordResolution: (info: {
       projectPath: string
@@ -151,6 +187,7 @@ export async function syncSubtaskEventToHosts(
     body,
     deps.isIgnoredChat,
     deps.summaryTracker,
+    deps.botOwnership,
   )
   if (sync === null || !deps.isManagedProject(sync.projectPath)) return
   if (sync.userHandledInSubtask) {

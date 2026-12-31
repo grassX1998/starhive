@@ -1,6 +1,4 @@
 import {
-  DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES,
-  DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES,
   DEFAULT_FLOW_AUTO_REPAIR_GUARDRAILS,
   type FlowApprovalMode,
   type FlowApprovalPolicy,
@@ -11,8 +9,6 @@ import {
 import type { CSSProperties, ReactNode } from 'react'
 
 export interface AutoRepairGuardrailFormState {
-  maxAutoMergeFiles: string
-  maxAutoMergeDiffLines: string
   maxConsecutiveAutoRepairs: string
   signatureCooldownHours: string
   maxAutoDispatchesPerDay: string
@@ -20,14 +16,6 @@ export interface AutoRepairGuardrailFormState {
 
 export function initialGuardrailFormState(policy?: FlowApprovalPolicy): AutoRepairGuardrailFormState {
   return {
-    maxAutoMergeFiles:
-      policy?.deliveryOverride?.maxAutoMergeFiles !== undefined
-        ? String(policy.deliveryOverride.maxAutoMergeFiles)
-        : String(DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES),
-    maxAutoMergeDiffLines:
-      policy?.deliveryOverride?.maxAutoMergeDiffLines !== undefined
-        ? String(policy.deliveryOverride.maxAutoMergeDiffLines)
-        : String(DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES),
     maxConsecutiveAutoRepairs: String(
       policy?.autoRepairGuardrails?.maxConsecutiveAutoRepairs ??
         DEFAULT_FLOW_AUTO_REPAIR_GUARDRAILS.maxConsecutiveAutoRepairs,
@@ -72,10 +60,6 @@ export function buildFlowApprovalPolicy(input: {
     ...(prevOverride?.autoFixConflict !== undefined ? { autoFixConflict: prevOverride.autoFixConflict } : {}),
     ...(prevOverride?.draft !== undefined ? { draft: prevOverride.draft } : {}),
   }
-  const maxFiles = parseOptionalInt(input.guardrails.maxAutoMergeFiles, 0, 500)
-  const maxDiffLines = parseOptionalInt(input.guardrails.maxAutoMergeDiffLines, 0, 50_000)
-  if (maxFiles !== undefined) nextOverride.maxAutoMergeFiles = maxFiles
-  if (maxDiffLines !== undefined) nextOverride.maxAutoMergeDiffLines = maxDiffLines
   if (Object.keys(nextOverride).length > 0) policy.deliveryOverride = nextOverride
 
   const prevGuard = input.previousPolicy?.autoRepairGuardrails
@@ -92,10 +76,6 @@ export function buildFlowApprovalPolicy(input: {
 }
 
 export interface FlowAutoRepairGuardrailFieldsProps {
-  maxAutoMergeFiles: string
-  onMaxAutoMergeFilesChange: (value: string) => void
-  maxAutoMergeDiffLines: string
-  onMaxAutoMergeDiffLinesChange: (value: string) => void
   maxConsecutiveAutoRepairs: string
   onMaxConsecutiveAutoRepairsChange: (value: string) => void
   signatureCooldownHours: string
@@ -110,7 +90,7 @@ export interface FlowAutoRepairGuardrailFieldsProps {
 
 /**
  * `approvalPolicy.mode === 'auto_if_trusted'` 时展示的 0 确认自动修复护栏配置块：
- * 覆盖 Blast Radius 体量红线（支持 0 关闭限制）、自迭代熔断器参数、每日派发配额与安全红线说明。
+ * 覆盖自迭代熔断器参数、每日派发配额与高危路径安全红线说明。
  */
 export function FlowAutoRepairGuardrailFields(
   props: FlowAutoRepairGuardrailFieldsProps,
@@ -132,37 +112,6 @@ export function FlowAutoRepairGuardrailFields(
     >
       <div style={{ fontSize: 11.5, fontWeight: 600 }}>
         0 确认自动修复护栏{props.isWorkflowRun ? '（主分支 CI 自迭代）' : ''}
-      </div>
-
-      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-        <label style={{ ...labelStyle, flex: 1, minWidth: 130 }}>
-          <span>最大自动合并文件数（0 = 不限制）</span>
-          <input
-            type="number"
-            min={0}
-            max={500}
-            disabled={disabled}
-            style={inputStyle}
-            placeholder={`默认 ${DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES}，0 不限制`}
-            value={props.maxAutoMergeFiles}
-            onChange={e => props.onMaxAutoMergeFilesChange(e.target.value)}
-            data-testid="flow-guardrail-max-files-input"
-          />
-        </label>
-        <label style={{ ...labelStyle, flex: 1, minWidth: 130 }}>
-          <span>最大自动合并 Diff 行数（0 = 不限制）</span>
-          <input
-            type="number"
-            min={0}
-            max={50000}
-            disabled={disabled}
-            style={inputStyle}
-            placeholder={`默认 ${DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES}，0 不限制`}
-            value={props.maxAutoMergeDiffLines}
-            onChange={e => props.onMaxAutoMergeDiffLinesChange(e.target.value)}
-            data-testid="flow-guardrail-max-diff-lines-input"
-          />
-        </label>
       </div>
 
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -214,7 +163,7 @@ export function FlowAutoRepairGuardrailFields(
         data-testid="flow-auto-repair-safety-notice"
         style={{ fontSize: 11, opacity: 0.78, lineHeight: 1.45 }}
       >
-        安全红线：命中内置高危路径（如 <code>.github/workflows/**</code> 及核心安全鉴权/防注入护栏）或超出上述体量红线时，将自动降级为 Draft PR 交人工拍板；常规业务、测试与依赖配置默认不额外加锁。
+        安全红线：命中内置高危路径（如 <code>.github/workflows/**</code> 及核心安全鉴权/防注入护栏）时，将自动降级为 Draft PR 交人工拍板；常规业务、测试与依赖配置默认不额外加锁。
       </div>
     </div>
   )

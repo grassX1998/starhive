@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 import { BrowserWindow, Menu, Notification, Tray, app, ipcMain, nativeImage, net, protocol, safeStorage, screen, session, shell, type IpcMainInvokeEvent } from 'electron'
 
-import { applyDesktopAttentionBadge, dispatchDesktopAttentionNotification, sanitizeNotificationPayload } from './attentionBridge.js'
+import { applyDesktopAttentionBadge, dispatchDesktopAttentionNotification, sanitizeNotificationPayload, type AttentionNotificationHost } from './attentionBridge.js'
 
 import { DesktopBundleManager, createDesktopBundleUpdater, loadDesktopBundleTrust, type DesktopRuntimePaths } from './bundleManager.js'
 import { DesktopHostManager } from './hostManager.js'
@@ -527,7 +527,7 @@ async function bootstrap(): Promise<void> {
 
   const trayIconNormal = nativeImage.createFromBuffer(buildTrayIconPng({ hasAttention: false }), { width: 32, height: 32, scaleFactor: 2 })
   const trayIconAlert = nativeImage.createFromBuffer(buildTrayIconPng({ hasAttention: true }), { width: 32, height: 32, scaleFactor: 2 })
-  const attentionHost = {
+  const attentionHost: AttentionNotificationHost = {
     platform: process.platform,
     setDockBadge: (text: string) => app.dock?.setBadge(text),
     setAppBadgeCount: (count: number) => { app.setBadgeCount(count) },
@@ -538,12 +538,12 @@ async function bootstrap(): Promise<void> {
     },
     isWindowFocused: () => mainWin !== null && !mainWin.isDestroyed() && mainWin.isFocused(),
     isNotificationSupported: () => Notification.isSupported(),
-    showNativeNotification: (p: { title: string; body: string }, onClick: () => void) => {
+    showNativeNotification: (p, onClick) => {
       const n = new Notification({ title: p.title, body: p.body })
       n.on('click', onClick)
       n.show()
     },
-    onNotificationClick: (target: unknown) => {
+    onNotificationClick: target => {
       showWindow()
       if (mainWin !== null && !mainWin.isDestroyed()) mainWin.webContents.send('starhive:notificationClick', target)
     },

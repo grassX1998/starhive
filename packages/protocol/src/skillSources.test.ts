@@ -4,7 +4,6 @@ import {
   BROKER_FEATURES,
   agentConfigSchema,
   collectSkillSourceSecretRefs,
-  hasAgentConfigV5,
   mergeSkillRepoSyncResult,
   metaString,
   parseFrontmatter,
@@ -19,21 +18,22 @@ function baseConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
   return {
     rev: 1,
     updatedAt: '2026-01-01T00:00:00.000Z',
-    model: {
-      name: 'default',
-      baseUrl: 'https://api.example.com',
-      keySecret: { secretId: 'model' },
-      defaultModels: { claude: 'main' },
+    engines: {
+      agy: { enabled: true, authMode: 'subscription' },
+      codex: { enabled: true, authMode: 'provider', providerId: 'default', defaultModel: 'main' },
+      dsh: { enabled: true, authMode: 'provider', providerId: 'default' },
     },
+    providers: [
+      {
+        id: 'default',
+        name: 'default',
+        baseUrl: 'https://api.example.com',
+        keySecret: { secretId: 'model' },
+      },
+    ],
     instructions: { text: '' },
     skills: [],
     mcp: [],
-    agents: [],
-    engines: {
-      claude: { enabled: true },
-      codex: { enabled: true },
-      opencode: { enabled: true },
-    },
     deviceOverrides: {},
     ...overrides,
   }
@@ -48,9 +48,7 @@ function sampleSource(overrides: Partial<SkillRepoSource> = {}): SkillRepoSource
     subdir: 'skills',
     auth: { type: 'ssh' },
     defaultEngines: {
-      claude: { enabled: true },
       codex: { enabled: true },
-      opencode: { enabled: true },
       agy: { enabled: true },
     },
     ...overrides,
@@ -92,10 +90,8 @@ describe('frontmatter parser & yaml quoting', () => {
 })
 
 describe('agentConfig.v5 skill sources & merge logic', () => {
-  it('negotiates agentConfig.v5 and validates skillSources schema', () => {
+  it('registers agentConfig.v5 and validates skillSources schema', () => {
     expect(BROKER_FEATURES).toContain('agentConfig.v5')
-    expect(hasAgentConfigV5(['agentConfig.v5'])).toBe(true)
-    expect(hasAgentConfigV5(['agentConfig.v4'])).toBe(false)
 
     const cfg = baseConfig({
       skillSources: [
@@ -117,9 +113,7 @@ describe('agentConfig.v5 skill sources & merge logic', () => {
       body: 'manual body',
       files: [],
       engines: {
-        claude: { enabled: true },
         codex: { enabled: true },
-        opencode: { enabled: true },
       },
     }
     const cfg0 = baseConfig({
@@ -264,8 +258,10 @@ describe('agentConfig.v5 skill sources & merge logic', () => {
     })
     const updatedDoc = sync2.nextConfig.skills.find(s => s.id === docSkill.id)!
     expect(updatedDoc.body).toBe('lint body v2')
-    expect(updatedDoc.engines.codex.enabled).toBe(false)
+    expect(updatedDoc.engines.codex?.enabled).toBe(false)
     expect(updatedDoc.engines.agy?.enabled).toBe(true)
+    const renamed = sync2.nextConfig.skills.find(s => s.name === 'cluster-new')!
+    expect(renamed.engines.dsh?.enabled).toBe(true)
   })
 
   it('rejects overwriting an existing manual skill with the same name', () => {
@@ -278,9 +274,7 @@ describe('agentConfig.v5 skill sources & merge logic', () => {
           body: 'manual',
           files: [],
           engines: {
-            claude: { enabled: true },
             codex: { enabled: true },
-            opencode: { enabled: true },
           },
         },
       ],

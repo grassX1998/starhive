@@ -149,7 +149,6 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
         hostEvents.push(body)
         return true
       },
-      getCronBridge: () => wired.cron,
       streamImpl: async (_route, req): Promise<LlmStreamResponse> => {
         step += 1
         if (step === 1) {
@@ -218,11 +217,11 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
     )
 
     // 校验重复注册返回 alreadyRegistered=true 且未重复创建初始 commit
-    expect(turnRes.text).toContain('"alreadyRegistered": true')
-    expect(turnRes.text).toContain('"gitInitialized": false')
-    expect(turnRes.text).toContain('"createdInitialCommit": false')
-    expect(turnRes.text).toContain('"name": "Demo 应用"')
-    expect(turnRes.text).toContain('"isGitRepo": true')
+    expect(turnRes.text).toContain('"alreadyRegistered":true')
+    expect(turnRes.text).toContain('"gitInitialized":false')
+    expect(turnRes.text).toContain('"createdInitialCommit":false')
+    expect(turnRes.text).toContain('"name":"Demo 应用"')
+    expect(turnRes.text).toContain('"isGitRepo":true')
 
     // 验证两仓库均已有初始 commit，且真实 git worktree add 可立即成功
     const commitCount = (await execFileAsync('git', ['rev-list', '--count', 'HEAD'], { cwd: realProjectDir }))
@@ -247,21 +246,11 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
 
     const projAgent = await wired.hostAgent.getAgent({ kind: 'project', projectPath: realProjectDir })
     expect(projAgent.summary.singleHostMode).toBe(true)
-
-    const cronJob = wired.cron.upsert({
-      scope: { kind: 'project', projectPath: realProjectDir },
-      name: '每日巡检',
-      enabled: true,
-      trigger: { kind: 'schedule', expr: '0 3 * * *' },
-      action: { mode: 'plan', engine: 'claude', promptTemplate: '检查健康度' },
-    })
-    expect(cronJob.name).toBe('每日巡检')
     expect(
       store.readMeta(hostIdForScope({ kind: 'project', projectPath: realProjectDir }))?.title,
     ).toBe('Demo 应用 · Host Agent')
 
     registerHost.stop()
-    await wired.cron.stop()
     wired.hostAgent.stop()
   })
 
@@ -397,14 +386,14 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
         id: string
         ref?: string
         autoSyncIntervalMin?: number
-        defaultEngines: { claude: { enabled: boolean }; codex: { enabled: boolean } }
+        defaultEngines: { agy: { enabled: boolean }; codex: { enabled: boolean } }
         lastSync?: { skillCount: number }
       }
     }
     expect(upsert2Body.created).toBe(false)
     expect(upsert2Body.source.ref).toBe('release')
     expect(upsert2Body.source.autoSyncIntervalMin).toBeUndefined()
-    expect(upsert2Body.source.defaultEngines.claude.enabled).toBe(true)
+    expect(upsert2Body.source.defaultEngines.agy.enabled).toBe(true)
     expect(upsert2Body.source.defaultEngines.codex.enabled).toBe(false)
     expect(upsert2Body.source.lastSync?.skillCount).toBe(1)
 
@@ -469,7 +458,7 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
     expect(workspaceAgentConfig.getConfig().skillSources).toBeUndefined()
     expect(workspaceAgentConfig.getConfig().skills).toHaveLength(0)
 
-    // 7. 非管理节点（untrusted）允许只读 list_skill_sources，但拒绝写操作
+    // 7. 已吊销/未入域节点允许只读 list_skill_sources，但拒绝写操作
     vi.spyOn(workspaceAgentConfig, 'canWrite').mockReturnValue(false)
     const listReadonly = JSON.parse((await byName('list_skill_sources').execute({}, ctx)).text) as {
       canWrite: boolean
@@ -480,12 +469,11 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
         { action: 'upsert', repoUrl: 'https://github.com/acme/other.git' },
         ctx,
       ),
-    ).rejects.toThrow(/非管理角色|untrusted/)
+    ).rejects.toThrow(/已吊销|未入域/)
     await expect(
       byName('manage_skill_source').execute({ action: 'delete', sourceId: 'team-skills' }, ctx),
-    ).rejects.toThrow(/非管理角色|untrusted/)
+    ).rejects.toThrow(/已吊销|未入域/)
 
-    await wired.cron.stop()
     wired.hostAgent.stop()
   })
 

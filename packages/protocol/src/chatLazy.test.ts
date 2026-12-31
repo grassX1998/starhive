@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest'
 import {
   BROKER_FEATURES,
   chatStreamEventSchema,
-  hasChatLazyV1,
   type ChatBlobRef,
   type ChatStreamEvent,
 } from './index.js'
@@ -16,10 +15,8 @@ const SAMPLE_REF: ChatBlobRef = {
 }
 
 describe('chat.lazy.v1 protocol & projections', () => {
-  it('declares chat.lazy.v1 and gates it on chat.v3', () => {
+  it('declares chat.lazy.v1 in BROKER_FEATURES', () => {
     expect(BROKER_FEATURES).toContain('chat.lazy.v1')
-    expect(hasChatLazyV1(['chat.lazy.v1'])).toBe(false)
-    expect(hasChatLazyV1(['chat.v3', 'chat.lazy.v1'])).toBe(true)
   })
 
   it('validates lazy events strictly and rejects unknown keys', () => {

@@ -1,5 +1,9 @@
 import type { HostAgentTranscriptEntry } from '@starhive/protocol'
 
+import { scanTranscriptReverse } from './transcriptReader.js'
+
+const DEFAULT_STREAM_SEARCH_MAX_SCAN_ENTRIES = 20_000
+
 const KEY_TOOL_ARG_FIELDS = [
   'chatId',
   'jobId',
@@ -267,20 +271,27 @@ function buildFocusedSnippet(text: string, term: string, maxChars = MAX_SNIPPET_
   return `${prefix}${flat.slice(start, end)}${suffix}`
 }
 
+function entryMatchesProjectPath(
+  e: HostAgentTranscriptEntry,
+  projLower: string | undefined,
+): boolean {
+  if (projLower === undefined || projLower.length === 0) return true
+  return (
+    (e.kind === 'system_event' && e.projectPath?.toLowerCase() === projLower) ||
+    (e.kind === 'user' && e.replyTo?.taskRef?.projectPath.toLowerCase() === projLower) ||
+    (e.kind === 'assistant' &&
+      (e.relatedTasks?.some(t => t.projectPath.toLowerCase() === projLower) ?? false)) ||
+    JSON.stringify(e).toLowerCase().includes(projLower)
+  )
+}
+
 function filterByProjectPath(
   entries: readonly HostAgentTranscriptEntry[],
   projectPath?: string,
 ): readonly HostAgentTranscriptEntry[] {
   const projLower = projectPath?.trim().toLowerCase()
   if (projLower === undefined || projLower.length === 0) return entries
-  return entries.filter(
-    e =>
-      (e.kind === 'system_event' && e.projectPath?.toLowerCase() === projLower) ||
-      (e.kind === 'user' && e.replyTo?.taskRef?.projectPath.toLowerCase() === projLower) ||
-      (e.kind === 'assistant' &&
-        (e.relatedTasks?.some(t => t.projectPath.toLowerCase() === projLower) ?? false)) ||
-      JSON.stringify(e).toLowerCase().includes(projLower),
-  )
+  return entries.filter(e => entryMatchesProjectPath(e, projLower))
 }
 
 function entryMainText(entry: HostAgentTranscriptEntry): string {
@@ -372,6 +383,99 @@ export interface HistorySearchHit {
   matchedTools?: string[]
 }
 
+function toHistorySearchHit(m: ScoredMatch): HistorySearchHit {
+  return {
+    seq: m.entry.seq,
+    at: m.entry.at,
+    kind: m.entry.kind,
+    score: m.score,
+    snippet: buildFocusedSnippet(m.primaryText, m.firstMatchTerm),
+    ...(m.matchedTools.length > 0 ? { matchedTools: m.matchedTools.slice(0, 6) } : {}),
+  }
+}
+
+/**
+ * 基于 `scanTranscriptReverse` 的逆向分块流式检索：
+ * - 逐 64KB 分块逆向扫描并仅在内存中维护 Top-K 命中，彻底消除长会话同步全量读盘阻塞；
+ * - 空查询直接取尾部 `limit` 条即刻停止读盘；关键词查询支持高置信早停与最大扫描上限保护。
+ */
+export function searchTranscriptFileSnippets(
+  filePath: string,
+  query: string,
+  options?: {
+    limit?: number
+    projectPath?: string
+    maxScannedEntries?: number
+    chunkBytes?: number
+  },
+): HistorySearchHit[] {
+  const rawLimit = options?.limit ?? 8
+  const safeLimit = Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 8
+  if (safeLimit <= 0) return []
+  const cappedLimit = Math.min(safeLimit, 100)
+  const projLower = options?.projectPath?.trim().toLowerCase()
+  const maxScanned = Math.max(
+    cappedLimit,
+    Math.floor(options?.maxScannedEntries ?? DEFAULT_STREAM_SEARCH_MAX_SCAN_ENTRIES),
+  )
+  const terms = parseSearchTerms(query)
+
+  if (terms.tokens.length === 0) {
+    const recentRev: ScoredMatch[] = []
+    let scanned = 0
+    scanTranscriptReverse(
+      filePath,
+      entry => {
+        scanned += 1
+        if (entryMatchesProjectPath(entry, projLower)) {
+          recentRev.push({
+            entry,
+            score: 1,
+            primaryText: entryMainText(entry),
+            matchedTools: [],
+            firstMatchTerm: '',
+          })
+          if (recentRev.length >= cappedLimit) return true
+        }
+        return scanned >= maxScanned
+      },
+      options?.chunkBytes,
+    )
+    return recentRev.reverse().map(toHistorySearchHit)
+  }
+
+  const topMatches: ScoredMatch[] = []
+  const insertTopK = (match: ScoredMatch): void => {
+    let idx = topMatches.length
+    while (idx > 0) {
+      const prev = topMatches[idx - 1]!
+      if (prev.score > match.score || (prev.score === match.score && prev.entry.seq >= match.entry.seq)) {
+        break
+      }
+      idx -= 1
+    }
+    if (idx < cappedLimit) {
+      topMatches.splice(idx, 0, match)
+      if (topMatches.length > cappedLimit) topMatches.pop()
+    }
+  }
+
+  let scanned = 0
+  scanTranscriptReverse(
+    filePath,
+    entry => {
+      scanned += 1
+      if (entryMatchesProjectPath(entry, projLower)) {
+        const match = scoreEntry(entry, terms)
+        if (match !== null) insertTopK(match)
+      }
+      return scanned >= maxScanned
+    },
+    options?.chunkBytes,
+  )
+  return topMatches.map(toHistorySearchHit)
+}
+
 /** 按相关性检索磁盘 transcript 并返回精简命中片段（供 search_history 工具使用，避免大文本撑爆上下文）。 */
 export function searchTranscriptHistorySnippets(
   entries: readonly HostAgentTranscriptEntry[],
@@ -379,14 +483,7 @@ export function searchTranscriptHistorySnippets(
   limit = 8,
   projectPath?: string,
 ): HistorySearchHit[] {
-  return rankMatches(entries, query, limit, projectPath).map(m => ({
-    seq: m.entry.seq,
-    at: m.entry.at,
-    kind: m.entry.kind,
-    score: m.score,
-    snippet: buildFocusedSnippet(m.primaryText, m.firstMatchTerm),
-    ...(m.matchedTools.length > 0 ? { matchedTools: m.matchedTools.slice(0, 6) } : {}),
-  }))
+  return rankMatches(entries, query, limit, projectPath).map(toHistorySearchHit)
 }
 
 /** 按关键词（支持中文子串/OR 打分、toolCalls 扫描与可选 projectPath 过滤）从磁盘完整 transcript 召回历史条目。 */

@@ -1,25 +1,33 @@
 import { join } from 'node:path'
 
-import type {
-  AutoUpdatePolicyState,
-  BrokerDirectUpdateBody,
-  BrokerEvtBody,
-  GitHubReleaseAssetSummary,
-  GitHubReleaseItem,
-  GitHubReleasesResponse,
-  GitHubSyncRequest,
-  GitHubSyncResponse,
-  ReleaseSourceConfig,
-  ReleaseSourceUpdateRequest,
-  UpdateAvailable,
-  UpdateRecord,
+import {
+  isStrictlyNewerSemver,
+  normalizePlatform,
+  type AutoUpdatePolicyState,
+  type BrokerDirectUpdateBody,
+  type BrokerEvtBody,
+  type GitHubReleaseAssetSummary,
+  type GitHubReleaseItem,
+  type GitHubReleasesResponse,
+  type GitHubSyncRequest,
+  type GitHubSyncResponse,
+  type ReleaseSourceConfig,
+  type ReleaseSourceUpdateRequest,
+  type UpdateAvailable,
+  type UpdateRecord,
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
+import { getBrokerVersion } from '../version.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
-import { AutoUpdateGuardStore } from './autoUpdateState.js'
+import {
+  AutoUpdateGuardStore,
+  type RetryableAutoUpdateEntry,
+  type SwitchGuardCheckResult,
+  type SwitchHistoryEntry,
+} from './autoUpdateState.js'
 import {
   diagnoseReleaseSyncHttpFailure,
   formatReleaseSyncError,
@@ -74,6 +82,11 @@ export interface BrokerDirectReleaseServiceOptions {
   initialDelayMs?: number
   /** 是否在构造时自动启动定时轮询（默认 false，由 BrokerClient 按需调用 `start()`）。 */
   autoStart?: boolean
+  /** 可选：本机运行版本号（默认读取 getBrokerVersion()），用于判断本地发布缓存是否滞后于本机版本。 */
+  selfVersion?: string | (() => string)
+  /** 可选：本机平台 os / arch（默认 process.platform / process.arch）。 */
+  selfOs?: string
+  selfArch?: string
 }
 
 /**
@@ -92,6 +105,9 @@ export class BrokerDirectReleaseService {
   private readonly logger: Logger
   private readonly now: () => Date
   private readonly initialDelayMs: number
+  private readonly selfVersionProvider?: string | (() => string)
+  private readonly selfOs: string
+  private readonly selfArch: string
   private readonly guard: AutoUpdateGuardStore
   private readonly tracker: DirectUpdateTracker
   private localSource: StoredReleaseSource
@@ -119,6 +135,9 @@ export class BrokerDirectReleaseService {
     this.logger = options.logger ?? silentLogger
     this.now = options.now ?? (() => new Date())
     this.initialDelayMs = Math.max(0, options.initialDelayMs ?? DEFAULT_INITIAL_DELAY_MS)
+    if (options.selfVersion !== undefined) this.selfVersionProvider = options.selfVersion
+    this.selfOs = options.selfOs ?? process.platform
+    this.selfArch = options.selfArch ?? process.arch
     this.guard = new AutoUpdateGuardStore({ root: options.root, now: this.now })
     this.tracker = new DirectUpdateTracker({ guard: this.guard, now: this.now })
     this.localSource = loadStoredReleaseSource(this.sourcePath)
@@ -219,13 +238,46 @@ export class BrokerDirectReleaseService {
     }
   }
 
+  private getSelfVersion(): string {
+    if (typeof this.selfVersionProvider === 'function') return this.selfVersionProvider()
+    if (this.selfVersionProvider !== undefined) return this.selfVersionProvider
+    return getBrokerVersion()
+  }
+
+  /** 返回当前缓存中指定平台（默认本机）的最高 broker 制品版本号；无平台资产时回退所有发布最高版本。 */
+  getHighestCachedBrokerVersion(os?: string, arch?: string): string | undefined {
+    const platform = normalizePlatform(os ?? this.selfOs, arch ?? this.selfArch)
+    let bestPlatform: string | undefined
+    let bestAny: string | undefined
+    for (const rel of this.cache.releases) {
+      if (bestAny === undefined || isStrictlyNewerSemver(rel.version, bestAny)) {
+        bestAny = rel.version
+      }
+      if (platform === undefined) continue
+      for (const asset of rel.assets) {
+        if (asset.kind !== 'broker' || asset.platform !== platform) continue
+        if (bestPlatform === undefined || isStrictlyNewerSemver(asset.version, bestPlatform)) {
+          bestPlatform = asset.version
+        }
+      }
+    }
+    return bestPlatform ?? bestAny
+  }
+
+  /** 判断本地缓存最高版本是否严格落后于给定版本（用于打破 15m 缓存延迟并阻止旧缓存反推）。 */
+  isCacheBehindVersion(version: string, os?: string, arch?: string): boolean {
+    const highest = this.getHighestCachedBrokerVersion(os, arch)
+    return highest !== undefined && isStrictlyNewerSemver(version, highest)
+  }
+
   private computeNextDelayMs(src: StoredReleaseSource, respectFreshCache: boolean): number {
     if (!respectFreshCache) return src.pollIntervalMs
     if (
       this.cache.lastSyncedAt !== undefined &&
       this.cache.lastError === undefined &&
       this.cache.releases.length > 0 &&
-      !hasIncompleteAssetApiUrls(this.cache.releases)
+      !hasIncompleteAssetApiUrls(this.cache.releases) &&
+      !this.isCacheBehindVersion(this.getSelfVersion())
     ) {
       const lastMs = Date.parse(this.cache.lastSyncedAt)
       if (Number.isFinite(lastMs)) {
@@ -292,10 +344,10 @@ export class BrokerDirectReleaseService {
   }
 
   private assertCanWrite(): void {
-    if (this.workspace !== null && !this.workspace.isTrusted) {
+    if (this.workspace !== null && !this.workspace.canWrite) {
       throw new BrokerRequestError(
         'UNAUTHORIZED',
-        '当前节点非管理角色（untrusted），仅 Root / Trusted 管理节点有权限修改发布源或触发更新',
+        '当前节点已吊销或未入域，无权修改发布源或触发更新',
       )
     }
   }
@@ -357,7 +409,7 @@ export class BrokerDirectReleaseService {
           : { ...current.devices, [target]: enabled },
     }
     this.localAutoUpdate = next
-    if (this.workspace !== null && this.workspace.isTrusted) {
+    if (this.workspace !== null && this.workspace.canWrite) {
       await this.workspace.putConfig(WORKSPACE_AUTO_UPDATE_KEY, next)
     }
     this.emitAutoUpdateChanged(next)
@@ -378,7 +430,7 @@ export class BrokerDirectReleaseService {
       atomicWriteJsonSync(this.cachePath, this.cache, 0o600)
     }
 
-    if (this.workspace !== null && this.workspace.isTrusted) {
+    if (this.workspace !== null && this.workspace.canWrite) {
       await persistReleaseSourceToWorkspace(this.workspace, next, patch, {
         proxyChanged,
         fallbackProxiesChanged,
@@ -420,13 +472,14 @@ export class BrokerDirectReleaseService {
     this.syncing = true
     let response: GitHubSyncResponse
     try {
-      // 强制检查、上次失败或旧缓存缺少 Asset API URL 时跳过 If-None-Match 刷新全量列表。
+      // 强制检查、上次失败、本机版本领先缓存或旧缓存缺少 Asset API URL 时跳过 If-None-Match 刷新全量列表。
       const useEtag =
         req?.force !== true &&
         req?.version === undefined &&
         this.cache.etag !== undefined &&
         this.cache.lastError === undefined &&
-        !hasIncompleteAssetApiUrls(this.cache.releases)
+        !hasIncompleteAssetApiUrls(this.cache.releases) &&
+        !this.isCacheBehindVersion(this.getSelfVersion())
       const ifNoneMatch = useEtag ? this.cache.etag : undefined
       const { status, etag, rawList, route, errorDetail } = await fetchGitHubReleasesRaw({
         source: requestSource,
@@ -517,98 +570,28 @@ export class BrokerDirectReleaseService {
     return findBrokerDirectUpdateAsset(this.cache.releases, effective, version, os, arch)
   }
 
-  reconcileStartupGuard(selfDeviceId: string, currentVersion: string): void {
-    this.guard.reconcileStartupLauncherResult(selfDeviceId, currentVersion)
-  }
-
-  recordSelfAttempt(deviceId: string, version: string): void {
-    this.guard.recordSelfAttempt(deviceId, version)
-  }
-
-  clearSelfAttempt(deviceId?: string): void {
-    this.guard.clearSelfAttempt(deviceId)
-  }
-
-  isVersionSkipped(target: string, candidateVersion: string): boolean {
-    return this.guard.isVersionSkipped(target, candidateVersion)
-  }
-
-  isRetryCoolingDown(target: string, candidateVersion: string): boolean {
-    return this.guard.isRetryCoolingDown(target, candidateVersion)
-  }
-
-  getNextRetryAtMs(target?: string): number | undefined {
-    return this.guard.getNextRetryAtMs(target)
-  }
-
-  recordTransientFailure(target: string, version: string, reason: string): void {
-    this.guard.recordTransientFailure(target, version, reason)
-  }
-
-  markVersionSkipped(target: string, version: string, reason: string): void {
-    this.guard.markVersionSkipped(target, version, reason)
-  }
-
-  clearSkippedVersion(target: string, version?: string): void {
-    this.guard.clearSkippedVersion(target, version)
-  }
-
-  clearSkippedIfReached(target: string, currentVersion: string): void {
-    this.guard.clearIfReached(target, currentVersion)
-  }
-
-  hasActiveUpdate(target: string): boolean {
-    return this.tracker.hasActiveUpdate(target)
-  }
-
-  discardUpdate(updateId: string): void {
-    this.tracker.discardUpdate(updateId)
-  }
-
-  recordUpdate(input: {
-    target: string
-    from: string
-    to: string
-    status?: UpdateRecord['status']
-    detail?: string
-  }): UpdateRecord {
-    return this.tracker.recordUpdate(input)
-  }
-
-  updateRecordStatus(
-    updateId: string,
-    status: UpdateRecord['status'],
-    detail?: string,
-  ): UpdateRecord | undefined {
-    return this.tracker.updateRecordStatus(updateId, status, detail)
-  }
-
-  /** 处理目标节点回传的 `update.progress` 事件（支持接管对端自主发起的更新进度展示）。 */
-  handleUpdateProgress(
-    deviceId: string,
-    body: BrokerEvtBody<'update.progress'>,
-    adopt?: { from: string; to: string },
-  ): UpdateRecord | undefined {
-    return this.tracker.handleUpdateProgress(deviceId, body, adopt)
-  }
-
-  /** 处理目标节点回传的 `update.failed` 事件，立即结束 `running` 状态并写入防循环跳过表。 */
-  handleUpdateFailed(
-    deviceId: string,
-    body: BrokerEvtBody<'update.failed'>,
-  ): UpdateRecord | undefined {
-    return this.tracker.handleUpdateFailed(deviceId, body)
-  }
-
-  reconcileDeviceVersion(deviceId: string, reportedVersion: string): UpdateRecord[] {
-    return this.tracker.reconcileDeviceVersion(deviceId, reportedVersion)
-  }
-
-  reapStaleUpdates(maxAgeMs = 10 * 60_000): UpdateRecord[] {
-    return this.tracker.reapStaleUpdates(maxAgeMs)
-  }
-
-  listUpdates(query?: { target?: string; status?: string; limit?: number }): UpdateRecord[] {
-    return this.tracker.listUpdates(query)
-  }
+  reconcileStartupGuard(selfDeviceId: string, currentVersion: string): void { this.guard.reconcileStartupLauncherResult(selfDeviceId, currentVersion) }
+  recordSelfAttempt(deviceId: string, version: string): void { this.guard.recordSelfAttempt(deviceId, version) }
+  clearSelfAttempt(deviceId?: string): void { this.guard.clearSelfAttempt(deviceId) }
+  isVersionSkipped(target: string, candidateVersion: string): boolean { return this.guard.isVersionSkipped(target, candidateVersion) }
+  isRetryCoolingDown(target: string, candidateVersion: string): boolean { return this.guard.isRetryCoolingDown(target, candidateVersion) }
+  getNextRetryAtMs(target?: string): number | undefined { return this.guard.getNextRetryAtMs(target) }
+  recordTransientFailure(target: string, version: string, reason: string): RetryableAutoUpdateEntry | undefined { return this.guard.recordTransientFailure(target, version, reason) }
+  markVersionSkipped(target: string, version: string, reason: string): void { this.guard.markVersionSkipped(target, version, reason) }
+  clearSkippedVersion(target: string, version?: string): void { this.guard.clearSkippedVersion(target, version) }
+  clearSkippedIfReached(target: string, currentVersion: string): void { this.guard.clearIfReached(target, currentVersion) }
+  checkSwitchGuard(fromVersion: string, targetVersion: string, options?: { cooldownMs?: number; nowMs?: number }): SwitchGuardCheckResult { return this.guard.checkSwitchGuard(fromVersion, targetVersion, options) }
+  recordSwitch(fromVersion: string, targetVersion: string, nowMs?: number): { circuitOpened: boolean; circuitOpenUntil?: string } { return this.guard.recordSwitch(fromVersion, targetVersion, nowMs) }
+  resetSwitchCircuit(): void { this.guard.resetSwitchCircuit() }
+  getSwitchHistory(): SwitchHistoryEntry[] { return this.guard.getSwitchHistory() }
+  getCircuitOpenUntil(): string | undefined { return this.guard.getCircuitOpenUntil() }
+  hasActiveUpdate(target: string): boolean { return this.tracker.hasActiveUpdate(target) }
+  discardUpdate(updateId: string): void { this.tracker.discardUpdate(updateId) }
+  recordUpdate(input: { target: string; from: string; to: string; status?: UpdateRecord['status']; detail?: string }): UpdateRecord { return this.tracker.recordUpdate(input) }
+  updateRecordStatus(updateId: string, status: UpdateRecord['status'], detail?: string): UpdateRecord | undefined { return this.tracker.updateRecordStatus(updateId, status, detail) }
+  handleUpdateProgress(deviceId: string, body: BrokerEvtBody<'update.progress'>, adopt?: { from: string; to: string }): UpdateRecord | undefined { return this.tracker.handleUpdateProgress(deviceId, body, adopt) }
+  handleUpdateFailed(deviceId: string, body: BrokerEvtBody<'update.failed'>): UpdateRecord | undefined { return this.tracker.handleUpdateFailed(deviceId, body) }
+  reconcileDeviceVersion(deviceId: string, reportedVersion: string): UpdateRecord[] { return this.tracker.reconcileDeviceVersion(deviceId, reportedVersion) }
+  reapStaleUpdates(maxAgeMs = 10 * 60_000): UpdateRecord[] { return this.tracker.reapStaleUpdates(maxAgeMs) }
+  listUpdates(query?: { target?: string; status?: string; limit?: number }): UpdateRecord[] { return this.tracker.listUpdates(query) }
 }

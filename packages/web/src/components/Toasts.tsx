@@ -61,10 +61,9 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: () => void }
       )}
       <button
         type="button"
-        className="ibtn"
+        className="ib toast-close"
         aria-label="关闭提示"
         data-testid="toast-dismiss-btn"
-        style={{ padding: '2px 4px', marginLeft: 4, lineHeight: 1 }}
         onClick={onDismiss}
       >
         ×

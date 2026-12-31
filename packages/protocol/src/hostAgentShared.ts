@@ -1,7 +1,9 @@
 import { z } from 'zod'
 
 import {
+  metricsSchema,
   nonEmptyStringSchema,
+  tailnetInfoSchema,
   timestampSchema,
 } from './common.js'
 import { engineNameSchema } from './engines.js'
@@ -57,8 +59,12 @@ export const hostAgentDeviceOverviewSchema = z
     os: z.string().max(64).optional(),
     arch: z.string().max(64).optional(),
     engines: z.array(engineNameSchema).max(16).optional(),
+    tailnet: tailnetInfoSchema.optional(),
+    metrics: metricsSchema.optional(),
     supportsRemoteHost: z.boolean(),
     canDispatch: z.boolean(),
+    /** 可选：终端守护服务就绪态（false 表示 Windows pty-host 或托管 tmux 离线；省略表示未知/旧节点/非托管模式）。 */
+    terminalReady: z.boolean().optional(),
     managedProjectsCount: z.number().int().nonnegative(),
     activeTasksCount: z.number().int().nonnegative(),
     blockedDecisionsCount: z.number().int().nonnegative(),

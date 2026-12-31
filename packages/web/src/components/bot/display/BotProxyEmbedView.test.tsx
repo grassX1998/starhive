@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import type { BotUiPageDefinition } from '@starhive/protocol'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -28,6 +32,7 @@ describe('BotProxyEmbedView', () => {
 
   afterEach(() => {
     delete window.__STARHIVE_DESKTOP__
+    delete window.__STARHIVE_ANDROID__
     cleanup()
     vi.unstubAllGlobals()
   })
@@ -315,5 +320,228 @@ describe('BotProxyEmbedView', () => {
       expect(screen.getByTestId('proxy-embed-token-btn')).toHaveAttribute('data-auth-required', 'true')
       expect(screen.getByTestId('proxy-embed-token-btn')).toHaveTextContent('需 Token 授权')
     })
+
+    // Android 宿主下「新标签页打开」应通过 clientBridge 透传至 __STARHIVE_ANDROID__.openExternal
+    const androidOpenExternal = vi.fn().mockResolvedValue(true)
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: vi.fn().mockResolvedValue({ version: '0.1.0', wsBaseUrl: null, mode: 'paired' }),
+      scanQrCode: vi.fn().mockResolvedValue(null),
+      probeTailnet: vi.fn().mockResolvedValue({ checked: true, reachable: true }),
+      openExternal: androidOpenExternal,
+      checkForUpdates: vi.fn().mockResolvedValue({ status: 'idle' }),
+      installUpdate: vi.fn().mockResolvedValue(undefined),
+    }
+    fireEvent.click(screen.getByTestId('proxy-embed-open-tab-btn'))
+    expect(androidOpenExternal).toHaveBeenCalledWith('/proxy/dsh-grass-fam/')
+  })
+
+  it('supports grouped overview with batch health, generic queryAuth (?k=), de-hardcoded generic without auth, external-only fallback, Web same-origin notice and canWrite manage button', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const ALL_PAGE: BotUiPageDefinition = {
+      id: 'cluster-services',
+      title: '集群服务',
+      icon: '🌐',
+      kind: 'proxy-embed',
+      entry: 'index.html',
+      order: 0,
+      pinned: true,
+    }
+
+    fetchMock.mockImplementation(async input => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === '/api/proxy/targets') {
+        return new Response(
+          JSON.stringify({
+            targets: [
+              {
+                id: 'magpie',
+                label: 'Magpie 监控',
+                kind: 'generic',
+                mountPath: '/proxy/magpie/',
+                group: '监控',
+                icon: '📊',
+                description: '内网监控面板',
+                embedMode: 'iframe',
+                queryAuth: { param: 'k', label: '访问密钥', placeholder: '输入 Magpie 密钥' },
+                source: 'cluster',
+                resolved: true,
+              },
+              {
+                id: 'docs-static',
+                label: '内部文档',
+                kind: 'generic',
+                mountPath: '/proxy/docs-static/',
+                group: '文档',
+                embedMode: 'iframe',
+                source: 'local',
+                resolved: true,
+              },
+              {
+                id: 'spa-ext',
+                label: '外跳控制台',
+                kind: 'generic',
+                mountPath: '/proxy/spa-ext/',
+                group: '运维',
+                description: '根路径写死资源的控制台',
+                embedMode: 'external-only',
+                directUrl: 'http://100.64.0.9:9090/',
+                source: 'cluster',
+                resolved: true,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url === '/api/proxy/targets/health') {
+        return new Response(
+          JSON.stringify({
+            checkedAt: '2026-12-31T08:00:00.000Z',
+            results: [
+              { id: 'magpie', online: true, statusCode: 401, authRequired: true, latencyMs: 11, checkedAt: '2026-12-31T08:00:00.000Z' },
+              { id: 'docs-static', online: true, statusCode: 200, authRequired: false, latencyMs: 6, checkedAt: '2026-12-31T08:00:00.000Z' },
+              { id: 'spa-ext', online: true, statusCode: 200, authRequired: false, latencyMs: 15, checkedAt: '2026-12-31T08:00:00.000Z' },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.startsWith('/api/proxy/targets/') && url.endsWith('/health')) {
+        const id = url.slice('/api/proxy/targets/'.length, -'/health'.length)
+        return new Response(
+          JSON.stringify({
+            id,
+            online: true,
+            statusCode: id === 'magpie' ? 401 : 200,
+            authRequired: id === 'magpie',
+            latencyMs: 10,
+            checkedAt: '2026-12-31T08:00:00.000Z',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    const { rerender } = render(<BotProxyEmbedView botId="bot:cluster" page={ALL_PAGE} canWrite={false} />)
+
+    // Web 端同源信任提示可见，且 canWrite=false 时不展示管理按钮
+    expect(await screen.findByTestId('proxy-embed-same-origin-notice')).toHaveTextContent('Web 端内嵌页与主站同源')
+    expect(screen.queryByTestId('proxy-embed-manage-btn')).toBeNull()
+
+    // 默认选中 magpie：通用 queryAuth 按钮按自定义 label 展示，提交 ?k= 后绝不落盘
+    const authBtn = await screen.findByTestId('proxy-embed-token-btn')
+    await waitFor(() => expect(authBtn).toHaveTextContent('需访问密钥'))
+    fireEvent.click(authBtn)
+    const input = await screen.findByTestId('proxy-embed-token-input')
+    expect(input).toHaveAttribute('placeholder', '输入 Magpie 密钥')
+    fireEvent.change(input, { target: { value: 'magpie-secret-42' } })
+    fireEvent.click(screen.getByTestId('proxy-embed-token-submit'))
+    await waitFor(() => {
+      expect(screen.getByTestId('proxy-embed-iframe').getAttribute('src')).toBe('/proxy/magpie/?k=magpie-secret-42')
+    })
+    expect(JSON.stringify(window.localStorage)).not.toContain('magpie-secret-42')
+
+    // 切到未配置 queryAuth 的 generic 服务：不展示授权按钮（去 dsh 硬编码）
+    fireEvent.change(screen.getByTestId('proxy-embed-target-select'), { target: { value: 'docs-static' } })
+    await waitFor(() => {
+      expect(screen.getByTestId('proxy-embed-iframe').getAttribute('src')).toBe('/proxy/docs-static/')
+      expect(screen.queryByTestId('proxy-embed-token-btn')).toBeNull()
+    })
+
+    // 切到 external-only 服务：绝不渲染 iframe，展示外跳卡片并可打开 directUrl
+    fireEvent.change(screen.getByTestId('proxy-embed-target-select'), { target: { value: 'spa-ext' } })
+    expect(await screen.findByTestId('proxy-embed-external-only')).toBeInTheDocument()
+    expect(screen.queryByTestId('proxy-embed-iframe')).toBeNull()
+    fireEvent.click(screen.getByTestId('proxy-embed-external-open-direct'))
+    expect(openSpy).toHaveBeenCalledWith('http://100.64.0.9:9090/', '_blank', 'noopener,noreferrer')
+
+    // 切到「服务总览」：展示批量健康统计、分组导航与卡片墙
+    fireEvent.click(screen.getByTestId('proxy-embed-mode-overview'))
+    expect(await screen.findByTestId('proxy-embed-overview')).toBeInTheDocument()
+    expect(screen.getByTestId('proxy-overview-stats')).toHaveTextContent('共 3 项')
+    expect(screen.getByTestId('proxy-overview-section-监控')).toBeInTheDocument()
+    expect(screen.getByTestId('proxy-overview-section-文档')).toBeInTheDocument()
+    expect(screen.getByTestId('proxy-overview-section-运维')).toBeInTheDocument()
+
+    // 按分组筛选只保留「监控」
+    fireEvent.click(screen.getByTestId('proxy-overview-group-监控'))
+    expect(screen.getByTestId('proxy-overview-card-magpie')).toBeInTheDocument()
+    expect(screen.queryByTestId('proxy-overview-card-docs-static')).toBeNull()
+
+    // canWrite=true 时显示「管理服务」入口
+    rerender(<BotProxyEmbedView botId="bot:cluster" page={ALL_PAGE} canWrite />)
+    expect(screen.getByTestId('proxy-embed-manage-btn')).toBeInTheDocument()
+    openSpy.mockRestore()
+  })
+
+  it('keeps compact and narrow-viewport toolbar wrappable with shrinkable selects and swipe guard', async () => {
+    fetchMock.mockImplementation(async input => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === '/api/proxy/targets') {
+        return new Response(
+          JSON.stringify({
+            targets: [
+              {
+                id: 'svc-long',
+                label: '超长集群内部监控控制台实例-prod-east-01',
+                kind: 'dsh',
+                group: '生产监控集群分组',
+                mountPath: '/proxy/svc-long/',
+                resolved: true,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url === '/api/proxy/targets/health') {
+        return new Response(
+          JSON.stringify({
+            checkedAt: '2026-12-31T08:00:00.000Z',
+            results: [{ id: 'svc-long', online: true, statusCode: 200, latencyMs: 11, checkedAt: '2026-12-31T08:00:00.000Z' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url === '/api/proxy/targets/svc-long/health') {
+        return new Response(
+          JSON.stringify({ id: 'svc-long', online: true, statusCode: 200, latencyMs: 11, checkedAt: '2026-12-31T08:00:00.000Z' }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    const COMPACT_PAGE: BotUiPageDefinition = {
+      id: 'compact-services',
+      title: '集群服务',
+      icon: '🌐',
+      kind: 'proxy-embed',
+      entry: 'index.html',
+      order: 0,
+      pinned: true,
+    }
+
+    render(<BotProxyEmbedView botId="bot:compact" page={COMPACT_PAGE} canWrite compact />)
+
+    const root = await screen.findByTestId('bot-proxy-embed-compact-services')
+    expect(root).toHaveAttribute('data-compact', 'true')
+    const toolbar = screen.getByTestId('proxy-embed-toolbar')
+    expect(toolbar).toHaveAttribute('data-starhive-no-swipe', 'true')
+    expect(toolbar).toHaveAttribute('data-swipe-ignore', 'true')
+    expect(screen.getByTestId('proxy-embed-toolbar-left')).toBeInTheDocument()
+    expect(screen.getByTestId('proxy-embed-toolbar-right')).toBeInTheDocument()
+    expect(await screen.findByTestId('proxy-embed-group-select')).toBeInTheDocument()
+    expect(screen.getByTestId('proxy-embed-target-select')).toBeInTheDocument()
+
+    // CSS 契约：紧凑模式与窄屏视口允许工具栏分组折行，且下拉框支持 min-width: 0 / max-width: 100% 自适应伸缩
+    const cssPath = resolve(dirname(fileURLToPath(import.meta.url)), 'BotProxyEmbedView.module.css')
+    const css = readFileSync(cssPath, 'utf8')
+    expect(css).toMatch(/\.compact \.toolbarLeft,\s*\.compact \.toolbarRight\s*\{[^}]*flex-wrap:\s*wrap;/s)
+    expect(css).not.toMatch(/\.compact \.toolbarLeft,\s*\.compact \.toolbarRight\s*\{[^}]*overflow-x:\s*auto;/s)
+    expect(css).toMatch(/\.compact \.select\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s)
+    expect(css).toMatch(/@media \(max-width: 640px\)\s*\{[\s\S]*\.select\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s)
   })
 })

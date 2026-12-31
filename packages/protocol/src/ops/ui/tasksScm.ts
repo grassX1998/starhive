@@ -55,6 +55,8 @@ import {
   taskExecuteStagingDraftsResponseSchema,
   taskPromoteWorkspaceBodySchema,
   taskPromoteWorkspaceResponseSchema,
+  taskRespondPromotionBodySchema,
+  taskRespondPromotionResponseSchema,
   taskReopenBodySchema,
   taskReopenResponseSchema,
   taskSetIntentBodySchema,
@@ -102,6 +104,7 @@ export const uiTaskReopenBodySchema = withDeviceIdChat(taskReopenBodySchema)
 export const uiTaskSetIntentBodySchema = withDeviceIdChat(taskSetIntentBodySchema)
 export const uiTaskSetRecyclePolicyBodySchema = withDeviceIdChat(taskSetRecyclePolicyBodySchema)
 export const uiTaskPromoteWorkspaceBodySchema = withDeviceIdChat(taskPromoteWorkspaceBodySchema)
+export const uiTaskRespondPromotionBodySchema = withDeviceIdChat(taskRespondPromotionBodySchema)
 export const uiTaskExecuteStagingDraftsBodySchema = withDeviceIdChat(taskExecuteStagingDraftsBodySchema)
 export const uiTaskSetupProgressBodySchema = withDeviceId(taskSetupProgressBodySchema)
 export const uiTaskRefreshRemoteBodySchema = withDeviceId(taskRefreshRemoteBodySchema)
@@ -220,6 +223,12 @@ export const uiTasksScmOps = {
     direction: 'browser->gateway',
     body: uiTaskPromoteWorkspaceBodySchema,
     response: taskPromoteWorkspaceResponseSchema,
+  },
+  'task.respondPromotion': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskRespondPromotionBodySchema,
+    response: taskRespondPromotionResponseSchema,
   },
   'task.executeStagingDrafts': {
     kind: 'req',

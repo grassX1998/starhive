@@ -8,14 +8,22 @@ import { TmuxSessionNotFoundError } from '../../tmux.js'
 import { ChatOpError } from '../errors.js'
 import {
   listChatMetas,
-  patchChatMeta,
   readChatMeta,
   withChatMetaLock,
   type ChatMeta,
 } from '../log.js'
+import {
+  disposeChatRuntimeFromContext,
+  patchChatMetaAndInvalidate,
+} from './runtimeLifecycle.js'
 import { archiveNonWorktreeTask } from './taskArchiveNonGit.js'
-import { archiveOrchestratorTask } from './taskArchiveOrchestrator.js'
+import {
+  archiveOrchestratorTask,
+  checkActiveManagedMissionArchiveBlock,
+} from './taskArchiveOrchestrator.js'
 import { recordArchivedFindingDismissal } from './taskGovernance.js'
+import { runWithChatLifecycleLock, runWithCwdLock } from './taskLifecycleGuard.js'
+import { cleanupWorktreeOrphans } from './worktreeCleanup.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 const SUBTASK_ARCHIVE_RPC_TIMEOUT_MS = 20_000
@@ -27,6 +35,7 @@ export interface TaskArchiveInternalInput {
   forceSubtasks?: boolean
   archiveChildren?: boolean
   forceChildren?: boolean
+  archiveOwnerPlan?: boolean
   keepBranch?: boolean
   rollbackChanges?: boolean
   dismissFindingPermanently?: boolean
@@ -207,11 +216,10 @@ export async function persistArchivedSubtaskSnapshots(
       }
     })
     if (changed) {
-      await patchChatMeta(ctx.root, parentChatId, {
+      await patchChatMetaAndInvalidate(ctx, parentChatId, {
         subtasks: nextSubtasks,
         updatedAt: stamp,
       })
-      ctx.listSummaryCache.delete(parentChatId)
     }
   })
 }
@@ -246,11 +254,10 @@ async function syncArchivedSubtaskToParent(
         }
       })
       if (changed) {
-        await patchChatMeta(ctx.root, parentRef.chatId, {
+        await patchChatMetaAndInvalidate(ctx, parentRef.chatId, {
           subtasks: nextSubtasks,
           updatedAt: stamp,
         })
-        ctx.listSummaryCache.delete(parentMeta.chatId)
       }
     })
   } catch (error) {
@@ -266,35 +273,37 @@ export async function archiveTaskInternal(
   input: TaskArchiveInternalInput,
 ): Promise<TaskArchiveResponse> {
   const { ctx, closeChatInternal } = deps
-  const { root, logger, now, notifyChatsChanged, listSummaryCache } = ctx
-  const meta = await ctx.requireMeta(input.chatId)
-  if (meta.kind !== 'task') {
-    throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
-  }
-  if (meta.taskKind === 'orchestrator') {
-    return archiveOrchestratorTask(deps, input, childInput =>
-      archiveTaskInternal(deps, childInput),
-    )
-  }
-  if (meta.worktree === undefined) {
-    if (meta.workspace === undefined) {
+  const { root, logger, now, notifyChatsChanged } = ctx
+  return runWithChatLifecycleLock(ctx, input.chatId, async (): Promise<TaskArchiveResponse> => {
+    const meta = await ctx.requireMeta(input.chatId)
+    if (meta.kind !== 'task') {
       throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
     }
-    return archiveNonWorktreeTask(deps, input, archiveLinkedSubtasks, syncArchivedSubtaskToParent)
-  }
-  if (ctx.git === undefined) {
-    throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
-  }
-  const git = ctx.git
-  const worktreePath = meta.worktree.path
+    if (meta.taskKind === 'orchestrator') {
+      return archiveOrchestratorTask(deps, input, childInput =>
+        archiveTaskInternal(deps, childInput),
+      )
+    }
+    if (meta.worktree === undefined) {
+      if (meta.workspace === undefined) {
+        throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
+      }
+      return archiveNonWorktreeTask(deps, input, archiveLinkedSubtasks, syncArchivedSubtaskToParent)
+    }
+    if (ctx.git === undefined) {
+      throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
+    }
+    const git = ctx.git
+    const worktreePath = meta.worktree.path
 
-  return ctx.withCwdLock(worktreePath, async (): Promise<TaskArchiveResponse> => {
+    return runWithCwdLock(ctx, worktreePath, async (): Promise<TaskArchiveResponse> => {
     const latest = await ctx.requireMeta(input.chatId)
     const wt = latest.worktree
     if (latest.kind !== 'task' || wt === undefined) {
       throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
     }
     if (latest.archived === true) {
+      await disposeChatRuntimeFromContext(ctx, latest.chatId, true)
       const cleaned = wt.cleanedAt !== undefined
       return {
         archived: true,
@@ -326,6 +335,13 @@ export async function archiveTaskInternal(
       if (refreshed?.worktree !== undefined) {
         activeLatest = refreshed
         activeWt = refreshed.worktree
+      }
+    }
+
+    if (input.force !== true) {
+      const missionBlocked = await checkActiveManagedMissionArchiveBlock(root, activeLatest)
+      if (missionBlocked !== null) {
+        return { archived: false, blocked: missionBlocked }
       }
     }
 
@@ -461,6 +477,15 @@ export async function archiveTaskInternal(
           }
         }
 
+        await cleanupWorktreeOrphans({
+          worktreePath: normalizedWtPath,
+          logger,
+        }).catch(error => {
+          logger.warn(
+            `worktree orphan cleanup failed for ${normalizedWtPath}: ${(error as Error).message}`,
+          )
+        })
+
         const forceCleanup = input.force === true || remoteMerged || isDetachedReadonly
         await git.worktreeRemove({
           root: projectRoot,
@@ -551,9 +576,9 @@ export async function archiveTaskInternal(
           }
         })
       }
-      return (await patchChatMeta(root, current.chatId, patch)) ?? { ...current, ...patch }
+      return (await patchChatMetaAndInvalidate(ctx, current.chatId, patch)) ?? { ...current, ...patch }
     })
-    listSummaryCache.delete(latest.chatId)
+    await disposeChatRuntimeFromContext(ctx, latest.chatId, true)
 
     await syncArchivedSubtaskToParent(ctx, afterClose, reason, stamp)
     recordArchivedFindingDismissal(root, afterClose, input, stamp)
@@ -571,5 +596,6 @@ export async function archiveTaskInternal(
         ...(branchKept ? { branchKept: true } : {}),
       },
     }
+  })
   })
 }

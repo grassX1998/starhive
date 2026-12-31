@@ -7,7 +7,6 @@ import {
   MAX_SUBTASKS_PER_TASK,
   defaultChatModeFor,
   isChatModeFor,
-  isSystemEngine,
   subtaskArchiveBodySchema,
   subtaskCreateBodySchema,
   subtaskDetailBodySchema,
@@ -31,16 +30,19 @@ import { ChatOpError } from '../errors.js'
 import {
   buildChatSummary,
   ensureChatDir,
-  ensureOpencodeFamilyDir,
   listChatMetas,
   loadChatState,
-  patchChatMeta,
   readChatMeta,
   removeChatFiles,
   withChatMetaLock,
-  writeChatMeta,
   type ChatMeta,
 } from '../log.js'
+import {
+  disposeChatRuntimeFromContext,
+  invalidateSummaryAndNotify,
+  patchChatMetaAndInvalidate,
+  writeChatMetaAndInvalidate,
+} from './runtimeLifecycle.js'
 import {
   enrichRuntimeWithSubtaskIpc,
   resolveDefaultSubtaskBaseRef,
@@ -82,7 +84,7 @@ export function createSubtaskOpHandlers(
   ctx: ChatManagerOpsContext,
   deps: SubtaskOpDeps = {},
 ): SubtaskOpHandlers {
-  const { root, now, notifyChatsChanged, listSummaryCache } = ctx
+  const { root, now, notifyChatsChanged } = ctx
   const inFlightCreates = new Map<string, Promise<SubtaskCreateResponse>>()
 
   function assertSubtaskOwner(meta: ChatMeta, parentNodeId: string, parentChatId: string): void {
@@ -108,9 +110,6 @@ export function createSubtaskOpHandlers(
     const input = parsed.data
     if (!(CHAT_ENGINES as readonly string[]).includes(input.engine)) {
       throw new ChatOpError('BAD_REQUEST', 'invalid subtask.create engine')
-    }
-    if (isSystemEngine(input.engine) && !ctx.systemEnginesAllowed()) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${input.engine} 需要协商 engines.v2`)
     }
     if (ctx.git === undefined && input.workspaceMode === 'worktree') {
       throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
@@ -242,6 +241,11 @@ export function createSubtaskOpHandlers(
               }
             : {}),
           workspace,
+          orchestrator: {
+            deviceId: input.parent.nodeId,
+            hostId: `subtask:${input.parent.chatId}`,
+            boundAt: stamp,
+          },
           parentTask: {
             linkId: input.linkId,
             parent: input.parent,
@@ -259,14 +263,10 @@ export function createSubtaskOpHandlers(
           baseSeq: 0,
           hostInstances: [],
           pendingNativeConfirms: [],
-          ...(input.engine === 'opencode' ? { familyRoot: chatId } : {}),
         }
 
         await ensureChatDir(root, chatId)
-        if (input.engine === 'opencode') {
-          await ensureOpencodeFamilyDir(root, chatId)
-        }
-        await writeChatMeta(root, meta)
+        await writeChatMetaAndInvalidate(ctx, meta)
         await ctx.ensureHost(chatId)
 
         const subtaskNotice =
@@ -282,8 +282,7 @@ export function createSubtaskOpHandlers(
           clientProto: 3,
         })
 
-        listSummaryCache.delete(chatId)
-        notifyChatsChanged()
+        invalidateSummaryAndNotify(ctx, chatId)
 
         return {
           linkId: input.linkId,
@@ -298,12 +297,8 @@ export function createSubtaskOpHandlers(
           const runtime = ctx.runtimes.get(createdChatId)
           if (runtime !== undefined) runtime.stopping = true
           await ctx.launcher.stop(createdChatId).catch(() => undefined)
-          if (runtime !== undefined) {
-            await ctx.closeServer(runtime, true).catch(() => undefined)
-            ctx.runtimes.delete(createdChatId)
-          }
+          await disposeChatRuntimeFromContext(ctx, createdChatId, true)
           await removeChatFiles(root, createdChatId).catch(() => undefined)
-          listSummaryCache.delete(createdChatId)
           notifyChatsChanged()
         }
         if (createdWorktree !== null) {
@@ -386,7 +381,7 @@ export function createSubtaskOpHandlers(
         error instanceof ChatOpError &&
         error.code === 'UNSUPPORTED_BY_DEVICE'
       ) {
-        // 不支持 steer 的引擎（如 Claude）自动回退为 queue，并在返回体明确告知实际投递策略。
+        // 不支持 steer 的引擎自动回退为 queue，并在返回体明确告知实际投递策略。
         effectiveDelivery = 'queue'
         sendRes = await sendToHost(effectiveDelivery)
       } else {
@@ -394,8 +389,7 @@ export function createSubtaskOpHandlers(
       }
     }
 
-    listSummaryCache.delete(meta.chatId)
-    notifyChatsChanged()
+    invalidateSummaryAndNotify(ctx, meta.chatId)
     const finalDelivery = sendRes?.delivery ?? effectiveDelivery
     if (finalDelivery === undefined) {
       return { dispatched: true }
@@ -439,8 +433,7 @@ export function createSubtaskOpHandlers(
       await ctx.requestHost(runtime, 'interrupt', { chatId: meta.chatId })
     }
     await ctx.onChatInterrupt?.(meta.chatId)
-    listSummaryCache.delete(meta.chatId)
-    notifyChatsChanged()
+    invalidateSummaryAndNotify(ctx, meta.chatId)
 
     const { state: afterState } = await loadChatState(root, meta)
     return {
@@ -580,7 +573,7 @@ export function createSubtaskOpHandlers(
       }
       const updatedAt = now().toISOString()
       const updated =
-        (await patchChatMeta(root, parentChatId, {
+        (await patchChatMetaAndInvalidate(ctx, parentChatId, {
           subtasks: nextSubtasks,
           updatedAt,
         })) ?? {
@@ -588,7 +581,6 @@ export function createSubtaskOpHandlers(
           subtasks: nextSubtasks,
           updatedAt,
         }
-      listSummaryCache.delete(parentChatId)
       notifyChatsChanged()
       return updated
     })
@@ -617,11 +609,10 @@ export function createSubtaskOpHandlers(
         }
       })
       if (!changed) return
-      await patchChatMeta(root, parentChatId, {
+      await patchChatMetaAndInvalidate(ctx, parentChatId, {
         subtasks: nextSubtasks,
         updatedAt: stamp,
       })
-      listSummaryCache.delete(parentChatId)
       notifyChatsChanged()
     })
   }

@@ -1,5 +1,7 @@
 import { join, resolve } from 'node:path'
 
+import type { SudoRemoteProfile } from '@starhive/protocol'
+
 import type { Logger } from '../log.js'
 import { sendControlCommand } from '../mesh/controlSocket.js'
 import {
@@ -15,7 +17,7 @@ function resolveCliRoot(rootArg?: string): string {
   return resolve(rootArg ?? process.env['STARHIVE_ROOT'] ?? DEFAULT_ROOT)
 }
 
-/** 运行 `starhive-broker sudod [--socket <path>] [--uid <n>] [--gid <n>]`。 */
+/** 运行 `starhive-broker sudod [--socket <path>] [--uid <n>] [--gid <n>] [--policy <path>] [--audit <path>] [--auth-token-file <path>] [--broker-root <dir>] [--broker-home <dir>]`。 */
 export async function runSudodCommand(
   argv: string[],
   logger: Logger,
@@ -23,6 +25,11 @@ export async function runSudodCommand(
   let socketPath: string | undefined
   let allowedUid: number | undefined
   let allowedGid: number | undefined
+  let policyPath: string | undefined
+  let auditPath: string | undefined
+  let authTokenPath: string | undefined
+  let brokerRoot: string | undefined
+  let brokerHome: string | undefined
 
   for (let i = 1; i < argv.length; i += 1) {
     const a = argv[i]
@@ -32,6 +39,16 @@ export async function runSudodCommand(
       allowedUid = Number.parseInt(argv[++i]!, 10)
     } else if (a === '--gid' && argv[i + 1] !== undefined) {
       allowedGid = Number.parseInt(argv[++i]!, 10)
+    } else if (a === '--policy' && argv[i + 1] !== undefined) {
+      policyPath = argv[++i]
+    } else if (a === '--audit' && argv[i + 1] !== undefined) {
+      auditPath = argv[++i]
+    } else if (a === '--auth-token-file' && argv[i + 1] !== undefined) {
+      authTokenPath = argv[++i]
+    } else if (a === '--broker-root' && argv[i + 1] !== undefined) {
+      brokerRoot = argv[++i]
+    } else if (a === '--broker-home' && argv[i + 1] !== undefined) {
+      brokerHome = argv[++i]
     } else {
       logger.error(`sudod: 未知参数 ${a ?? ''}`)
       return 2
@@ -42,6 +59,11 @@ export async function runSudodCommand(
     socketPath: resolveSudodSocketPath(socketPath),
     ...(allowedUid !== undefined && Number.isFinite(allowedUid) ? { allowedUid } : {}),
     ...(allowedGid !== undefined && Number.isFinite(allowedGid) ? { allowedGid } : {}),
+    ...(policyPath !== undefined ? { policyPath } : {}),
+    ...(auditPath !== undefined ? { auditPath } : {}),
+    ...(authTokenPath !== undefined ? { authTokenPath } : {}),
+    ...(brokerRoot !== undefined ? { brokerRoot } : {}),
+    ...(brokerHome !== undefined ? { brokerHome } : {}),
     logger,
   })
   logger.info(`starhive-sudod listening on ${handle.socketPath}`)
@@ -74,7 +96,7 @@ export async function runSudoCommand(
         '  starhive-broker sudo exec [--node <id|host>] [--cwd <dir>] [--timeout <sec>] [--reason <text>] [--json] [--root <dir>] -- <cmd> [args...]',
         '  starhive-broker sudo exec [--node <id|host>] --shell "<script>" [--cwd <dir>] [--timeout <sec>] [--reason <text>] [--json] [--root <dir>]',
         '  starhive-broker sudo audit [--node <id|host>] [--limit <n>] [--root <dir>]',
-        '  sudo starhive-broker sudo setup [--local-only] [--backend auto|sudod|sudoers] [--socket <path>] [--user <user>] [--dry-run] [--root <dir>]',
+        '  sudo starhive-broker sudo setup [--allow-remote --remote-profile readonly-diag|service-ops|custom [--remote-service <unit>...]] [--local-only] [--backend auto|sudod|sudoers] [--socket <path>] [--user <user>] [--dry-run] [--root <dir>]',
         '  sudo starhive-broker sudo uninstall [--user <user>] [--dry-run] [--root <dir>]',
         '',
       ].join('\n'),
@@ -90,7 +112,10 @@ export async function runSudoCommand(
   let shell: string | undefined
   let limit: number | undefined
   let asJson = false
+  let allowRemote = false
   let localOnly = false
+  let remoteProfile: SudoRemoteProfile | undefined
+  const remoteAllowedServices: string[] = []
   let dryRun = false
   let backend: 'auto' | 'sudod' | 'sudoers' = 'auto'
   let socketPath: string | undefined
@@ -111,8 +136,22 @@ export async function runSudoCommand(
     else if (a === '--shell' && argv[i + 1] !== undefined) shell = argv[++i]
     else if (a === '--limit' && argv[i + 1] !== undefined) limit = Number(argv[++i])
     else if (a === '--json') asJson = true
+    else if (a === '--allow-remote') allowRemote = true
     else if (a === '--local-only') localOnly = true
-    else if (a === '--dry-run') dryRun = true
+    else if (a === '--remote-profile' && argv[i + 1] !== undefined) {
+      const val = argv[++i]
+      if (val === 'none' || val === 'readonly-diag' || val === 'service-ops' || val === 'custom') {
+        remoteProfile = val
+      } else {
+        logger.error(`sudo setup: 无效的 --remote-profile 值 "${val ?? ''}"`)
+        return 2
+      }
+    } else if (a === '--remote-service' && argv[i + 1] !== undefined) {
+      const raw = argv[++i] ?? ''
+      for (const item of raw.split(',').map(s => s.trim()).filter(Boolean)) {
+        remoteAllowedServices.push(item)
+      }
+    } else if (a === '--dry-run') dryRun = true
     else if (a === '--socket' && argv[i + 1] !== undefined) socketPath = argv[++i]
     else if (a === '--user' && argv[i + 1] !== undefined) targetUser = argv[++i]
     else if (a === '--backend' && argv[i + 1] !== undefined) {
@@ -140,7 +179,10 @@ export async function runSudoCommand(
         root,
         entryPath,
         backend,
+        allowRemote,
         localOnly,
+        ...(remoteProfile !== undefined ? { remoteProfile } : {}),
+        ...(remoteAllowedServices.length > 0 ? { remoteAllowedServices } : {}),
         dryRun,
         ...(socketPath !== undefined ? { socketPath } : {}),
         ...(targetUser !== undefined ? { targetUser } : {}),
@@ -195,7 +237,7 @@ export async function runSudoCommand(
           return 0
         } catch {
           const svc = new SudoService({ root, logger })
-          stdout.write(`${JSON.stringify(svc.listAudit(limit), null, 2)}\n`)
+          stdout.write(`${JSON.stringify(await svc.listAudit(limit), null, 2)}\n`)
           return 0
         }
       }

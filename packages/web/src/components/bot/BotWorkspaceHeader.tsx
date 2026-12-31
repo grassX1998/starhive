@@ -60,7 +60,7 @@ export function BotWorkspaceHeader(props: BotWorkspaceHeaderProps): ReactNode {
           {!sidebarVisible ? (
             <button
               type="button"
-              className="ibtn"
+              className="ib"
               aria-label="展开侧栏"
               onClick={onShowSidebar}
             >
@@ -143,7 +143,7 @@ export function BotWorkspaceHeader(props: BotWorkspaceHeaderProps): ReactNode {
       ) : null}
 
       {narrow ? (
-        <div className="seg" role="tablist" aria-label="Scenario Bot 工作区视图">
+        <div className="seg" role="tablist" aria-label="场景助手工作区视图">
           <button
             type="button"
             role="tab"
