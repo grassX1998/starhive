@@ -93,6 +93,10 @@ export interface ChatManagerSink {
 export interface ChatManagerOptions {
   root: string
   home: string
+  /** 额外受保护的敏感根目录（除默认系统敏感目录与 `<root>/state` 外）。 */
+  deniedRoots?: readonly string[]
+  /** 显式豁免的受控子目录白名单（除 `<root>/state/device-workspace` 外）。 */
+  allowedRoots?: readonly string[]
   runtimeProvider: AgentRuntimeProvider
   launcher: AgentHostLauncher
   sink: ChatManagerSink
@@ -305,6 +309,8 @@ export interface CachedListSummary {
 
 export interface ChatManagerOpsContext {
   root: string
+  home?: string
+  deniedRoots?: readonly string[]
   logger: Logger
   now: () => Date
   sink: ChatManagerSink
@@ -351,6 +357,8 @@ export interface ChatManagerOpsContext {
   notifyChatsChanged: () => void
   runtimes: Map<string, ChatRuntime>
   listSummaryCache: Map<string, CachedListSummary>
+  withChatLifecycleLock?: <T>(chatId: string, action: () => Promise<T>) => Promise<T>
+  inFlightTaskMutations?: Set<string>
   withCwdLock: <T>(cwd: string, action: () => Promise<T>) => Promise<T>
   runtimeFor: (chatId: string) => ChatRuntime
   resolveChatCwd: (cwd: string) => Promise<string>

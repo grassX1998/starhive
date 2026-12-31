@@ -9,6 +9,8 @@ import {
   normalizeHttpHeaders,
 } from '../shared/httpProxy.js'
 import {
+  abortErrorOf,
+  bindAbortSignal,
   BrokerReleaseHttpError,
   buildCandidateProxyRoutes,
   redactProxyPassword,
@@ -132,6 +134,7 @@ async function performSingleGet(
   route: ResolvedProxyRoute,
   connectTimeoutOverrideMs?: number,
 ): Promise<BrokerReleaseHttpResponse> {
+  if (req.signal?.aborted) throw abortErrorOf(req.signal)
   const parsed = new URL(req.url)
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`unsupported URL protocol: ${parsed.protocol}`)
@@ -154,6 +157,10 @@ async function performSingleGet(
         : Math.min(idleTimeoutMs, deadline - Date.now()),
     )
     const rawSocket = await connectViaProxy(proxyUrl, parsed.hostname, targetPort, connectBudget)
+    if (req.signal?.aborted) {
+      rawSocket.destroy()
+      throw abortErrorOf(req.signal)
+    }
     const remainingAfterConnect = deadline - Date.now()
     if (remainingAfterConnect <= 0) {
       rawSocket.destroy()
@@ -179,6 +186,7 @@ async function performSingleGet(
     return new Promise<BrokerReleaseHttpResponse>((resolvePromise, rejectPromise) => {
       let settled = false
       let request: http.ClientRequest | null = null
+      let unbindAbort = (): void => undefined
       const timers = createRequestTimers()
 
       const cleanupSockets = (): void => {
@@ -190,6 +198,7 @@ async function performSingleGet(
       const fail = (err: Error, timedOut = false, reportedTimeoutMs = totalTimeoutMs): void => {
         if (settled) return
         settled = true
+        unbindAbort()
         timers.clear()
         if (request !== null && !request.destroyed) request.destroy()
         cleanupSockets()
@@ -212,6 +221,7 @@ async function performSingleGet(
       const succeed = (result: BrokerReleaseHttpResponse): void => {
         if (settled) return
         settled = true
+        unbindAbort()
         timers.clear()
         cleanupSockets()
         resolvePromise(result)
@@ -267,6 +277,7 @@ async function performSingleGet(
         )
         request.on('error', err => fail(err))
         request.end()
+        unbindAbort = bindAbortSignal(req.signal, err => fail(err))
       } catch (err) {
         fail(err instanceof Error ? err : new Error(String(err)))
       }
@@ -278,11 +289,13 @@ async function performSingleGet(
     let settled = false
     let receivedResponse = false
     let request: http.ClientRequest | null = null
+    let unbindAbort = (): void => undefined
     const timers = createRequestTimers()
 
     const fail = (err: Error, timedOut = false, reportedTimeoutMs = totalTimeoutMs): void => {
       if (settled) return
       settled = true
+      unbindAbort()
       timers.clear()
       if (request !== null && !request.destroyed) request.destroy()
       if (err instanceof ProxyTransportError || err instanceof BrokerReleaseHttpError) {
@@ -304,6 +317,7 @@ async function performSingleGet(
     const succeed = (result: BrokerReleaseHttpResponse): void => {
       if (settled) return
       settled = true
+      unbindAbort()
       timers.clear()
       resolvePromise(result)
     }
@@ -389,6 +403,7 @@ async function performSingleGet(
       )
     })
     request.end()
+    unbindAbort = bindAbortSignal(req.signal, err => fail(err))
   })
 }
 
@@ -427,10 +442,19 @@ function isProxyFallbackTrigger(error: unknown): boolean {
   return false
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise(resolve => {
-    const timer = setTimeout(resolve, ms)
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortErrorOf(signal))
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(abortErrorOf(signal!))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
     timer.unref?.()
+    signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
 
@@ -448,6 +472,7 @@ async function fetchBrokerReleaseHttpOnce(
   let firstProxyErrorMessage: string | undefined
 
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
+    if (req.signal?.aborted) throw abortErrorOf(req.signal)
     const allRoutes = await buildCandidateProxyRoutes(
       currentUrl,
       explicitProxy,
@@ -462,6 +487,7 @@ async function fetchBrokerReleaseHttpOnce(
 
     let response: BrokerReleaseHttpResponse | undefined
     for (let i = 0; i < routes.length; i += 1) {
+      if (req.signal?.aborted) throw abortErrorOf(req.signal)
       const route = routes[i]!
       const hasNextRoute = i < routes.length - 1
       const connectOverrideMs =
@@ -493,6 +519,7 @@ async function fetchBrokerReleaseHttpOnce(
         response = res
         break
       } catch (error) {
+        if (req.signal?.aborted) throw abortErrorOf(req.signal)
         if (
           route.proxyUrl !== undefined &&
           allowProxyFallback &&
@@ -588,18 +615,20 @@ export async function fetchBrokerReleaseHttp(
   let attempt = 0
 
   for (;;) {
+    if (req.signal?.aborted) throw abortErrorOf(req.signal)
     try {
       const response = await fetchBrokerReleaseHttpOnce(req)
-      if (attempt < maxRetries && RETRYABLE_STATUS_CODES.has(response.status)) {
+      if (!req.signal?.aborted && attempt < maxRetries && RETRYABLE_STATUS_CODES.has(response.status)) {
         attempt += 1
-        await delay(baseDelayMs * 2 ** (attempt - 1))
+        await delay(baseDelayMs * 2 ** (attempt - 1), req.signal)
         continue
       }
       return response
     } catch (error) {
+      if (req.signal?.aborted) throw abortErrorOf(req.signal)
       if (attempt < maxRetries && isRetryableError(error)) {
         attempt += 1
-        await delay(baseDelayMs * 2 ** (attempt - 1))
+        await delay(baseDelayMs * 2 ** (attempt - 1), req.signal)
         continue
       }
       throw error

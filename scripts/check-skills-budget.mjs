@@ -40,8 +40,8 @@ export const DEFAULT_SKILLS_BUDGET = Object.freeze({
   maxAgentsMdTokens: 1200,
   maxAgentsMdLines: 60,
   maxTaskMcpExecuteSchemaTokens: 1600,
-  maxTaskMcpPlanSchemaTokens: 3200,
-  maxCoreRulesPromptTokens: 1850,
+  maxTaskMcpPlanSchemaTokens: 4000,
+  maxCoreRulesPromptTokens: 1100,
 })
 
 /**

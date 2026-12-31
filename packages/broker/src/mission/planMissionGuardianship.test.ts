@@ -21,7 +21,7 @@ const NOW = '2026-12-15T12:00:00.000Z'
 function makeMeta(chatId: string, overrides: Partial<ChatMeta> = {}): ChatMeta {
   return {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/repo/starhive',
     mode: 'bypassPermissions',
     title: `Task ${chatId}`,
@@ -274,7 +274,35 @@ describe('PR 3 · Plan Task 监护闭环、通知去重与动态改图', () => {
         hostNotices.push(payload)
       },
     })
+    // s1 跳过但 s2 merged 且终态 __verify__ PASS：走 0-Token 自动安全回收（方案 A 延迟收口汇报，不唤醒 Plan 烧 Token）
     expect(completedRoute).toEqual({
+      notifiedOwnerPlan: false,
+      notifiedHostAgent: false,
+      fallbackToHostAgent: false,
+      deferredToAutoRecycle: true,
+    })
+    expect(planNotices).toHaveLength(0)
+    expect(hostNotices).toHaveLength(0)
+
+    // 未通过自动回收资格的 completed（如显式跳过自动验收 verificationPolicy.mode === 'skip'）：立即唤醒 Plan 验收并通知 HostAgent 人工复核
+    const manualReviewEv = {
+      ...completedEv!,
+      ledger: {
+        ...completedEv!.ledger!,
+        verificationPolicy: { mode: 'skip' as const, skipReason: '需人工复核跳过项' },
+      },
+    }
+    const manualRoute = await routeMissionNotification(manualReviewEv, {
+      brokerRoot: root,
+      deliverToOwnerPlan: async (id, text) => {
+        planNotices.push({ planChatId: id, text })
+        return true
+      },
+      deliverToHostAgent: payload => {
+        hostNotices.push(payload)
+      },
+    })
+    expect(manualRoute).toEqual({
       notifiedOwnerPlan: true,
       notifiedHostAgent: true,
       fallbackToHostAgent: false,
@@ -282,6 +310,7 @@ describe('PR 3 · Plan Task 监护闭环、通知去重与动态改图', () => {
     expect(planNotices[0]!.text).toContain('[Starhive Mission 监护通知 · 全部阶段已完成待验收]')
     expect(planNotices[0]!.text).toContain('PR：#402 (merged)')
     expect(hostNotices).toHaveLength(1)
+    expect(hostNotices[0]!.summary).toContain('含跳过/未启用自动归档，请人工复核后再决定是否归档')
 
     // 3. 无 ownerPlanChatId 的普通 Mission 暂停仍直达 HostAgent，且 HostAgent 拥有全局列表与 pause/cancel 总控权
     const botMission = await service.createMission({
@@ -550,6 +579,15 @@ describe('PR 3 · Plan Task 监护闭环、通知去重与动态改图', () => {
     })) as { ok: boolean; phase: string }
     expect(resumed.ok).toBe(true)
     expect(resumed.phase).toBe('running')
+
+    // 7. running 态下 Owner Plan Task 可调用 rerun_verify 原子重置验收阶段
+    const rerun = (await callSubtaskIpc(ipc.socketPath, ownerToken, 'control_mission', {
+      action: 'rerun_verify',
+      reason: '外部修复 PR 已合入，重跑验收',
+    })) as { ok: boolean; action: string; phase: string }
+    expect(rerun.ok).toBe(true)
+    expect(rerun.action).toBe('rerun_verify')
+    expect(rerun.phase).toBe('running')
   })
 
   it('skips waking ownerPlanChatId on fully-completed auto-recyclable mission (0-Token) while still notifying HostAgent', async () => {
@@ -601,12 +639,14 @@ describe('PR 3 · Plan Task 监护闭环、通知去重与动态改图', () => {
       deliverToOwnerPlan,
       deliverToHostAgent,
     })
+    // 方案 A：合格自动回收的完成 Mission T+0s 静默进入宽限期队列，由 onAutoArchived 收口后统一汇报 1 次
     expect(route).toEqual({
       notifiedOwnerPlan: false,
-      notifiedHostAgent: true,
+      notifiedHostAgent: false,
       fallbackToHostAgent: false,
+      deferredToAutoRecycle: true,
     })
     expect(deliverToOwnerPlan).not.toHaveBeenCalled()
-    expect(deliverToHostAgent).toHaveBeenCalledTimes(1)
+    expect(deliverToHostAgent).not.toHaveBeenCalled()
   })
 })

@@ -638,4 +638,183 @@ describe('streamHostLlm', () => {
       { role: 'user', content: '本轮动态状态板与新提问' },
     ])
   })
+
+  it.each([
+    ['prompt_tokens_details.cached_tokens', { prompt_tokens: 1000, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 700 }, cached_tokens: 500 }, 700],
+    ['prompt_cache_hit_tokens', { prompt_tokens: 1000, completion_tokens: 20, prompt_cache_hit_tokens: 600, cached_tokens: 500 }, 600],
+    ['usage.cached_tokens', { prompt_tokens: 1000, completion_tokens: 20, cached_tokens: 500, cache_read_input_tokens: 400 }, 500],
+    ['usage.cache_read_input_tokens', { prompt_tokens: 1000, completion_tokens: 20, cache_read_input_tokens: 400 }, 400],
+  ])('openai-chat 缓存命中字段兜底解析（%s）', async (_label, usagePayload, expectedCached) => {
+    const mockFetch: typeof fetch = async () =>
+      sseResponse([
+        'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n',
+        `data: {"choices":[],"usage":${JSON.stringify(usagePayload)}}\n\n`,
+        'data: [DONE]\n\n',
+      ])
+    const route: ResolvedHostLlmRoute = {
+      providerId: 'openai-compat',
+      providerName: 'OpenAI Compat',
+      model: 'gpt-compat',
+      protocol: 'openai-chat',
+      endpointUrl: 'https://compat.example/v1/chat/completions',
+      apiKey: 'sk-test-compat',
+    }
+    const res = await streamHostLlm(
+      route,
+      { systemPrefix: 'SYS', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+      mockFetch,
+    )
+    expect(res.usage).toEqual({
+      inputTokens: 1000,
+      outputTokens: 20,
+      cacheReadTokens: expectedCached,
+    })
+  })
+
+  it('显式声明双协议 tool_choice: auto、支持 omitToolCacheControl 逃生，并采集 SSE responseModel/responseId 与诊断响应头', async () => {
+    const capturedBodies: Array<Record<string, unknown>> = []
+    const capturedHeaders: Array<Record<string, string>> = []
+    const tools = [
+      { name: 'list_tasks', description: 'list', inputSchema: { type: 'object' } },
+      { name: 'get_task_detail', description: 'detail', inputSchema: { type: 'object' } },
+    ]
+
+    const anthropicRoute: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/main',
+      protocol: 'anthropic-messages',
+      endpointUrl: 'https://magpie.example/v1/messages',
+      apiKey: 'sk-ant-key',
+    }
+    const anthropicFetch: typeof fetch = async (_url, init) => {
+      capturedBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+      capturedHeaders.push(Object.fromEntries(new Headers(init?.headers).entries()))
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const enc = new TextEncoder()
+          controller.enqueue(
+            enc.encode(
+              'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_ant_1","model":"claude-3-7-sonnet","usage":{"input_tokens":10}}}\n\n',
+            ),
+          )
+          controller.enqueue(
+            enc.encode(
+              'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}\n\n',
+            ),
+          )
+          controller.close()
+        },
+      })
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          'content-type': 'text/event-stream',
+          'x-request-id': 'gw-ant-req-1',
+          'set-cookie': 'secret=1',
+        },
+      })
+    }
+
+    // 1. 常规 Anthropic 请求：显式 tool_choice={type:'auto'}，末尾工具带 cache_control
+    const antRes1 = await streamHostLlm(
+      anthropicRoute,
+      {
+        systemPrefix: 'SYS',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools,
+        clientRequestId: 'sh_ant_1',
+      },
+      anthropicFetch,
+    )
+    expect(capturedBodies[0]?.tool_choice).toEqual({ type: 'auto' })
+    const antTools1 = capturedBodies[0]?.tools as Array<Record<string, unknown>>
+    expect(antTools1[0]?.cache_control).toBeUndefined()
+    expect(antTools1[1]?.cache_control).toEqual({ type: 'ephemeral' })
+    expect(capturedHeaders[0]?.['x-client-request-id']).toBe('sh_ant_1')
+    expect(antRes1.responseMeta).toEqual({
+      clientRequestId: 'sh_ant_1',
+      responseModel: 'claude-3-7-sonnet',
+      responseId: 'msg_ant_1',
+      diagnosticHeaders: { 'x-request-id': 'gw-ant-req-1' },
+    })
+
+    // 2. 末次重试逃生 omitToolCacheControl=true：省略 tool-level cache_control
+    await streamHostLlm(
+      anthropicRoute,
+      {
+        systemPrefix: 'SYS',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools,
+        omitToolCacheControl: true,
+        clientRequestId: 'sh_ant_2',
+      },
+      anthropicFetch,
+    )
+    const antTools2 = capturedBodies[1]?.tools as Array<Record<string, unknown>>
+    expect(antTools2[0]?.cache_control).toBeUndefined()
+    expect(antTools2[1]?.cache_control).toBeUndefined()
+    expect(capturedBodies[1]?.tool_choice).toEqual({ type: 'auto' })
+
+    // 3. OpenAI Chat 请求：显式 tool_choice='auto'，采集 chunk model & id
+    const openaiRoute: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/fast',
+      protocol: 'openai-chat',
+      endpointUrl: 'https://magpie.example/v1/chat/completions',
+      apiKey: 'sk-oai-key',
+    }
+    const oaiRes = await streamHostLlm(
+      openaiRoute,
+      {
+        systemPrefix: 'SYS',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools,
+        clientRequestId: 'sh_oai_1',
+      },
+      async (_url, init) => {
+        capturedBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const enc = new TextEncoder()
+            controller.enqueue(
+              enc.encode(
+                'data: {"id":"chatcmpl-88","model":"gpt-4o-2025","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+              ),
+            )
+            controller.close()
+          },
+        })
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            'content-type': 'text/event-stream',
+            'x-provider-backend': 'azure-east',
+          },
+        })
+      },
+    )
+    expect(capturedBodies[2]?.tool_choice).toBe('auto')
+    expect(oaiRes.responseMeta).toEqual({
+      clientRequestId: 'sh_oai_1',
+      responseModel: 'gpt-4o-2025',
+      responseId: 'chatcmpl-88',
+      diagnosticHeaders: { 'x-provider-backend': 'azure-east' },
+    })
+
+    // 4. tools 为空时不发送 tool_choice
+    await streamHostLlm(
+      openaiRoute,
+      { systemPrefix: 'SYS', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+      async (_url, init) => {
+        capturedBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        return sseResponse([
+          'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n',
+          'data: [DONE]\n\n',
+        ])
+      },
+    )
+    expect(capturedBodies[3]?.tool_choice).toBeUndefined()
+  })
 })

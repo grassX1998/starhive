@@ -254,4 +254,51 @@ describe('BotUiProjectDataService (L2b)', () => {
     })
     expect(recovered.content).toBe('# Demo App\n')
   })
+
+  it('darwin: blocks macOS TCC dirs when home is managed, while allowing explicit ~/Documents subrepo', async () => {
+    const explicitRepo = join(homeDir, 'Documents', 'my-repo')
+    mkdirSync(join(homeDir, 'Library', 'Mail'), { recursive: true })
+    mkdirSync(join(homeDir, 'Pictures'), { recursive: true })
+    mkdirSync(join(explicitRepo, 'src', 'Library'), { recursive: true })
+    writeFileSync(join(homeDir, 'notes.txt'), 'home-note\n', 'utf8')
+    writeFileSync(join(homeDir, 'Library', 'Mail', 'inbox.txt'), 'private-mail\n', 'utf8')
+    writeFileSync(join(explicitRepo, 'src', 'Library', 'index.ts'), 'export const ok = 1\n', 'utf8')
+    symlinkSync(join(homeDir, 'Library', 'Mail', 'inbox.txt'), join(homeDir, 'mail-link.txt'))
+
+    localProjects.add(homeDir)
+    localProjects.add(explicitRepo)
+    const darwinService = new BotUiProjectDataService({
+      brokerRoot: root,
+      selfDeviceId: 'dev-1',
+      localProjects,
+      homeDir,
+      platform: 'darwin',
+      now: () => nowMs,
+    })
+
+    // 1. 纳管主目录时：列举隐藏 Library/Documents/Pictures，且显式访问 Library 或软链至 Library 均拒绝
+    const listedHome = await darwinService.listProjectFiles(hostBot, { projectPath: homeDir })
+    expect(listedHome.entries.map(e => e.name)).toEqual(['notes.txt'])
+    await expect(
+      darwinService.listProjectFiles(hostBot, { projectPath: homeDir, dir: 'Library' }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+    await expect(
+      darwinService.readProjectFile(hostBot, { projectPath: homeDir, filePath: 'Library/Mail/inbox.txt' }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+    await expect(
+      darwinService.readProjectFile(hostBot, { projectPath: homeDir, filePath: 'mail-link.txt' }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+
+    // 2. 显式纳管 ~/Documents/my-repo 时：正常列举与读取，含同名 src/Library
+    const listedRepo = await darwinService.listProjectFiles(hostBot, {
+      projectPath: explicitRepo,
+      dir: 'src/Library',
+    })
+    expect(listedRepo.entries.map(e => e.name)).toEqual(['index.ts'])
+    const readRepo = await darwinService.readProjectFile(hostBot, {
+      projectPath: explicitRepo,
+      filePath: 'src/Library/index.ts',
+    })
+    expect(readRepo.content).toBe('export const ok = 1\n')
+  })
 })

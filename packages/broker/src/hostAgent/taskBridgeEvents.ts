@@ -2,13 +2,14 @@ import type { BrokerEvtBody, TaskRemoteStatus } from '@starhive/protocol'
 
 import { loadChatState, readChatMeta, readMissionLedger } from '../chat/log.js'
 import type { ChatMeta } from '../chat/storage/paths.js'
+import { countRunningTasks } from '../chat/storage/state-reducer.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import {
   isCiFailureHandledByAutopilot,
   isTaskAutoHandledByDeliveryOrCi,
 } from './attentionGate.js'
-import { isCronInspectTaskMeta } from './cronAutoRecycle.js'
+import { isCronInspectTaskMeta } from './taskAutoRecycle.js'
 import type { HostControlEvent } from './eventBus.js'
 import { DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
 
@@ -32,6 +33,7 @@ function extractMetaTaintSources(meta: Pick<ChatMeta, 'sourceTrust' | 'taintSour
 export interface TaskBridgeEventDeps {
   brokerRoot: string
   isIgnoredChat?: (chatId: string) => boolean
+  isHostAlive?: (chatId: string) => boolean
   now: () => Date
 }
 
@@ -90,11 +92,15 @@ export class TaskBridgeEventTranslator {
       this.clearDecisionPending(body.chatId, ev.requestId)
       return null
     }
+    const isTerminalToolCall =
+      ev.type === 'tool_call' &&
+      (ev.status === 'succeeded' || ev.status === 'failed' || ev.status === 'cancelled')
     if (
       ev.type !== 'turn_state' &&
       ev.type !== 'error' &&
       ev.type !== 'question_req' &&
-      ev.type !== 'approval_req'
+      ev.type !== 'approval_req' &&
+      !isTerminalToolCall
     ) {
       return null
     }
@@ -102,7 +108,7 @@ export class TaskBridgeEventTranslator {
       return null
     }
     const meta = await readChatMeta(this.deps.brokerRoot, body.chatId).catch(() => null)
-    if (meta === null || meta.archived === true || meta.closedAt !== undefined) return null
+    if (meta === null || meta.archived === true || meta.closedAt !== undefined || meta.parentTask !== undefined) return null
     const projectPath = normalizeProjectPath(meta.projectPath ?? meta.cwd)
     const title = meta.title ?? meta.chatId
     const branch = meta.worktree?.branch
@@ -160,11 +166,20 @@ export class TaskBridgeEventTranslator {
       }
     }
     let autoHandledByDeliveryOrCi = false
-    if (ev.state === 'idle') {
+    const isIdleCompletion = (ev.type === 'turn_state' && ev.state === 'idle') || isTerminalToolCall
+    if (isIdleCompletion) {
       if (this.activeDecisionRequests.has(body.chatId)) return null
       const loaded = await loadChatState(this.deps.brokerRoot, meta).catch(() => null)
+      if (isTerminalToolCall && (loaded === null || loaded.state.turnState !== 'idle')) {
+        return null
+      }
       if (loaded !== null && (loaded.state.questions.size > 0 || loaded.state.pending.size > 0)) {
         return null
+      }
+      const hostAlive = this.deps.isHostAlive?.(body.chatId) ?? true
+      if (loaded !== null && hostAlive) {
+        const bg = countRunningTasks(loaded.state.runningTools, loaded.state.turnState)
+        if (bg.runningSubagents > 0 || bg.runningBgTasks > 0) return null
       }
       // 0-Token AttentionGate：PR 自动合并/CI 运行中或 DeliveryAutopilot 自动处理中时仅标记供门控静默，
       // 不在翻译层直接截断，确保 Bot 显式注册的 task_event(on: ['completed']) Trigger 仍能稳定触发。
@@ -195,12 +210,13 @@ export class TaskBridgeEventTranslator {
         }
       }
     }
-    const stateDesc =
-      ev.state === 'idle'
+    const stateDesc = isTerminalToolCall
+      ? '后台子任务已全部完成'
+      : ev.type === 'turn_state' && ev.state === 'idle'
         ? ev.reason === undefined
           ? '已完成本轮执行'
           : `已进入空闲（${ev.reason}）`
-        : `已中断（${ev.reason ?? 'interrupted'}）`
+        : `已中断（${ev.type === 'turn_state' ? (ev.reason ?? 'interrupted') : 'interrupted'}）`
     return {
       ...base,
       source: 'task.completed',
@@ -222,7 +238,7 @@ export class TaskBridgeEventTranslator {
   ): Promise<{ event: HostControlEvent | null; boardChanged: boolean; projectPath?: string }> {
     if (this.deps.isIgnoredChat?.(chatId) === true) return { event: null, boardChanged: false }
     const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
-    if (meta === null || meta.archived === true || meta.closedAt !== undefined) {
+    if (meta === null || meta.archived === true || meta.closedAt !== undefined || meta.parentTask !== undefined) {
       this.lastRemoteEventSignature.delete(chatId)
       this.lastRemoteBoardSignature.delete(chatId)
       return { event: null, boardChanged: false }

@@ -27,6 +27,11 @@ export function enrichRuntimeWithSubtaskIpc(
       : result
   }
   const allowTaskMcp = !isCronScout && !isSubtask
+  const isAcpEngine = meta.engine === 'agy' || meta.engine === 'dsh'
+  const filteredMcpServers =
+    !allowTaskMcp && result.mcpServers !== undefined
+      ? result.mcpServers.filter(item => item.name !== 'starhive-tasks')
+      : undefined
   return {
     ...result,
     env: {
@@ -34,14 +39,16 @@ export function enrichRuntimeWithSubtaskIpc(
       ...extra.env,
       ...contextEnv,
     },
-    ...(extra.acpMcpServer !== undefined && meta.engine === 'agy' && allowTaskMcp
+    ...(extra.acpMcpServer !== undefined && isAcpEngine && allowTaskMcp
       ? {
           mcpServers: [
             ...(result.mcpServers ?? []).filter(item => item.name !== extra.acpMcpServer?.name),
             extra.acpMcpServer,
           ],
         }
-      : {}),
+      : filteredMcpServers !== undefined
+        ? { mcpServers: filteredMcpServers }
+        : {}),
   }
 }
 

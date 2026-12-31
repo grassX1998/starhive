@@ -36,8 +36,8 @@ export function makeDevice(overrides: Partial<DeviceSummary> = {}): DeviceSummar
 
 export function makeSession(overrides: Partial<SessionInfo> = {}): SessionInfo {
   return {
-    name: 'claude-mi3x8k-a1b2c3',
-    kind: 'claude',
+    name: 'codex-mi3x8k-a1b2c3',
+    kind: 'codex',
     cwd: '/home/alpha/projects/starhive',
     createdAt: iso(-60_000),
     pid: 123,

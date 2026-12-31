@@ -1,3 +1,5 @@
+import type { ChatToolDetail } from '@starhive/protocol'
+
 import type { AdapterEvent } from '../../contracts.js'
 import { classifyAdapterError } from '../shared/errors.js'
 import { isRecord } from '../shared/parse.js'
@@ -18,12 +20,23 @@ import {
 import type { CodexSubagentUsageTracker } from './subagents.js'
 import type { CodexTitleGenerator } from './title.js'
 
+export interface CodexActiveToolRecord {
+  id: string
+  name: string
+  summary: string
+  kind?: string
+  detail?: ChatToolDetail
+  input?: string
+  startedAt: number
+}
+
 export interface CodexNotificationHost {
   readonly subagents: CodexSubagentUsageTracker
   readonly interactions: CodexInteractionStore
   readonly titles: CodexTitleGenerator
   readonly pendingQueue: AdapterPendingQueue
   readonly itemStartedAt: Map<string, number>
+  readonly activeTools?: Map<string, CodexActiveToolRecord>
   readonly toolOutputCursors: Map<string, number>
   readonly finishedTurnIds: Set<string>
 
@@ -146,6 +159,20 @@ export function handleCodexNotification(
         let outEvent = event
         if (completed && event.type === 'tool_call' && event.status === 'running' && itemType === 'collabAgentToolCall') {
           outEvent = host.subagents.trackRunningCollabCard(event, record, startedAtMs ?? Date.now())
+        } else if (itemType !== 'collabAgentToolCall' && event.type === 'tool_call') {
+          if (event.status === 'started' || event.status === 'running') {
+            host.activeTools?.set(event.id, {
+              id: event.id,
+              name: event.name,
+              summary: event.summary,
+              ...(event.kind !== undefined ? { kind: event.kind } : {}),
+              ...(event.detail !== undefined ? { detail: event.detail } : {}),
+              ...(event.input !== undefined ? { input: event.input } : {}),
+              startedAt: startedAtMs ?? Date.now(),
+            })
+          } else {
+            host.activeTools?.delete(event.id)
+          }
         }
         host.emitEvent(outEvent)
       }
@@ -259,6 +286,8 @@ export function handleCodexTurnCompleted(
     host.subagents.reconcileAll()
   }
 
+  reconcileCodexActiveTools(host, state)
+
   const finalText =
     host.getFinalAssistantText().length > 0 ? host.getFinalAssistantText() : host.getDeltaText()
   if (finalText.length > 0) {
@@ -277,6 +306,7 @@ export function handleCodexTurnCompleted(
   host.resetDeltaText()
   host.setLastError(undefined)
   host.itemStartedAt.clear()
+  host.activeTools?.clear()
   host.toolOutputCursors.clear()
   host.resetTurnCompaction()
 
@@ -304,4 +334,55 @@ export function handleCodexTurnCompleted(
     host.setInterruptingForSend(false)
     host.setAutoDrainPaused(true)
   }
+}
+
+/** Turn 结束时对未收到 `item/completed` 的主线程非 collab 工具补发终态（不触碰子代理卡片）。 */
+export function reconcileCodexActiveTools(
+  host: Pick<CodexNotificationHost, 'activeTools' | 'emitEvent'>,
+  turnState: 'completed' | 'interrupted' | 'failed',
+): void {
+  const activeTools = host.activeTools
+  if (activeTools === undefined || activeTools.size === 0) return
+  const status = turnState === 'interrupted' ? 'cancelled' : 'failed'
+  const now = Date.now()
+  for (const record of activeTools.values()) {
+    host.emitEvent({
+      type: 'tool_call',
+      id: record.id,
+      name: record.name,
+      status,
+      summary: record.summary,
+      output: '本轮已结束，未收到工具完成回执',
+      ...(record.kind !== undefined ? { kind: record.kind } : {}),
+      ...(record.detail !== undefined ? { detail: record.detail } : {}),
+      ...(record.input !== undefined ? { input: record.input } : {}),
+      durationMs: Math.max(0, now - record.startedAt),
+    })
+  }
+  activeTools.clear()
+}
+
+/** 引擎退出时对仍活跃的主线程非 collab 工具统一补发 failed 终态。 */
+export function failRunningCodexTools(
+  activeTools: Map<string, CodexActiveToolRecord>,
+  output: string,
+  emitEvent: (event: AdapterEvent) => void,
+): void {
+  if (activeTools.size === 0) return
+  const now = Date.now()
+  for (const record of activeTools.values()) {
+    emitEvent({
+      type: 'tool_call',
+      id: record.id,
+      name: record.name,
+      status: 'failed',
+      summary: record.summary,
+      output,
+      ...(record.kind !== undefined ? { kind: record.kind } : {}),
+      ...(record.detail !== undefined ? { detail: record.detail } : {}),
+      ...(record.input !== undefined ? { input: record.input } : {}),
+      durationMs: Math.max(0, now - record.startedAt),
+    })
+  }
+  activeTools.clear()
 }

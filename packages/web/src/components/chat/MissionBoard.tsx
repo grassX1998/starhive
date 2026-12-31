@@ -1,13 +1,12 @@
-import type { MissionControlAction, MissionGetResponse, MissionStage } from '@starhive/protocol'
+import type {
+  MissionControlAction,
+  MissionGetResponse,
+  MissionStage,
+  MissionStageWorkspaceTarget,
+} from '@starhive/protocol'
 import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type ReactNode,
+  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  type CSSProperties, type ReactNode,
 } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
@@ -15,19 +14,11 @@ import { buildTriggerTaskTitleMap } from '../hostAgent/taskTriggerFormat'
 import styles from './MissionBoard.module.css'
 import { useMissionLiveRefresh } from './useMissionLiveRefresh'
 import {
-  collectActiveChatIds,
-  computeMissionStageLevels,
-  extractStageObjective,
-  formatMissionBadge,
-  formatStageDuration,
-  measureVerticalDagEdges,
-  missionPhaseLabel,
-  missionPhaseTone,
-  missionStageStatusLabel,
-  pickFocusStageId,
-  type ComputedDagEdge,
-  type DagEdgeTone,
-  type SemanticTone,
+  collectActiveChatIds, computeMissionStageLevels, extractStageObjective,
+  formatMissionBadge, formatStageDuration, isCrossWorkspaceMission,
+  measureVerticalDagEdges, missionPhaseLabel, missionPhaseTone,
+  missionStageStatusLabel, pickFocusStageId, resolveStageWorkspaceTarget,
+  type ComputedDagEdge, type DagEdgeTone, type SemanticTone,
 } from './missionBoardHelpers'
 import { MissionCompletionBanner } from './MissionCompletionBanner'
 import { MissionStageDrawer } from './MissionStageDrawer'
@@ -46,8 +37,16 @@ export interface MissionBoardProps {
   chatId: string
   /** 嵌入外层预览容器时隐藏重复顶栏（由外层统一展示标题与操作按钮）。 */
   embedded?: boolean
+  /** 隐藏顶栏重复的标题文字（保留阶段计数、目标摘要与控制按钮，供外层已有 AppBar 的移动端复用）。 */
+  hideHeaderTitle?: boolean
   /** 隐藏右侧阶段详情抽屉（用于右侧 Inspector 紧凑同屏对照模式）。 */
   hideDrawer?: boolean
+  /** 可选：覆盖首屏阶段详情抽屉的默认开关状态（移动端建议 false 避免遮挡推进图）。 */
+  defaultDrawerOpen?: boolean
+  /** 可选：递增该信号时主动收起阶段详情抽屉（用于 Android 返回键优先关抽屉）。 */
+  drawerCloseSignal?: number
+  /** 可选：阶段详情抽屉开关状态变化回调。 */
+  onDrawerOpenChange?: (open: boolean) => void
   /** 当前仍活跃（未归档）的会话 ID 集合；传入后对已归档子任务隐藏直达按钮避免落入草稿页。 */
   activeChatIds?: ReadonlySet<string>
   /** 允许在预览容器内下钻已归档子任务。 */
@@ -56,7 +55,12 @@ export interface MissionBoardProps {
   initialData?: MissionGetResponse | null
   /** 可选：当 Mission 数据拉取或控制操作更新时通知外部（如同步预览状态栏）。 */
   onDataChange?: (data: MissionGetResponse) => void
-  onOpenStageTask?: (target: { chatId: string; projectPath: string; deviceId?: string }) => void
+  onOpenStageTask?: (target: {
+    chatId: string
+    projectPath: string
+    deviceId?: string
+    workspaceTarget?: MissionStageWorkspaceTarget
+  }) => void
   /** 当 Mission 由 Plan Task 托管时，一键跳回来源 Plan Task。 */
   onOpenOwnerPlan?: (target: { chatId: string; projectPath?: string }) => void
   /** 一键验收/归档当前 Mission 主控任务。 */
@@ -82,7 +86,8 @@ const edgeToneClass = (tone: DagEdgeTone): string => EDGE_TONE_CLASS[tone] ?? st
 
 export function MissionBoard({
   connection, connectionOpen, deviceOnline, deviceId, chatId,
-  embedded = false, hideDrawer = false, activeChatIds, allowArchivedStageOpen = false,
+  embedded = false, hideHeaderTitle = false, hideDrawer = false, defaultDrawerOpen,
+  drawerCloseSignal, onDrawerOpenChange, activeChatIds, allowArchivedStageOpen = false,
   initialData, onDataChange, onOpenStageTask, onOpenOwnerPlan, onArchiveMission, onMissionChanged, onNotice,
 }: MissionBoardProps): ReactNode {
   const [data, setData] = useState<MissionGetResponse | null>(initialData ?? null)
@@ -90,7 +95,9 @@ export function MissionBoard({
   const [error, setError] = useState<string | null>(null)
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [selectedStageId, setSelectedStageId] = useState<string | null>(() => pickFocusStageId(initialData?.ledger.stages ?? []))
-  const [drawerOpen, setDrawerOpen] = useState<boolean>(() => (initialData?.ledger.stages?.length ?? 0) > 0)
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(() =>
+    defaultDrawerOpen !== undefined ? defaultDrawerOpen : (initialData?.ledger.stages?.length ?? 0) > 0,
+  )
   const [overlayDrawer, setOverlayDrawer] = useState<boolean>(false)
   const [svgSize, setSvgSize] = useState<{ width: number; height: number }>({ width: 1, height: 1 })
   const [edges, setEdges] = useState<ComputedDagEdge[]>([])
@@ -102,8 +109,8 @@ export function MissionBoard({
     (initialData?.ledger.stages?.length ?? 0) > 0,
   )
 
-  const hasDataRef = useRef(data !== null)
-  hasDataRef.current = data !== null
+  const dataRef = useRef<MissionGetResponse | null>(data)
+  dataRef.current = data
   const onDataChangeRef = useRef(onDataChange)
   onDataChangeRef.current = onDataChange
   const fetchGenRef = useRef(0)
@@ -113,7 +120,7 @@ export function MissionBoard({
   const fetchMission = useCallback(async (): Promise<void> => {
     if (!ready) return
     const gen = ++fetchGenRef.current
-    if (!hasDataRef.current) setLoading(true)
+    if (dataRef.current === null) setLoading(true)
     try {
       const res = await connection.scm.missionGet(deviceId, chatId)
       if (fetchGenRef.current !== gen) return
@@ -149,6 +156,7 @@ export function MissionBoard({
     onRefresh: fetchMission,
   })
   const layers = useMemo(() => computeMissionStageLevels(stages), [stages])
+  const crossWorkspace = useMemo(() => isCrossWorkspaceMission(stages), [stages])
   const stageTaskTitles = useMemo(() => buildTriggerTaskTitleMap(stages), [stages])
   const triggers = data?.triggers ?? []
 
@@ -172,6 +180,7 @@ export function MissionBoard({
           chatId: targetChatId,
           projectPath: stage.projectPath,
           ...(resolvedDeviceId !== undefined ? { deviceId: resolvedDeviceId } : {}),
+          workspaceTarget: resolveStageWorkspaceTarget(stage),
         })
         return
       }
@@ -179,6 +188,16 @@ export function MissionBoard({
     },
     [activeChatIds, allowArchivedStageOpen, onNotice, onOpenStageTask, stages],
   )
+
+  const onDrawerOpenChangeRef = useRef(onDrawerOpenChange)
+  onDrawerOpenChangeRef.current = onDrawerOpenChange
+  useEffect(() => {
+    onDrawerOpenChangeRef.current?.(!hideDrawer && drawerOpen)
+  }, [drawerOpen, hideDrawer])
+
+  useEffect(() => {
+    if ((drawerCloseSignal ?? 0) > 0) setDrawerOpen(false)
+  }, [drawerCloseSignal])
 
   useEffect(() => {
     if (stages.length === 0) {
@@ -188,16 +207,15 @@ export function MissionBoard({
     }
     if (!initializedSelectionRef.current) {
       initializedSelectionRef.current = true
-      const focus = pickFocusStageId(stages)
-      setSelectedStageId(focus)
+      setSelectedStageId(pickFocusStageId(stages))
       const boardWidth = boardRef.current?.getBoundingClientRect().width ?? 1200
-      setDrawerOpen(boardWidth === 0 || boardWidth > OVERLAY_DRAWER_WIDTH_THRESHOLD)
+      setDrawerOpen(defaultDrawerOpen ?? (boardWidth === 0 || boardWidth > OVERLAY_DRAWER_WIDTH_THRESHOLD))
       return
     }
     if (selectedStageId !== null && !stages.some(s => s.id === selectedStageId)) {
       setSelectedStageId(pickFocusStageId(stages))
     }
-  }, [stages, selectedStageId])
+  }, [defaultDrawerOpen, stages, selectedStageId])
 
   const selectedStage: MissionStage | null = useMemo(
     () => stages.find(s => s.id === selectedStageId) ?? null,
@@ -290,21 +308,17 @@ export function MissionBoard({
             : {}),
           ...(extra?.reason !== undefined ? { reason: extra.reason } : {}),
         })
-        setData(prev => {
-          const next: MissionGetResponse = prev
-            ? { ...prev, ledger: res.ledger, progress: res.progress }
-            : { chatId, ledger: res.ledger, progress: res.progress }
-          onDataChange?.(next)
-          return next
-        })
+        const prev = dataRef.current
+        const next: MissionGetResponse = prev
+          ? { ...prev, ledger: res.ledger, progress: res.progress }
+          : { chatId, ledger: res.ledger, progress: res.progress }
+        setData(next)
+        onDataChangeRef.current?.(next)
         setError(null)
         onMissionChanged?.()
         const toastMap: Record<MissionControlAction, string> = {
-          start: '已启动 Mission',
-          pause: '已暂停 Mission',
-          resume: '已恢复并继续推进 Mission',
-          cancel: '已取消 Mission',
-          skip_stage: `已跳过阶段 ${extra?.stageId ?? ''}`,
+          start: '已启动 Mission', pause: '已暂停 Mission', resume: '已恢复并继续推进 Mission',
+          cancel: '已取消 Mission', skip_stage: `已跳过阶段 ${extra?.stageId ?? ''}`, rerun_verify: '已触发重跑终态验收',
         }
         onNotice?.(toastMap[action])
       } catch (err) {
@@ -315,7 +329,7 @@ export function MissionBoard({
         setBusyAction(null)
       }
     },
-    [busyAction, chatId, connection, deviceId, onDataChange, onMissionChanged, onNotice, ready],
+    [busyAction, chatId, connection, deviceId, onMissionChanged, onNotice, ready],
   )
 
   if (loading && data === null) {
@@ -372,17 +386,15 @@ export function MissionBoard({
           <div className={styles.headerRow}>
             <div className={styles.titleCol}>
               <div className={styles.titleLine}>
-                <h3 className={styles.title}>{data.title ?? ledger.goal.slice(0, 80)}</h3>
-                <span
-                  className={badgeToneClass(missionPhaseTone(ledger.phase))}
-                  data-testid="mission-phase-badge"
-                >
+                {!hideHeaderTitle ? <h3 className={styles.title}>{data.title ?? ledger.goal.slice(0, 80)}</h3> : null}
+                <span className={badgeToneClass(missionPhaseTone(ledger.phase))} data-testid="mission-phase-badge">
                   {missionPhaseLabel(ledger.phase)}
                 </span>
+                {crossWorkspace ? (
+                  <span className={`${styles.badge} ${styles.badgeCrossWs}`} data-testid="mission-cross-workspace-badge">跨工作区</span>
+                ) : null}
                 {totalStages > 0 ? (
-                  <span className={styles.statText} data-testid="mission-stage-progress">
-                    {doneStages}/{totalStages} 阶段
-                  </span>
+                  <span className={styles.statText} data-testid="mission-stage-progress">{doneStages}/{totalStages} 阶段</span>
                 ) : null}
               </div>
               <p className={styles.goalLine} title={ledger.goal}>
@@ -407,78 +419,38 @@ export function MissionBoard({
                 </button>
               ) : null}
               {isPlanning ? (
-                <button
-                  type="button"
-                  className={`${styles.btn} ${styles.btnPri}`}
-                  data-testid="mission-btn-start"
-                  disabled={!ready || busyAction !== null}
-                  onClick={() => void runControl('start')}
-                >
+                <button type="button" className={`${styles.btn} ${styles.btnPri}`} data-testid="mission-btn-start" disabled={!ready || busyAction !== null} onClick={() => void runControl('start')}>
                   {busyAction === 'start' ? '启动中…' : '启动 Mission'}
                 </button>
               ) : null}
               {isActive ? (
-                <button
-                  type="button"
-                  className={styles.btn}
-                  data-testid="mission-btn-pause"
-                  disabled={!ready || busyAction !== null}
-                  onClick={() => void runControl('pause', { reason: '用户手动暂停 Mission' })}
-                >
+                <button type="button" className={styles.btn} data-testid="mission-btn-pause" disabled={!ready || busyAction !== null} onClick={() => void runControl('pause', { reason: '用户手动暂停 Mission' })}>
                   {busyAction === 'pause' ? '暂停中…' : '暂停'}
                 </button>
               ) : null}
               {isPaused ? (
-                <button
-                  type="button"
-                  className={`${styles.btn} ${styles.btnRun}`}
-                  data-testid="mission-btn-resume"
-                  disabled={!ready || busyAction !== null}
-                  onClick={() => void runControl('resume', { retryFailedStages: true })}
-                >
-                  {busyAction === 'resume'
-                    ? '续跑中…'
-                    : hasFailedStages
-                      ? '从失败阶段续跑'
-                      : '恢复续跑'}
+                <button type="button" className={`${styles.btn} ${styles.btnRun}`} data-testid="mission-btn-resume" disabled={!ready || busyAction !== null} onClick={() => void runControl('resume', { retryFailedStages: true })}>
+                  {busyAction === 'resume' ? '续跑中…' : hasFailedStages ? '从失败阶段续跑' : '恢复续跑'}
                 </button>
               ) : null}
               {!isTerminal ? (
-                <button
-                  type="button"
-                  className={`${styles.btn} ${styles.btnDangerGhost}`}
-                  data-testid="mission-btn-cancel"
-                  disabled={!ready || busyAction !== null}
-                  onClick={() => void runControl('cancel', { reason: '用户取消 Mission' })}
-                >
+                <button type="button" className={`${styles.btn} ${styles.btnDangerGhost}`} data-testid="mission-btn-cancel" disabled={!ready || busyAction !== null} onClick={() => void runControl('cancel', { reason: '用户取消 Mission' })}>
                   {busyAction === 'cancel' ? '取消中…' : '取消'}
                 </button>
               ) : null}
               {ledger.phase === 'completed' && onArchiveMission !== undefined ? (
-                <button
-                  type="button"
-                  className={`${styles.btn} ${styles.btnOk}`}
-                  data-testid="mission-header-btn-accept-archive"
-                  disabled={!ready || busyAction !== null}
-                  onClick={onArchiveMission}
-                >
+                <button type="button" className={`${styles.btn} ${styles.btnOk}`} data-testid="mission-header-btn-accept-archive" disabled={!ready || busyAction !== null} onClick={onArchiveMission}>
                   验收并归档
                 </button>
               ) : null}
-              <button
-                type="button"
-                className={`${styles.btn} ${styles.btnGhost}`}
-                data-testid="mission-btn-refresh"
-                disabled={!ready || busyAction !== null}
-                onClick={() => void fetchMission()}
-              >
+              <button type="button" className={`${styles.btn} ${styles.btnGhost}`} data-testid="mission-btn-refresh" disabled={!ready || busyAction !== null} onClick={() => void fetchMission()}>
                 刷新
               </button>
             </div>
           </div>
 
           {ledger.phase === 'completed' ? (
-            <MissionCompletionBanner stages={stages} disabled={!ready || busyAction !== null} {...(ledger.verificationPolicy !== undefined ? { verificationPolicy: ledger.verificationPolicy } : {})} {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})} />
+            <MissionCompletionBanner stages={stages} disabled={!ready || busyAction !== null} {...(ledger.verificationPolicy !== undefined ? { verificationPolicy: ledger.verificationPolicy } : {})} {...(ledger.acceptanceCriteria !== undefined ? { acceptanceCriteria: ledger.acceptanceCriteria } : {})} {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})} />
           ) : null}
           {ledger.pausedReason ? (
             <div className={styles.pausedStrip} data-testid="mission-paused-reason">
@@ -511,7 +483,7 @@ export function MissionBoard({
       ) : ledger.phase === 'completed' || ledger.pausedReason || error ? (
         <div className={styles.embeddedNoticeBar}>
           {ledger.phase === 'completed' ? (
-            <MissionCompletionBanner stages={stages} disabled={!ready || busyAction !== null} {...(ledger.verificationPolicy !== undefined ? { verificationPolicy: ledger.verificationPolicy } : {})} {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})} />
+            <MissionCompletionBanner stages={stages} disabled={!ready || busyAction !== null} {...(ledger.verificationPolicy !== undefined ? { verificationPolicy: ledger.verificationPolicy } : {})} {...(ledger.acceptanceCriteria !== undefined ? { acceptanceCriteria: ledger.acceptanceCriteria } : {})} {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})} />
           ) : null}
           {ledger.pausedReason ? (
             <div className={styles.pausedStrip} data-testid="mission-paused-reason">
@@ -590,6 +562,7 @@ export function MissionBoard({
                             key={stage.id}
                             stage={stage}
                             selected={drawerOpen && selectedStageId === stage.id}
+                            isCrossWorkspace={crossWorkspace}
                             taskArchived={taskArchived}
                             onSelect={id => selectStage(id, false)}
                             {...(onOpenStageTask !== undefined ? { onOpenStageTask } : {})}
@@ -604,11 +577,16 @@ export function MissionBoard({
           )}
         </div>
 
+        {!hideDrawer && overlayDrawer && drawerOpen && selectedStage !== null ? (
+          <div className={styles.drawerScrim} data-testid="mission-drawer-scrim" aria-hidden="true" onClick={() => setDrawerOpen(false)} />
+        ) : null}
+
         {!hideDrawer ? (
         <MissionStageDrawer
           open={drawerOpen}
           stage={selectedStage}
           allStages={stages}
+          isCrossWorkspace={crossWorkspace}
           triggers={triggers}
           stageTaskTitles={stageTaskTitles}
           isTerminal={isTerminal}
@@ -624,6 +602,7 @@ export function MissionBoard({
           onSelectStage={selectStage}
           onRunControl={runControl}
           onOpenTriggerTask={handleOpenTriggerTask}
+          {...(ledger.acceptanceCriteria !== undefined ? { acceptanceCriteria: ledger.acceptanceCriteria } : {})}
           {...(onOpenStageTask !== undefined ? { onOpenStageTask } : {})}
         />
         ) : null}

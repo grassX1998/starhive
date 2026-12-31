@@ -166,7 +166,14 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
       ok: true,
       latencyMs: 85,
       checks: [
-        { protocol: 'anthropic-messages', model: 'group/main', ok: true, status: 200, latencyMs: 70 },
+        {
+          protocol: 'anthropic-messages',
+          model: 'group/main',
+          ok: true,
+          status: 200,
+          latencyMs: 70,
+          toolContract: { ok: true, status: 200, latencyMs: 35, responseModel: 'claude-3-7-sonnet' },
+        },
         { protocol: 'openai-responses', model: 'codex/gpt-6.2-sol', ok: true, status: 200, latencyMs: 85 },
       ],
     }))
@@ -230,16 +237,28 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
         'content-type': 'application/json',
         'x-starhive-features': 'agentConfig.v6',
       },
-      body: JSON.stringify({ deviceId: 'dev-mac', providerId: 'magpie', protocol: 'openai-responses' }),
+      body: JSON.stringify({
+        deviceId: 'dev-mac',
+        providerId: 'magpie',
+        protocol: 'openai-responses',
+        probeToolContract: true,
+      }),
     })
     expect(res.status).toBe(200)
-    const payload = (await res.json()) as { ok: boolean; checks?: unknown[] }
+    const payload = (await res.json()) as {
+      ok: boolean
+      checks?: Array<{ protocol: string; toolContract?: { ok: boolean; responseModel?: string } }>
+    }
     expect(payload.ok).toBe(true)
     expect(payload.checks).toHaveLength(2)
+    expect(payload.checks?.[0]?.toolContract).toMatchObject({
+      ok: true,
+      responseModel: 'claude-3-7-sonnet',
+    })
     expect(requestMock).toHaveBeenCalledWith(
       'dev-mac',
       'agentConfig.modelTest',
-      { providerId: 'magpie', protocol: 'openai-responses' },
+      { providerId: 'magpie', protocol: 'openai-responses', probeToolContract: true },
       30_000,
     )
   })
@@ -349,12 +368,14 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
     let storedConfig: import('@starhive/protocol').AgentConfig = {
       rev: 1,
       updatedAt: '2026-04-01T00:00:00.000Z',
-      model: {
-        name: 'Default',
-        baseUrl: 'https://api.example.com',
-        keySecret: { secretId: 'model.key' },
-        defaultModels: {},
-      },
+      providers: [
+        {
+          id: 'default',
+          name: 'Default',
+          baseUrl: 'https://api.example.com',
+          keySecret: { secretId: 'model.key' },
+        },
+      ],
       instructions: { text: '' },
       skillSources: [
         {
@@ -362,9 +383,7 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
           name: 'Src 1',
           url: 'https://git.example.com/team/skills.git',
           defaultEngines: {
-            claude: { enabled: true },
             codex: { enabled: true },
-            opencode: { enabled: true },
             agy: { enabled: true },
           },
           devices: ['dev-1'],
@@ -379,9 +398,7 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
           body: 'body',
           files: [],
           engines: {
-            claude: { enabled: true },
             codex: { enabled: true },
-            opencode: { enabled: true },
             agy: { enabled: true },
           },
           onlyDevices: ['dev-1'],
@@ -389,11 +406,10 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
         },
       ],
       mcp: [],
-      agents: [],
       engines: {
-        claude: { enabled: true },
-        codex: { enabled: true },
-        opencode: { enabled: true },
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'provider' },
+        dsh: { enabled: true, authMode: 'provider' },
       },
       deviceOverrides: {},
     }
@@ -437,7 +453,7 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
         getAgentConfig: () => ({
           config: storedConfig,
           secrets: {},
-          devices: { 'dev-1': { appliedRev: 1, supportsV6: true, supportsV8: true } },
+          devices: { 'dev-1': { appliedRev: 1, supportsV8: true } },
         }),
         putAgentConfig: async req => {
           storedConfig = { ...req.config, rev: storedConfig.rev + 1 }
@@ -487,9 +503,7 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
               subdir: 'skills',
               auth: { type: 'ssh' },
               defaultEngines: {
-                claude: { enabled: true },
                 codex: { enabled: true },
-                opencode: { enabled: true },
                 agy: { enabled: true },
               },
               devices: ['dev-member-1'],
@@ -656,5 +670,77 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
     })
     expect(forbiddenRes.status).toBe(403)
     expect(renamedCalls).toHaveLength(2)
+  })
+
+  it('maps WorkspaceStoreError(NOT_A_MEMBER) from controller to HTTP 403 UNAUTHORIZED', async () => {
+    const webDir = mkdtempSync(join(tmpdir(), 'starhive-web-server-'))
+    temps.push(webDir)
+    writeFileSync(join(webDir, 'index.html'), '<html><body>ok</body></html>')
+
+    const router = makeRouter()
+    const auth = new LocalWebAuth({ getVerifier: () => undefined })
+    const { ticket } = auth.issueTicket()
+    const uiHub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
+    const server = createMeshWebServer({
+      webDir,
+      version: '0.161.0',
+      startedAt: new Date().toISOString(),
+      auth,
+      router,
+      uiHub,
+      getWorkspaceInfo: () => ({
+        workspaceId: 'ws-1',
+        deviceId: 'dev-1',
+        role: 'member',
+        canWrite: true,
+      }),
+      zeroHubControl: {
+        getWorkspaceStatus: () => ({
+          workspaceId: 'ws-1',
+          deviceId: 'dev-1',
+          role: 'member',
+          canWrite: true,
+          isRoot: false,
+          configEpoch: 1,
+          memberCount: 1,
+          revokedCount: 0,
+          pendingJoinCount: 0,
+          members: [],
+          pendingRequests: [],
+        }),
+        createWorkspaceInvite: () => {
+          const err = new Error('当前设备不是工作区成员') as Error & { code: string }
+          err.code = 'NOT_A_MEMBER'
+          throw err
+        },
+        approveWorkspaceJoin: async () => ({ approved: true, deviceId: 'dev-2', role: 'member' }),
+        rejectWorkspaceJoin: async () => ({ rejected: true, requestId: 'req-1' }),
+        revokeWorkspaceMember: async () => ({ revoked: true, deviceId: 'dev-2' }),
+      },
+      logger: silentLogger,
+    })
+    closers.push(async () => {
+      uiHub.close()
+      await server.close()
+    })
+
+    const { port } = await server.listen(['127.0.0.1'], 0)
+    const origin = `http://127.0.0.1:${port}`
+    const loginRes = await fetch(`${origin}/api/login/ticket`, {
+      method: 'POST',
+      headers: { origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ ticket }),
+    })
+    const cookieHeader = (loginRes.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
+
+    const res = await fetch(`${origin}/api/workspace/invites`, {
+      method: 'POST',
+      headers: { origin, cookie: cookieHeader, 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(res.status).toBe(403)
+    const body = (await res.json()) as { error?: { code?: string; message?: string } }
+    expect(body.error?.code).toBe('UNAUTHORIZED')
+    expect(body.error?.message).toContain('当前设备不是工作区成员')
   })
 })

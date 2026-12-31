@@ -203,6 +203,43 @@ describe('taskMcpServer Subtask 工具过滤', () => {
     expect(subtaskEnriched.mcpServers?.map(s => s.name)).toEqual(['user-mcp'])
   })
 
+  it.each(['agy', 'dsh'] as const)(
+    'enrichRuntimeWithSubtaskIpc 对 %s 正常会话挂载 starhive-tasks MCP，Cron Scout 会话则过滤',
+    engine => {
+      const runtime = {
+        engine,
+        version: '1.0.0',
+        binPath: `/usr/bin/${engine}`,
+        configDir: `/tmp/${engine}`,
+        configRev: 1,
+        env: {},
+        mcpServers: [{ name: 'user-mcp', command: 'node', args: [], env: [] }],
+      }
+      const baseMeta = {
+        chatId: `${engine}-chat-1`,
+        engine,
+        cwd: '/repo',
+        mode: 'bypassPermissions' as const,
+        createdAt: '2026-12-10T00:00:00.000Z',
+        updatedAt: '2026-12-10T00:00:00.000Z',
+        configRev: 1,
+        baseSeq: 0,
+        hostInstances: [],
+        pendingNativeConfirms: [],
+      }
+      const provider = () => ({
+        env: { STARHIVE_TASK_IPC: '/tmp/ipc.sock', STARHIVE_TASK_TOKEN: 'tok' },
+        acpMcpServer: { name: 'starhive-tasks', command: 'node', args: [], env: [] },
+      })
+
+      const normal = enrichRuntimeWithSubtaskIpc(runtime, baseMeta, provider)
+      expect(normal.mcpServers?.map(s => s.name)).toEqual(['user-mcp', 'starhive-tasks'])
+
+      const scout = enrichRuntimeWithSubtaskIpc(runtime, { ...baseMeta, cronScout: true }, provider)
+      expect(scout.mcpServers?.map(s => s.name)).toEqual(['user-mcp'])
+    },
+  )
+
   it.each([
     { label: 'plan Scout', cronActionMode: 'plan' as const, expectSkipped: true },
     { label: 'report_only Scout', cronActionMode: 'report_only' as const, expectSkipped: true },
@@ -274,7 +311,7 @@ describe('taskMcpServer Subtask 工具过滤', () => {
       chatId,
       kind: 'task',
       taskIntent: 'execute',
-      engine: 'claude',
+      engine: 'agy',
       cwd: root,
       projectPath: root,
       mode: 'bypassPermissions',

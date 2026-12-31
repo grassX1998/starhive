@@ -46,22 +46,34 @@ export function isMacLaunchdEnv(
 
 /**
  * 判断启动 Antigravity CLI 子进程时是否应自动注入 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`：
- * - Linux 无需干预；
  * - 调用方已显式配置该变量时不覆盖；
- * - macOS LaunchDaemon（无权访问用户登录钥匙串），或 macOS / Windows 本机已写入文件型凭据时强制走文件存储，
- *   避免 `agy acp` 尝试访问不可达的钥匙串/凭据库导致超时或 `-32000: Authentication required`。
+ * - Windows：统一保障文件凭据，避免无头服务或凭据管理器阻塞；
+ * - macOS：LaunchDaemon（无权访问用户登录钥匙串）或本机已写入文件型凭据时生效；
+ * - Linux：无 D-Bus 会话总线（`DBUS_SESSION_BUS_ADDRESS` 缺失）或本机已写入文件型凭据时生效，
+ *   避免 `agy acp` 尝试访问不可达的 keyring/钥匙串导致超时或 `-32000: Authentication required`。
  */
 export async function shouldForceAgyFileStorage(
   home: string | undefined,
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): Promise<boolean> {
-  if (platform !== 'darwin' && platform !== 'win32') return false
   const explicit = env[AGY_FORCE_FILE_STORAGE_ENV]
   if (explicit !== undefined && explicit.length > 0) return false
-  if (isMacLaunchdEnv(env, platform)) return true
-  if (home !== undefined && home.length > 0 && (await hasAgyOauthTokenFile(home))) {
-    return true
+  if (platform === 'win32') return true
+  if (platform === 'darwin') {
+    if (isMacLaunchdEnv(env, platform)) return true
+    if (home !== undefined && home.length > 0 && (await hasAgyOauthTokenFile(home))) {
+      return true
+    }
+    return false
+  }
+  if (platform === 'linux') {
+    const dbus = env.DBUS_SESSION_BUS_ADDRESS?.trim()
+    if (dbus === undefined || dbus.length === 0) return true
+    if (home !== undefined && home.length > 0 && (await hasAgyOauthTokenFile(home))) {
+      return true
+    }
+    return false
   }
   return false
 }

@@ -12,6 +12,7 @@ import {
   type BrokerFeature,
   type BrokerRequestFrame,
   type EngineStatusMap,
+  type Metrics,
   type PeerProjectItem,
 } from '@starhive/protocol'
 
@@ -245,6 +246,7 @@ export class PeerSession {
         brokerRoot,
         selfDeviceId: this.runtime.deps.deviceId,
         homeDir: this.runtime.deps.home,
+        logger: this.runtime.deps.logger,
       })
     }
 
@@ -482,6 +484,13 @@ export class DeviceRuntime {
     for (const session of this.sessions) {
       if (session.isClosed || !session.hasFeature('engines.v1')) continue
       session.sendEvent('engines.status', { engines })
+    }
+  }
+
+  fanoutMetrics(metrics: Metrics): void {
+    for (const session of this.sessions) {
+      if (session.isClosed || session.isLocal || !hasMeshV1(session.negotiated)) continue
+      session.sendEvent('metrics.update', { metrics })
     }
   }
 

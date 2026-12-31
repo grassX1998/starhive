@@ -16,9 +16,7 @@ import { metaString, parseFrontmatter } from './parsers/frontmatter.js'
 import { parseToml } from './parsers/toml.js'
 import {
   SECRET_KEY_PATTERN,
-  parseClaudeMcp,
   parseCodexMcp,
-  parseOpencodeMcp,
 } from './scanners/mcp.js'
 
 export { parseFrontmatter } from './parsers/frontmatter.js'
@@ -27,8 +25,8 @@ export { parseToml } from './parsers/toml.js'
 /**
  * Agent 配置导入扫描（Phase C W2）。
  *
- * 只读本机 `~/.claude`、`~/.codex`、`~/.config/opencode`：
- * - 绝不执行 claude/codex/opencode 命令，绝不修改任何文件（包括引擎日志）。
+ * 只读本机 `~/.codex`：
+ * - 绝不执行 codex 命令，绝不修改任何文件（包括引擎日志）。
  * - 密钥字段（TOKEN/KEY/SECRET/AUTH、Authorization 头）只标 `needsSecret`，
  *   不把原值写进结果或日志。
  * - 大正文与附件转成 blob（sha256 内容寻址），由 gateway 经 `agentConfig.scanBlobGet`
@@ -190,41 +188,6 @@ interface CollectedAgent {
   tools: 'all' | string[]
 }
 
-function parseTools(value: string | undefined): 'all' | string[] {
-  if (value === undefined || value.trim() === '' || value.trim() === '*' || value.trim() === 'all') {
-    return 'all'
-  }
-  const tools = value
-    .split(',')
-    .map(part => part.trim())
-    .filter(part => part.length > 0)
-  return tools.length === 0 ? 'all' : tools
-}
-
-async function collectMarkdownAgents(root: string, prefix: string): Promise<CollectedAgent[]> {
-  const names = await listDir(root)
-  const agents: CollectedAgent[] = []
-  for (const name of names.sort()) {
-    if (!name.endsWith('.md')) continue
-    const text = await readText(join(root, name))
-    if (text === null) continue
-    const { meta, body } = parseFrontmatter(text)
-    const model = metaString(meta, 'model')
-    const mode = metaString(meta, 'mode')
-    if (prefix === 'opencode' && mode !== undefined && mode !== 'subagent' && mode !== 'primary') {
-      continue
-    }
-    agents.push({
-      name: metaString(meta, 'name') ?? name.slice(0, -3),
-      description: metaString(meta, 'description') ?? '',
-      prompt: body.trimEnd(),
-      ...(model !== undefined ? { model } : {}),
-      tools: parseTools(metaString(meta, 'tools')),
-    })
-  }
-  return agents
-}
-
 async function collectCodexAgents(root: string): Promise<CollectedAgent[]> {
   const names = await listDir(root)
   const agents: CollectedAgent[] = []
@@ -287,64 +250,6 @@ function collectSkipped(
   return result
 }
 
-async function scanClaude(home: string): Promise<{
-  instructions?: string
-  model?: ModelCandidate
-  skills: CollectedSkill[]
-  agents: CollectedAgent[]
-  mcp: ImportMcpServer[]
-  plugins: string[]
-  hooks: string[]
-  mcpModel?: ModelCandidate
-}> {
-  const dir = join(home, '.claude')
-  const instructions = await readText(join(dir, 'CLAUDE.md'))
-  const settings = await readJson(join(dir, 'settings.json'))
-  const userConfig = await readJson(join(home, '.claude.json'))
-
-  const model: ModelCandidate = { needsSecret: false }
-  if (isRecord(settings) && isRecord(settings.env)) {
-    for (const [key, value] of Object.entries(settings.env)) {
-      if (typeof value !== 'string') continue
-      if (key === 'ANTHROPIC_BASE_URL') model.baseUrl = value
-      else if (key === 'ANTHROPIC_MODEL') {
-        model.defaultModels = { ...(model.defaultModels ?? {}), claude: value }
-      } else if (SECRET_KEY_PATTERN.test(key)) {
-        model.needsSecret = true
-      }
-    }
-  }
-
-  const skills = await collectSkills(join(dir, 'skills'), false)
-  const agents = await collectMarkdownAgents(join(dir, 'agents'), 'claude')
-
-  const mcp: ImportMcpServer[] = []
-  if (isRecord(userConfig) && isRecord(userConfig.mcpServers)) {
-    for (const [name, entry] of Object.entries(userConfig.mcpServers)) {
-      if (!isRecord(entry)) continue
-      const parsed = parseClaudeMcp(name, entry)
-      if (parsed !== null) mcp.push(parsed)
-    }
-  }
-
-  const plugins = await listDir(join(dir, 'plugins'))
-  const hooks: string[] = []
-  if (isRecord(settings)) {
-    if (isRecord(settings.enabledPlugins)) plugins.push(...Object.keys(settings.enabledPlugins))
-    if (isRecord(settings.hooks)) hooks.push(...Object.keys(settings.hooks))
-  }
-
-  return {
-    ...(instructions !== null && instructions.trim() !== '' ? { instructions } : {}),
-    ...(model.baseUrl !== undefined ? { model } : {}),
-    skills,
-    agents,
-    mcp,
-    plugins,
-    hooks,
-  }
-}
-
 async function scanCodex(home: string): Promise<{
   instructions?: string
   model?: ModelCandidate
@@ -387,121 +292,6 @@ async function scanCodex(home: string): Promise<{
   const agents = await collectCodexAgents(join(dir, 'agents'))
   const plugins = isRecord(config.plugins) ? Object.keys(config.plugins) : []
   const hooks = isRecord(config.hooks) ? Object.keys(config.hooks) : []
-
-  return {
-    ...(instructions !== null && instructions.trim() !== '' ? { instructions } : {}),
-    ...(model.baseUrl !== undefined ? { model } : {}),
-    skills,
-    agents,
-    mcp,
-    plugins,
-    hooks,
-  }
-}
-
-async function scanOpencode(home: string): Promise<{
-  instructions?: string
-  model?: ModelCandidate
-  skills: CollectedSkill[]
-  agents: CollectedAgent[]
-  mcp: ImportMcpServer[]
-  plugins: string[]
-  hooks: string[]
-}> {
-  const dir = join(home, '.config', 'opencode')
-  const config = await readJson(join(dir, 'opencode.json'))
-  const directInstructions = await readText(join(dir, 'AGENTS.md'))
-
-  let instructions = directInstructions
-  const model: ModelCandidate = { needsSecret: false }
-  const mcp: ImportMcpServer[] = []
-  const plugins: string[] = []
-  const hooks: string[] = []
-  const configAgents: CollectedAgent[] = []
-
-  if (isRecord(config)) {
-    if (instructions === null && Array.isArray(config.instructions)) {
-      const files = config.instructions.filter((v): v is string => typeof v === 'string')
-      const texts: string[] = []
-      for (const file of files) {
-        const text = await readText(file)
-        if (text !== null) texts.push(text)
-      }
-      if (texts.length > 0) instructions = texts.join('\n\n')
-    }
-    const providers = isRecord(config.providers) ? config.providers : isRecord(config.provider) ? config.provider : undefined
-    if (providers !== undefined) {
-      for (const [name, entry] of Object.entries(providers)) {
-        if (!isRecord(entry)) continue
-        const settings = isRecord(entry.settings) ? entry.settings : undefined
-        if (settings !== undefined && typeof settings.baseURL === 'string') {
-          model.baseUrl = settings.baseURL
-          model.name = name
-          if (Array.isArray(entry.env) && entry.env.length > 0) model.needsSecret = true
-          if (isRecord(entry.models)) {
-            const aliases = Object.keys(entry.models)
-            if (aliases.length > 0) {
-              model.defaultModels = { ...(model.defaultModels ?? {}), opencode: aliases[0] as string }
-            }
-          }
-          break
-        }
-      }
-    }
-    const mcpRoot = isRecord(config.mcp) ? config.mcp : undefined
-    const servers = mcpRoot !== undefined && isRecord(mcpRoot.servers) ? mcpRoot.servers : mcpRoot
-    if (servers !== undefined) {
-      for (const [name, entry] of Object.entries(servers)) {
-        if (!isRecord(entry) || name === 'servers') continue
-        const parsed = parseOpencodeMcp(name, entry)
-        if (parsed !== null) mcp.push(parsed)
-      }
-    }
-    const agentRoot = isRecord(config.agent)
-      ? config.agent
-      : isRecord(config.agents)
-        ? config.agents
-        : undefined
-    if (agentRoot !== undefined) {
-      for (const [name, entry] of Object.entries(agentRoot)) {
-        if (!isRecord(entry)) continue
-        configAgents.push({
-          name: typeof entry.name === 'string' ? entry.name : name,
-          description: typeof entry.description === 'string' ? entry.description : '',
-          prompt: typeof entry.prompt === 'string' ? entry.prompt : '',
-          ...(typeof entry.model === 'string' ? { model: entry.model } : {}),
-          tools: 'all',
-        })
-      }
-    }
-    if (Array.isArray(config.plugins)) {
-      for (const name of config.plugins) if (typeof name === 'string') plugins.push(name)
-    }
-    if (Array.isArray(config.plugin)) {
-      for (const name of config.plugin) if (typeof name === 'string') plugins.push(name)
-    }
-    if (isRecord(config.hooks)) hooks.push(...Object.keys(config.hooks))
-  }
-
-  const skills = [
-    ...(await collectSkills(join(dir, 'skills'), true)),
-    ...(await collectSkills(join(dir, 'skill'), true)),
-  ]
-  const markdownAgents = await collectMarkdownAgents(join(dir, 'agents'), 'opencode')
-  const agents = [...configAgents]
-  for (const agent of markdownAgents) {
-    const existing = agents.findIndex(item => item.name === agent.name)
-    if (existing === -1) {
-      agents.push(agent)
-    } else {
-      const base = agents[existing] as CollectedAgent
-      agents[existing] = {
-        ...base,
-        ...agent,
-        prompt: agent.prompt !== '' ? agent.prompt : base.prompt,
-      }
-    }
-  }
 
   return {
     ...(instructions !== null && instructions.trim() !== '' ? { instructions } : {}),
@@ -560,52 +350,33 @@ function pickModel(candidates: (ModelCandidate | undefined)[]): ImportScan['mode
 }
 
 function buildInstructions(
-  claude: string | undefined,
   codex: string | undefined,
-  opencode: string | undefined,
   blobs: Map<string, Buffer>,
 ): ImportScan['instructions'] {
-  const primary = claude ?? codex ?? opencode
-  if (primary === undefined) return undefined
-  const byEngine: Record<string, { append: AgentText }> = {}
-  if (codex !== undefined && codex !== primary) byEngine.codex = { append: blobify(codex, blobs) }
-  if (opencode !== undefined && opencode !== primary) {
-    byEngine.opencode = { append: blobify(opencode, blobs) }
-  }
+  if (codex === undefined) return undefined
   return {
-    text: blobify(primary, blobs),
-    ...(Object.keys(byEngine).length > 0 ? { byEngine } : {}),
+    text: blobify(codex, blobs),
   }
 }
 
-/** 只读扫描三个引擎的本机配置；不执行命令、不修改文件、不返回密钥原文。 */
+/** 只读扫描本机配置；不执行命令、不修改文件、不返回密钥原文。 */
 export async function scanLocalConfigs(options: ScanOptions): Promise<ScanResult> {
   const home = options.home
   const blobs = new Map<string, Buffer>()
-  const claude = await scanClaude(home)
   const codex = await scanCodex(home)
-  const opencode = await scanOpencode(home)
 
-  const model = pickModel([claude.model, codex.model, opencode.model])
-  const instructions = buildInstructions(claude.instructions, codex.instructions, opencode.instructions, blobs)
+  const model = pickModel([codex.model])
+  const instructions = buildInstructions(codex.instructions, blobs)
 
   const scan: ImportScan = {
     scanId: 'pending',
     ...(model !== undefined ? { model } : {}),
     ...(instructions !== undefined ? { instructions } : {}),
-    skills: [
-      ...toImportSkills('claude', claude.skills, blobs),
-      ...toImportSkills('codex', codex.skills, blobs),
-      ...toImportSkills('opencode', opencode.skills, blobs),
-    ],
-    mcp: [...claude.mcp, ...codex.mcp, ...opencode.mcp],
-    agents: [
-      ...toImportAgents('claude', claude.agents, blobs),
-      ...toImportAgents('codex', codex.agents, blobs),
-      ...toImportAgents('opencode', opencode.agents, blobs),
-    ],
-    plugins: collectSkipped([claude.plugins, codex.plugins, opencode.plugins]),
-    hooks: collectSkipped([claude.hooks, codex.hooks, opencode.hooks]),
+    skills: toImportSkills('codex', codex.skills, blobs),
+    mcp: [...codex.mcp],
+    agents: toImportAgents('codex', codex.agents, blobs),
+    plugins: collectSkipped([codex.plugins]),
+    hooks: collectSkipped([codex.hooks]),
   }
   return { scan, blobs }
 }

@@ -5,22 +5,12 @@ import { isAbsolute, resolve } from 'node:path'
 import {
   MAX_CHAT_IMAGE_BYTES,
   type ChatAttachment,
-  type ChatImageMimeType,
 } from '@starhive/protocol'
 
+import { sniffImageMimeType } from './attachments.js'
 import { ChatOpError } from './errors.js'
 
-/** 按文件头识别图片格式；不认识返回 null。 */
-export function sniffImageMimeType(head: Uint8Array): ChatImageMimeType | null {
-  const at = (index: number): number => head[index] ?? -1
-  if (at(0) === 0x89 && at(1) === 0x50 && at(2) === 0x4e && at(3) === 0x47) return 'image/png'
-  if (at(0) === 0xff && at(1) === 0xd8 && at(2) === 0xff) return 'image/jpeg'
-  if (at(0) === 0x47 && at(1) === 0x49 && at(2) === 0x46 && at(3) === 0x38) return 'image/gif'
-  const ascii = (start: number, end: number): string =>
-    String.fromCharCode(...head.subarray(start, end))
-  if (head.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp'
-  return null
-}
+export { sniffImageMimeType }
 
 /** `~/` 展开为 home；相对路径不允许（schema 已拒绝，这里兜底）。 */
 export function resolveImagePath(path: string, home: string = homedir()): string {
@@ -71,3 +61,10 @@ export async function prepareImageAttachments(
   }
   return result
 }
+
+export {
+  detectAttachmentMimeType,
+  prepareChatAttachments,
+  resolveAttachmentPath,
+  type PrepareChatAttachmentsOptions,
+} from './attachments.js'

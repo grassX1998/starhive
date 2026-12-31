@@ -1,6 +1,7 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
+import { useVisibleInterval } from '../../hooks/useVisibleInterval'
 import { Icon } from '../../icons'
 import type { ChatToolItem } from '../../state/chatStore'
 import { FilePathText } from './FilePathText'
@@ -8,6 +9,8 @@ import { DelegationToolCard, type DelegationTaskTarget } from './DelegationToolC
 import { isDelegationToolItem } from './delegationTool'
 import { SendMessageCard } from './SendMessageCard'
 import { isSendMessageToolName } from './sendMessageTool'
+import { StepsToolCard } from './StepsToolCard'
+import { isStepsToolName } from './stepsTool'
 import { ToolBlobOutput, ToolBlobSection, type BlobLoader } from './ToolBlobOutput'
 import {
   effectiveToolDurationMs,
@@ -26,6 +29,7 @@ export const TOOL_STATUS_ICON = {
   running: 'refresh',
   succeeded: 'check',
   failed: 'x',
+  cancelled: 'stop',
 } as const
 
 export const TOOL_STATUS_TEXT = {
@@ -33,6 +37,7 @@ export const TOOL_STATUS_TEXT = {
   running: CHAT_UI.toolRunning,
   succeeded: CHAT_UI.toolSucceeded,
   failed: CHAT_UI.toolFailed,
+  cancelled: CHAT_UI.toolCancelled,
 } as const
 
 export function toolStatusTone(status: ChatToolItem['status']): 'ok' | 'err' | 'run' | 'idle' {
@@ -76,6 +81,10 @@ export interface ToolCardProps {
   onOpenTask?: (target: DelegationTaskTarget) => void
   /** 委派卡片快捷跳转到目标托管项目。 */
   onOpenProject?: (projectPath: string, nodeId?: string) => void
+  /** 初始是否展开（用于单条工具在工作块重挂时保持展开态）。 */
+  defaultOpen?: boolean
+  /** 展开/收起时通知父级（用于单条工具升组为 ToolGroup 时保活展开态）。 */
+  onOpenChange?: (open: boolean) => void
 }
 
 function durationText(durationMs: number | undefined): string | undefined {
@@ -124,22 +133,35 @@ export function ToolCard({
   onOpenChildSession,
   onOpenTask,
   onOpenProject,
+  defaultOpen = false,
+  onOpenChange,
 }: ToolCardProps): ReactNode {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultOpen)
   const resolvedKind = isSendMessageToolName(item.name)
     ? 'message'
-    : (kind ?? inferToolKind(item.name, item.summary))
-  const isDelegation = resolvedKind !== 'message' && isDelegationToolItem(item, v3)
+    : isStepsToolName(item.name)
+      ? 'steps'
+      : (kind ?? inferToolKind(item.name, item.summary))
+  const isDelegation =
+    resolvedKind !== 'message' && resolvedKind !== 'steps' && isDelegationToolItem(item, v3)
   const isSubagent =
-    resolvedKind !== 'message' && (resolvedKind === 'agent' || item.childRef !== undefined)
+    resolvedKind !== 'message' &&
+    resolvedKind !== 'steps' &&
+    (resolvedKind === 'agent' || item.childRef !== undefined)
   const isActive = item.status === 'running' || item.status === 'started'
   const [nowMs, setNowMs] = useState(() => Date.now())
+  const shouldTick = !isDelegation && isSubagent && isActive && item.startedAt !== undefined
+  useVisibleInterval(() => setNowMs(Date.now()), shouldTick ? 1_000 : null)
 
-  useEffect(() => {
-    if (isDelegation || !isSubagent || !isActive || item.startedAt === undefined) return
-    const timer = setInterval(() => setNowMs(Date.now()), 1_000)
-    return () => clearInterval(timer)
-  }, [isDelegation, isSubagent, isActive, item.startedAt])
+  if (resolvedKind === 'steps') {
+    return (
+      <StepsToolCard
+        item={item}
+        {...(loadBlob === undefined ? {} : { loadBlob })}
+        v3={v3}
+      />
+    )
+  }
 
   if (resolvedKind === 'message') {
     return (
@@ -194,6 +216,9 @@ export function ToolCard({
     if (item.status === 'failed') {
       return steps > 0 ? `子会话执行失败 · ${steps} 步` : '子会话执行失败'
     }
+    if (item.status === 'cancelled') {
+      return steps > 0 ? `子会话已结束 · 共 ${steps} 步` : '子会话已结束'
+    }
     return steps > 0 ? `子会话已完成 · 共 ${steps} 步` : '子会话已完成'
   })()
 
@@ -210,7 +235,7 @@ export function ToolCard({
 
   return (
     <div
-      className={`ctool${open ? ' open' : ''}${resolvedKind === 'other' ? ' unknown' : ''}`}
+      className={`ctool${open ? ' open' : ''}${resolvedKind === 'other' ? ' unknown' : ''}${item.status === 'failed' ? ' has-err' : ''}`}
       data-tool-id={item.toolId}
     >
       <button
@@ -218,7 +243,13 @@ export function ToolCard({
         className="ctool-head"
         aria-expanded={open}
         disabled={!hasDetail}
-        onClick={() => setOpen(value => !value)}
+        onClick={() =>
+          setOpen(value => {
+            const next = !value
+            onOpenChange?.(next)
+            return next
+          })
+        }
       >
         <span className={`ctool-st spin-${tone}`} aria-hidden="true">
           <Icon name={TOOL_STATUS_ICON[item.status]} />

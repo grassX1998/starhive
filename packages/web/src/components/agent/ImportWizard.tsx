@@ -53,7 +53,7 @@ function buildGroups(scan: ImportScan, config: AgentConfig): ScanGroup[] {
               ? AGENT_UI.sections.providers
               : `${scan.model.name}${scan.model.baseUrl === undefined ? '' : ` · ${scan.model.baseUrl.replace(/^https?:\/\//, '')}`}`,
           tag: scan.model.needsSecret ? AGENT_UI.wizard.modelKeyNeeded : undefined,
-          existing: config.model.baseUrl !== '' || (config.providers?.length ?? 0) > 0,
+          existing: (config.providers?.length ?? 0) > 0,
         },
       ],
     })
@@ -93,7 +93,7 @@ function buildGroups(scan: ImportScan, config: AgentConfig): ScanGroup[] {
         label: agent.name,
         sub: agent.description,
         tag: agent.tools !== 'all' ? AGENT_UI.wizard.codexConfirmTag : undefined,
-        existing: config.agents.some(item => item.id === agent.id),
+        existing: false,
       })),
     })
   }
@@ -122,9 +122,10 @@ interface SecretPrompt {
 
 function secretPrompts(scan: ImportScan, config: AgentConfig): SecretPrompt[] {
   const prompts: SecretPrompt[] = []
+  const modelSecretId = config.providers?.[0]?.keySecret.secretId ?? 'model.key'
   if (scan.model?.needsSecret === true) {
     prompts.push({
-      id: config.model.keySecret.secretId,
+      id: modelSecretId,
       label: AGENT_UI.wizard.modelKey,
       hint: AGENT_UI.wizard.modelKeyHint,
     })
@@ -592,7 +593,9 @@ export function ImportWizard(props: ImportWizardProps): ReactNode {
         ) : null}
         {pick.model === true &&
         prompts.some(
-          prompt => prompt.id === props.config.model.keySecret.secretId && (secretValues[prompt.id] ?? '') === '',
+          prompt =>
+            prompt.id === (props.config.providers?.[0]?.keySecret.secretId ?? 'model.key') &&
+            (secretValues[prompt.id] ?? '') === '',
         ) ? (
           <div className="cc">
             <div className="h">

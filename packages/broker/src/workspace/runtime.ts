@@ -10,7 +10,7 @@ import {
   type WorkspaceRole, type WorkspaceSnapshot, type WorkspaceSyncMessage,
 } from '@starhive/protocol'
 
-import { silentLogger, type Logger } from '../log.js'
+import { KeyedLogThrottler, normalizeLogThrottleReason, silentLogger, type Logger } from '../log.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 import { isLoopbackIp } from '../tailnet.js'
@@ -91,26 +91,11 @@ export interface WorkspaceRuntimeOptions {
 
 class DelegatingSyncTransport implements SyncTransport {
   private inner: SyncTransport | null = null
-
-  attach(transport: SyncTransport): void {
-    this.inner = transport
-  }
-
-  listOnlinePeers(): string[] {
-    return this.inner?.listOnlinePeers() ?? []
-  }
-
-  send(peerId: string, message: WorkspaceSyncMessage): void | Promise<void> {
-    return this.inner?.send(peerId, message)
-  }
-
-  disconnectPeer(peerId: string, reason: string): void {
-    this.inner?.disconnectPeer(peerId, reason)
-  }
-
-  getPeerFeatures(peerId: string): ReadonlySet<string> | undefined {
-    return this.inner?.getPeerFeatures?.(peerId)
-  }
+  attach(transport: SyncTransport): void { this.inner = transport }
+  listOnlinePeers(): string[] { return this.inner?.listOnlinePeers() ?? [] }
+  send(peerId: string, message: WorkspaceSyncMessage): void | Promise<void> { return this.inner?.send(peerId, message) }
+  disconnectPeer(peerId: string, reason: string): void { this.inner?.disconnectPeer(peerId, reason) }
+  getPeerFeatures(peerId: string): ReadonlySet<string> | undefined { return this.inner?.getPeerFeatures?.(peerId) }
 }
 
 /**
@@ -130,6 +115,7 @@ export class WorkspaceRuntime {
   private readonly directoryListeners: Array<(doc: PeerDirectoryDocument) => void> = []
   private readonly revokedListeners: Array<(deviceId: string) => void> = []
   private readonly stateListeners: Array<(delta: WorkspaceDelta, sourcePeerId: string | null) => void> = []
+  private readonly rejectedLogThrottler = new KeyedLogThrottler()
   private tls: DeviceTlsMaterial | null = null
   private antiEntropyTimer: NodeJS.Timeout | null = null
   private directoryEpochSeq = 0
@@ -141,19 +127,11 @@ export class WorkspaceRuntime {
     this.store = options.store
     this.logger = options.logger ?? silentLogger
     this.antiEntropyMs = options.antiEntropyMs ?? DEFAULT_ANTI_ENTROPY_MS
-    if (options.onDirectoryChanged !== undefined) {
-      this.directoryListeners.push(options.onDirectoryChanged)
-    }
-    if (options.onDeviceRevoked !== undefined) {
-      this.revokedListeners.push(options.onDeviceRevoked)
-    }
-    if (options.onStateChanged !== undefined) {
-      this.stateListeners.push(options.onStateChanged)
-    }
+    if (options.onDirectoryChanged !== undefined) this.directoryListeners.push(options.onDirectoryChanged)
+    if (options.onDeviceRevoked !== undefined) this.revokedListeners.push(options.onDeviceRevoked)
+    if (options.onStateChanged !== undefined) this.stateListeners.push(options.onStateChanged)
     this.transportProxy = new DelegatingSyncTransport()
-    if (options.transport !== undefined) {
-      this.transportProxy.attach(options.transport)
-    }
+    if (options.transport !== undefined) this.transportProxy.attach(options.transport)
 
     this.syncEngine = new WorkspaceSyncEngine({
       store: this.store,
@@ -169,6 +147,15 @@ export class WorkspaceRuntime {
           this.logger.warn(`workspace revoked device: ${deviceId}`)
           this.emitDeviceRevoked(deviceId)
           this.emitDirectoryChanged()
+        },
+        onRejected: (fromPeerId, reasons) => {
+          if (reasons.length === 0) return
+          const normalized = reasons.map(normalizeLogThrottleReason).sort().join(',')
+          this.rejectedLogThrottler.warn(
+            this.logger,
+            `sync-rejected:${fromPeerId}:${normalized}`,
+            `workspace sync rejected from ${fromPeerId}: ${reasons.join(', ')}`,
+          )
         },
         onSnapshotReset: fromPeerId => {
           this.logger.info(`workspace snapshot reset applied from peer ${fromPeerId}`)
@@ -408,6 +395,7 @@ export class WorkspaceRuntime {
 
   close(): void {
     this.closed = true
+    this.rejectedLogThrottler.clear()
     if (this.antiEntropyTimer !== null) {
       clearInterval(this.antiEntropyTimer)
       this.antiEntropyTimer = null
@@ -533,6 +521,7 @@ export class WorkspaceRuntime {
 
   async acceptJoinRequest(request: SignedJoinRequest): Promise<void> {
     const { delta } = this.store.acceptJoinRequest(request)
+    this.emitStateChanged(delta, null)
     await this.syncEngine.broadcastLocalDelta(delta)
   }
 

@@ -1,16 +1,20 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { request as httpsRequest } from 'node:https'
+import { createServer as createHttpsServer, request as httpsRequest } from 'node:https'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { WebSocketServer } from 'ws'
 
 import { silentLogger } from '../log.js'
 import type { BrokerDirectReleaseService } from '../releases/index.js'
 import { DEFAULT_TIMEOUTS } from '../rpc/clientTypes.js'
+import { generateDeviceIdentity } from '../workspace/crypto.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
+import { ensureWorkspaceSelfSignedTls } from '../workspace/tls.js'
 import { LocalWebService } from './localWeb.js'
+import { buildPairingEndpoints } from './localWebHelpers.js'
 import { DeviceRuntime } from './peerSession.js'
 
 describe('LocalWebService ephemeral fallback, loopback binding check & concurrency mutex', () => {
@@ -27,6 +31,10 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
     initialConfig?: { enabled?: boolean; bind?: 'loopback' | 'tailnet'; port?: number }
     persistedConfig?: { enabled: boolean; bind: 'loopback' | 'tailnet'; port: number }
     directReleases?: BrokerDirectReleaseService
+    getTailnetIp?: () => string | undefined
+    getLanIps?: () => readonly string[]
+    getPeerPort?: () => number
+    resolvePeerEndpoint?: (entry: import('@starhive/protocol').PeerDirectoryEntry) => { host: string; port: number } | null
   }) {
     const webDir = join(opts.root, 'web')
     mkdirSync(webDir, { recursive: true })
@@ -86,6 +94,10 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
       }),
       ...(opts.initialConfig !== undefined ? { initialConfig: opts.initialConfig } : {}),
       ...(opts.directReleases !== undefined ? { directReleases: opts.directReleases } : {}),
+      ...(opts.getTailnetIp !== undefined ? { getTailnetIp: opts.getTailnetIp } : {}),
+      ...(opts.getLanIps !== undefined ? { getLanIps: opts.getLanIps } : {}),
+      ...(opts.getPeerPort !== undefined ? { getPeerPort: opts.getPeerPort } : {}),
+      ...(opts.resolvePeerEndpoint !== undefined ? { resolvePeerEndpoint: opts.resolvePeerEndpoint } : {}),
       logger: silentLogger,
     })
     cleanups.push(() => svc.close())
@@ -390,5 +402,219 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
     await svc.syncTailnetIp('100.64.0.6')
     expect(reconcileSpy).toHaveBeenCalledWith(expect.arrayContaining(['127.0.0.1', '100.64.0.6']))
     expect(svc.getConfig().urls).toContain(`https://100.64.0.6:${svc.activePort}`)
+  })
+
+  it('resolvePairingAdvertiseInfo omits 127.0.0.1 when Tailnet or LAN IP is present and populates lanEndpoints', () => {
+    const rootWithTailnet = mkdtempSync(join(tmpdir(), 'starhive-localweb-pair-tailnet-'))
+    cleanups.push(() => rmSync(rootWithTailnet, { recursive: true, force: true }))
+    const { svc: svcWithTailnet } = makeService({
+      root: rootWithTailnet,
+      getTailnetIp: () => '100.64.0.42',
+      getLanIps: () => ['192.168.1.55', '127.0.0.1'],
+      getPeerPort: () => 8445,
+    })
+    const infoWithTailnet = (
+      svcWithTailnet as unknown as {
+        resolvePairingAdvertiseInfo: () => {
+          endpoints: Array<{ host: string; port: number }>
+          lanEndpoints?: Array<{ host: string; port: number }>
+        } | undefined
+      }
+    ).resolvePairingAdvertiseInfo()
+    expect(infoWithTailnet?.endpoints).toEqual([{ host: '100.64.0.42', port: 8445 }])
+    expect(infoWithTailnet?.lanEndpoints).toEqual([{ host: '192.168.1.55', port: 8445 }])
+
+    const rootLanOnly = mkdtempSync(join(tmpdir(), 'starhive-localweb-pair-lan-'))
+    cleanups.push(() => rmSync(rootLanOnly, { recursive: true, force: true }))
+    const { svc: svcLanOnly } = makeService({
+      root: rootLanOnly,
+      getTailnetIp: () => undefined,
+      getLanIps: () => ['192.168.1.66'],
+      getPeerPort: () => 8445,
+    })
+    const infoLanOnly = (
+      svcLanOnly as unknown as {
+        resolvePairingAdvertiseInfo: () => {
+          endpoints: Array<{ host: string; port: number }>
+          lanEndpoints?: Array<{ host: string; port: number }>
+        } | undefined
+      }
+    ).resolvePairingAdvertiseInfo()
+    expect(infoLanOnly?.endpoints).toEqual([])
+    expect(infoLanOnly?.lanEndpoints).toEqual([{ host: '192.168.1.66', port: 8445 }])
+
+    const rootLoopbackOnly = mkdtempSync(join(tmpdir(), 'starhive-localweb-pair-loopback-'))
+    cleanups.push(() => rmSync(rootLoopbackOnly, { recursive: true, force: true }))
+    const { svc: svcLoopbackOnly } = makeService({
+      root: rootLoopbackOnly,
+      getTailnetIp: () => undefined,
+      getLanIps: () => [],
+      getPeerPort: () => 8445,
+    })
+    const infoLoopbackOnly = (
+      svcLoopbackOnly as unknown as {
+        resolvePairingAdvertiseInfo: () => {
+          endpoints: Array<{ host: string; port: number }>
+          lanEndpoints?: Array<{ host: string; port: number }>
+        } | undefined
+      }
+    ).resolvePairingAdvertiseInfo()
+    expect(infoLoopbackOnly?.endpoints).toEqual([{ host: '127.0.0.1', port: 8445 }])
+    expect(infoLoopbackOnly?.lanEndpoints).toBeUndefined()
+  })
+
+  it('filters lanEndpoints by active peerBoundHosts and preserves all LAN IPs for wildcard binds', () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-localweb-pair-bound-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const { svc } = makeService({
+      root,
+      getTailnetIp: () => '100.64.0.42',
+      getLanIps: () => ['192.168.1.55', '10.0.0.8'],
+      getPeerPort: () => 8445,
+    })
+    const getInfo = () =>
+      (
+        svc as unknown as {
+          resolvePairingAdvertiseInfo: () => {
+            endpoints: Array<{ host: string; port: number }>
+            lanEndpoints?: Array<{ host: string; port: number }>
+          } | undefined
+        }
+      ).resolvePairingAdvertiseInfo()
+
+    // PeerServer only bound to loopback + Tailnet IP -> unbound LAN IPs are filtered out
+    svc.setPeerPort(8445, ['127.0.0.1', '100.64.0.42'])
+    expect(getInfo()?.endpoints).toEqual([{ host: '100.64.0.42', port: 8445 }])
+    expect(getInfo()?.lanEndpoints).toBeUndefined()
+
+    // PeerServer explicitly bound to one LAN IP -> only that LAN IP is advertised
+    svc.setPeerPort(8445, ['127.0.0.1', '100.64.0.42', '192.168.1.55'])
+    expect(getInfo()?.lanEndpoints).toEqual([{ host: '192.168.1.55', port: 8445 }])
+
+    // Wildcard IPv4 / IPv6 bindings preserve all LAN IPs
+    svc.setPeerPort(8445, ['0.0.0.0'])
+    expect(getInfo()?.lanEndpoints).toEqual([
+      { host: '192.168.1.55', port: 8445 },
+      { host: '10.0.0.8', port: 8445 },
+    ])
+
+    svc.setPeerPort(8445, ['::'])
+    expect(getInfo()?.lanEndpoints).toEqual([
+      { host: '192.168.1.55', port: 8445 },
+      { host: '10.0.0.8', port: 8445 },
+    ])
+  })
+
+  it('buildPairingEndpoints filters Tailnet, link-local, loopback and wildcard IPs out of lanEndpoints', () => {
+    const res = buildPairingEndpoints({
+      lanIps: [
+        '127.0.0.1',
+        '100.64.0.9',
+        'fd7a:115c:a1e0::2',
+        '169.254.1.1',
+        'fe80::1',
+        '0.0.0.0',
+        '::',
+        '192.168.1.55',
+      ],
+      peerPort: 8445,
+      webPort: 8443,
+      boundHosts: ['192.168.1.55', '100.64.0.9'],
+    })
+    expect(res.endpoints).toEqual([])
+    expect(res.lanEndpoints).toEqual([{ host: '192.168.1.55', port: 8445, webPort: 8443 }])
+  })
+
+  it('createAutoUpdateTransport().listRemoteOnlineSummaries excludes peers until /peer/info completes', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-localweb-autoupdate-gate-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const peerIdentity = generateDeviceIdentity('dev_remote_gate')
+    const peerTls = ensureWorkspaceSelfSignedTls({
+      stateDir: join(root, 'peer-tls'),
+      identity: peerIdentity,
+      persistKey: false,
+    })
+
+    let releasePeerInfo: (() => void) | null = null
+    const infoGate = new Promise<void>(resolve => { releasePeerInfo = resolve })
+    const server = createHttpsServer(
+      { key: peerTls.keyPem, cert: peerTls.certPem, requestCert: true, rejectUnauthorized: false },
+      async (req, res) => {
+        if (req.url === '/peer/info') {
+          await infoGate
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({
+            device: {
+              deviceId: peerIdentity.deviceId,
+              hostname: 'remote-peer',
+              os: 'linux',
+              arch: 'x64',
+              version: '0.198.5',
+              status: 'online',
+              lastSeenAt: new Date().toISOString(),
+              caps: ['fs'],
+            },
+          }))
+          return
+        }
+        res.writeHead(404).end()
+      },
+    )
+    const wss = new WebSocketServer({ server, path: '/ws/peer' })
+    cleanups.push(async () => {
+      for (const c of wss.clients) c.terminate()
+      wss.close()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const peerPort = (server.address() as { port: number }).port
+
+    const { svc, ws } = makeService({
+      root,
+      resolvePeerEndpoint: () => ({ host: '127.0.0.1', port: peerPort }),
+    })
+    await ws.approveDevice({
+      deviceId: peerIdentity.deviceId,
+      signPubKey: peerIdentity.sign.pubKey,
+      boxPubKey: peerIdentity.box.pubKey,
+      role: 'member',
+      label: 'remote-peer',
+    })
+    svc.onDirectoryUpdated({
+      ...ws.toPeerDirectoryDocument(),
+      devices: [
+        {
+          deviceId: peerIdentity.deviceId,
+          hostname: 'remote-peer',
+          os: 'linux',
+          arch: 'x64',
+          version: '0.166.1',
+          peerPort,
+          webEnabled: false,
+          features: ['mesh.v1', 'workspace.v1'],
+          caps: ['fs'],
+          lastSeenAt: new Date().toISOString(),
+        },
+      ],
+    })
+    svc.peerPool.setActive(true)
+    expect(await svc.peerPool.ensureConnected(peerIdentity.deviceId, 3_000)).toBe(true)
+
+    const transport = svc.createAutoUpdateTransport()
+    // ws.open 后、/peer/info 返回前：peerPool 已在线，但严禁把陈旧 NS4 版本 0.166.1 暴露给自动更新评估
+    expect(svc.peerPool.isOnline(peerIdentity.deviceId)).toBe(true)
+    expect(svc.peerPool.isInfoRefreshed(peerIdentity.deviceId)).toBe(false)
+    expect(transport.listRemoteOnlineSummaries()).toEqual([])
+
+    // 放行 /peer/info 返回真实版本 0.198.5 后立即可见
+    releasePeerInfo!()
+    await vi.waitFor(() => expect(svc.peerPool.isInfoRefreshed(peerIdentity.deviceId)).toBe(true), { timeout: 2_000 })
+    expect(transport.listRemoteOnlineSummaries()).toEqual([
+      expect.objectContaining({
+        deviceId: peerIdentity.deviceId,
+        version: '0.198.5',
+        status: 'online',
+      }),
+    ])
   })
 })

@@ -40,16 +40,42 @@ export type { HostControlEvent, HostEventBatch, HostEventBusOptions } from './ev
 export { HostLlmError, streamHostLlm } from './llmClient.js'
 export type { HostLlmErrorOptions, HostLlmFetch } from './llmClient.js'
 export {
+  MISSING_TOOLS_SENTINEL,
+  SENTINEL_PREFIX_BUFFER_MAX_CHARS,
+  classifySentinelStreamPrefix,
+  createClientRequestId,
+  createMissingToolsStreamGuard,
   detectMissingControlToolsDegradation,
   formatToolContractDiagnostic,
-  logSuspiciousZeroToolEventTurn,
+  isMissingToolsError,
+  logSuspiciousZeroToolColdCacheTurn,
   logToolContractAnomaly,
+  matchesMissingToolsSentinel,
+  reportMissingControlToolsAndThrow,
+  resolveErrorWireFallback,
+  responseMetaToDiagnosticFields,
+  streamWithToolContractGuard,
 } from './toolContractGuard.js'
 export type {
   MissingToolsDegradationInput,
   MissingToolsDegradationMatch,
+  MissingToolsStreamGuard,
+  SentinelStreamPrefixState,
   ToolContractDiagnostic,
 } from './toolContractGuard.js'
+export {
+  DEFAULT_TOOL_CONTRACT_HEALTH_WINDOW_MS,
+  ToolContractRouteHealthTracker,
+  extractToolContractAnomalyMeta,
+  formatHostTurnErrorWithRouteHealth,
+  getDefaultToolContractHealthTracker,
+  recordHostTurnRetryHealth,
+} from './toolContractHealth.js'
+export type {
+  ToolContractAnomalyMeta,
+  ToolContractRouteHealthSnapshot,
+  ToolContractRouteKey,
+} from './toolContractHealth.js'
 export { runHostAgentLoop } from './loop.js'
 export type { RunHostAgentLoopOptions } from './loop.js'
 export { HostAgentManager } from './manager.js'

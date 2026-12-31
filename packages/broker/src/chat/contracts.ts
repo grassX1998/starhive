@@ -169,11 +169,11 @@ export interface EngineStartOptions {
   cwd: string
   mode: ChatMode
   runtime: EngineRuntime
-  /** 恢复已有引擎会话（Claude session_id / Codex threadId / OpenCode sessionID）。 */
+  /** 恢复已有引擎会话（Codex threadId / OpenCode sessionID / Agy sessionId）。 */
   resumeId?: string
   /** OpenCode fork 家族共享数据目录（`<chatDir(familyRoot)>/opencode`，V10）。 */
   familyDir?: string
-  /** Claude 子会话首次启动时的 fork 参数（`--resume <resumeId> --fork-session --resume-session-at <prevUuid>`）。 */
+  /** 子会话首次启动时的 fork 参数。 */
   forkFrom?: { resumeId: string; prevUuid?: string; messageId?: string }
   signal: AbortSignal
   /**
@@ -187,6 +187,8 @@ export interface EngineStartOptions {
   planDir?: string
   /** 会话创建时已确定的初始标题（用于跳过引擎兜底标题生成的额外 LLM 调用）。 */
   initialTitle?: string
+  /** 是否携带外部不可信来源污点（sourceTrust === 'untrusted' 或非空 taintSources）；为 true 时 Adapter 须 Fail-Closed 禁用轮次自动重试。 */
+  tainted?: boolean
 }
 
 /**
@@ -221,8 +223,7 @@ export interface AdapterCatalog {
  * - `unknown`：可能已送达（发送后才出错）→ host 记 `expired`、note「结果未知」，不自动重发。
  *
  * 适配器抛出的其他错误一律按 `unknown` 处理（宁可让用户重问，也不自动重发）。
- * 各引擎口径：Claude `control_response` 写入 stdin 的回调成功即送达、回调报错算未发出；
- * OpenCode HTTP 2xx 算送达、连接在发送前被拒算未发出、其余网络错误算结果未知。
+ * 各引擎口径：OpenCode HTTP 2xx 算送达、连接在发送前被拒算未发出、其余网络错误算结果未知。
  */
 export class AdapterConfirmError extends Error {
   readonly delivery: 'not-sent' | 'unknown'
@@ -333,7 +334,6 @@ export type AdapterEvent =
       role: 'user' | 'assistant'
       clientMessageId?: string
       nativeSession?: string
-      claude?: { userUuid: string; prevUuid?: string }
       opencode?: { messageId: string }
       codex?: { turnId: string }
     }
@@ -363,7 +363,7 @@ export type AdapterEvent =
       detail?: ChatToolDetail
       durationMs?: number
     }
-  /** 工具输出续读（OpenCode 按字节 cursor；Claude 仅后台任务尾部）。 */
+  /** 工具输出续读（OpenCode 按字节 cursor）。 */
   | { type: 'tool_output'; id: string; cursor: number; text: string }
   | { type: 'file_diff'; path: string; added: number; removed: number; patch?: string }
   | {
@@ -403,7 +403,7 @@ export type AdapterEvent =
   /** 引擎侧取消/失效了一个原生问题请求（中断、表单关闭等）。 */
   | { type: 'question_cancelled'; nativeRef: string }
   | { type: 'assistant_message'; text: string }
-  /** 待办列表（Claude TodoWrite / OpenCode todowrite）；每次全量替换。 */
+  /** 待办列表（OpenCode todowrite 等）；每次全量替换。 */
   | { type: 'todo'; items: ChatTodoItem[] }
   /** 用量（单轮 / 上下文 / 费用）；host 保留最新值。 */
   | ({ type: 'usage' } & ChatUsageState)
@@ -425,7 +425,7 @@ export type AdapterEvent =
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; code: string; message: string }
   /** 引擎生成的会话标题（agy `session_info_update.title`、opencode `session.renamed`）；host 只在用户未命名时采用。 */
   | { type: 'title'; title: string }
-  /** 引擎原生计划文件写入提示（如 Claude Plan 模式写入 `$CLAUDE_CONFIG_DIR/plans/<slug>.md`）。 */
+  /** 引擎原生计划文件写入提示。 */
   | { type: 'plan_file_hint'; path: string }
   | { type: 'mode_changed'; mode: ChatMode }
   | ({ type: 'model_changed' } & ChatModelState)
@@ -452,7 +452,7 @@ export interface EngineAdapter {
   /**
    * 发送（V5）。host 已按目录/能力做门控：`command` / `shell` / `mentions` / `delivery`
    * 只会在适配器声明对应 catalog feature 后出现；普通 prompt 的首字符 `/`/`!` 已按纯文本处理。
-   * 适配器负责把它映射到引擎原生输入（Claude stream-json / OpenCode prompt / Codex turn）。
+   * 适配器负责把它映射到引擎原生输入（OpenCode prompt / Codex turn / ACP prompt）。
    */
   send(payload: SendPayload): Promise<void>
   interrupt(): Promise<void>
@@ -495,17 +495,14 @@ export interface EngineAdapter {
   catalog?(): Promise<AdapterCatalog>
   /**
    * 可选（第三批）：在发送普通用户消息前预取/登记该条消息的原生锚点（V2）。
-   * 立即已知锚点的引擎（如 Claude 的客户端 uuid + 上一条 uuid）可同步返回，
-   * 使首条写盘的 `message` 事件直接携带准确的 `actions`。
+   * 立即已知锚点的引擎可同步返回，使首条写盘的 `message` 事件直接携带准确的 `actions`。
    */
   prepareUserAnchor?(payload: SendPayload): {
     nativeSession: string
-    claude?: { userUuid: string; prevUuid?: string }
     opencode?: { messageId: string }
   } | undefined
   /**
    * 可选（第三批）：在指定锚点分叉会话（V9）。
-   * - Claude：返回 `{ resumeId, forkFrom: { resumeId, prevUuid } }`，子 chat 首次启动时传入 `--resume --fork-session --resume-session-at`。
    * - OpenCode：调用 `POST /api/session/:id/fork` `{before: messageId}`，返回新 session 的 `resumeId`、`restoredInput` 以及子会话真实消息 `initialMessages`。
    * - Codex：调用 `thread/fork` `{threadId, beforeTurnId}`，返回新 thread 的 `resumeId`。
    */
@@ -524,12 +521,11 @@ export interface EngineAdapter {
       role: 'user' | 'assistant'
       text: string
       at?: string
-      claude?: { userUuid: string; prevUuid?: string }
       opencode?: { messageId: string }
       codex?: { turnId: string }
     }>
   }>
-  /** 可选（第三批）：Claude 文件检查点回退（先 dry-run 再执行，V9）。 */
+  /** 可选（第三批）：文件检查点回退（先 dry-run 再执行，V9）。 */
   rewindFiles?(req: { userUuid: string }): Promise<ChatRewindFilesResponse>
   /** 可选（第三批）：OpenCode 暂存/撤销/提交回退（V9）。 */
   revert?(req: { op: 'stage' | 'clear' | 'commit'; messageId?: string }): Promise<ChatRevertState>
@@ -547,7 +543,6 @@ export interface EngineAdapter {
   diff?(req: {
     scope: 'turn' | 'chat'
     messageId?: string
-    claude?: { userUuid?: string; prevUuid?: string }
     opencode?: { messageId?: string; nextMessageId?: string }
   }): Promise<{ patch: string; added: number; removed: number; truncated?: boolean }>
   /** 可选（第三批）：只读分页读取子会话历史（V8）。 */

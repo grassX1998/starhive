@@ -76,4 +76,27 @@ describe('ComposerQueueBar', () => {
     expect(screen.getByRole('textbox', { name: CHAT_UI.queueEdit })).toHaveValue('失败的草稿')
     expect(screen.getByRole('button', { name: CHAT_UI.queueEditSave })).toBeInTheDocument()
   })
+
+  it('状态/操作栏 cqi-head 与可滚动正文 cqi-body 结构解耦', () => {
+    const longText = Array.from({ length: 6 }, (_, i) => `第 ${i + 1} 行排队消息内容`).join('\n')
+    const { container } = render(
+      <ComposerQueueBar
+        queue={[{ ...ITEM, preview: longText }]}
+        busy
+        offline={false}
+        onQueueEdit={vi.fn(async () => true)}
+      />,
+    )
+
+    const head = screen.getByTestId('queue-item-head')
+    const body = screen.getByTestId('queue-item-body')
+    const text = screen.getByTestId('queue-item-text')
+
+    expect(container.querySelector('.cqueue-list')).not.toBeNull()
+    expect(head).toHaveTextContent(CHAT_UI.sendQueue)
+    expect(head).toHaveTextContent(CHAT_UI.queueState.queued)
+    expect(head.contains(screen.getByRole('button', { name: CHAT_UI.queueEdit }))).toBe(true)
+    expect(body.contains(text)).toBe(true)
+    expect(head.contains(text)).toBe(false)
+  })
 })

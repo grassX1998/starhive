@@ -30,13 +30,10 @@ describe('createEngineRegistry', () => {
           sha512: VALID_HEX_SHA512,
         })
       }
-      if (url.includes('claude')) {
-        return jsonResponse({ 'dist-tags': { latest: '2.2.0' } })
-      }
       if (url.includes('codex')) {
         return new Response('upstream error', { status: 502 })
       }
-      return jsonResponse({ 'dist-tags': { latest: '1.9.0' } })
+      return jsonResponse({ 'dist-tags': { latest: '2.2.0' } })
     }
 
     const registry = createEngineRegistry({
@@ -47,9 +44,7 @@ describe('createEngineRegistry', () => {
     expect(res.checkedAt).toBe('2026-12-04T08:00:00.000Z')
     const byEngine = new Map(res.engines.map(item => [item.engine, item]))
     expect(byEngine.get('agy')?.latestVersion).toBe('1.6.2')
-    expect(byEngine.get('claude')?.latestVersion).toBe('2.2.0')
     expect(byEngine.get('codex')?.error).toContain('HTTP 502')
-    expect(byEngine.get('opencode')?.latestVersion).toBe('1.9.0')
   })
 
   it('resolves three-platform manifest lock entries for agy and falls back to builtin lock when requested', async () => {
@@ -79,5 +74,74 @@ describe('createEngineRegistry', () => {
 
     // Unknown older non-builtin version is rejected with clear message
     await expect(registry.resolveEngineVersionTarget('agy', '1.0.0')).rejects.toThrow('1.6.2')
+  })
+
+  it('tolerates lagging or failing single-platform manifests for agy', async () => {
+    const fetchImpl: typeof fetch = async input => {
+      const url = String(input)
+      if (url.endsWith('/windows_amd64.json')) {
+        return new Response('delayed', { status: 503 })
+      }
+      if (url.endsWith('/darwin_amd64.json')) {
+        return jsonResponse({
+          version: '1.5.18',
+          url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/releases/1.5.18/mac.tgz',
+          sha512: VALID_HEX_SHA512,
+        })
+      }
+      return jsonResponse({
+        version: '1.6.5',
+        url: `https://storage.googleapis.com/antigravity-public/antigravity-cli/releases/1.6.5/${encodeURIComponent(url.split('/').pop() ?? 'a')}.tgz`,
+        sha512: VALID_HEX_SHA512,
+      })
+    }
+    const registry = createEngineRegistry({ fetchImpl })
+    const resolved = await registry.resolveEngineVersionTarget('agy', '1.6.5')
+    expect(resolved.version).toBe('1.6.5')
+    expect(resolved.entries['linux-x64']?.version).toBe('1.6.5')
+    expect(resolved.entries['darwin-arm64']?.version).toBe('1.6.5')
+    expect(resolved.entries['darwin-x64']).toBeUndefined()
+    expect(resolved.entries['win32-x64']).toBeUndefined()
+  })
+
+  it('resolves dsh npmPackage dist-tags (latest/next/alpha) and npm-package lock entries', async () => {
+    const fetchImpl: typeof fetch = async input => {
+      const url = String(input)
+      if (url.includes('@deepseek-ai%2Fdsh')) {
+        return jsonResponse({
+          'dist-tags': {
+            latest: '0.3.0-rc.4',
+            next: '0.3.0-rc.5',
+            alpha: '0.4.0-alpha.1',
+          },
+          versions: {
+            '0.4.0-alpha.1': {
+              dist: {
+                tarball: 'https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-0.4.0-alpha.1.tgz',
+                integrity: VALID_SRI,
+                unpackedSize: 42_000_000,
+              },
+            },
+          },
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }
+    const registry = createEngineRegistry({ fetchImpl })
+
+    const checkLatest = await registry.checkLatestVersions()
+    expect(checkLatest.engines.find(e => e.engine === 'dsh')?.latestVersion).toBe('0.3.0-rc.4')
+
+    const checkAlpha = await registry.checkLatestVersions(undefined, { dsh: 'alpha' })
+    expect(checkAlpha.engines.find(e => e.engine === 'dsh')?.latestVersion).toBe('0.4.0-alpha.1')
+
+    const target = await registry.resolveEngineVersionTarget('dsh', '0.4.0-alpha.1')
+    expect(target.entries['linux-x64']).toMatchObject({
+      version: '0.4.0-alpha.1',
+      bin: 'node_modules/.bin/dsh',
+      installKind: 'npm-package',
+      npmPackage: '@deepseek-ai/dsh',
+    })
+    expect(target.entries['win32-x64']?.bin).toBe('node_modules/.bin/dsh.cmd')
   })
 })

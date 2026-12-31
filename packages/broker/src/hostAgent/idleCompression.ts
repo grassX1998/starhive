@@ -4,37 +4,37 @@ import { silentLogger, type Logger } from '../log.js'
 import {
   buildPrunedLlmMessages,
   computeContextBudgets,
+  computeNextActiveSpanStartSeq,
   estimateTokens,
 } from './contextPruner.js'
 import {
-  DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT,
-  findUncoveredSeqRanges,
-  mergeCompressionSpan,
-  replaceMergedSpanGroup,
-  selectDeterministicUpgradeSpans,
-  summarizeSpanWithLlm,
-  type SeqRange,
+  DEFAULT_META_COMPRESS_BATCH_SIZE, DEFAULT_META_COMPRESS_KEEP_RECENT_SPANS,
+  DEFAULT_META_COMPRESS_MAX_MERGED_SEQ, DEFAULT_META_COMPRESS_MIN_OLD_SPANS,
+  selectColdMetaCompressionGroup, summarizeMetaSpansWithLlm, type ColdMetaCompressionGroup,
+} from './metaSpanSummarizer.js'
+import {
+  DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT, findUncoveredSeqRanges, mergeCompressionSpan,
+  replaceMergedSpanGroup, selectDeterministicUpgradeSpans, summarizeSpanWithLlm, type SeqRange,
 } from './spanSummarizer.js'
 export {
-  DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT,
-  replaceMergedSpanGroup,
-  selectDeterministicUpgradeSpans,
-}
+  DEFAULT_META_COMPRESS_BATCH_SIZE, DEFAULT_META_COMPRESS_KEEP_RECENT_SPANS,
+  DEFAULT_META_COMPRESS_MAX_MERGED_SEQ, DEFAULT_META_COMPRESS_MIN_OLD_SPANS,
+  selectColdMetaCompressionGroup, type ColdMetaCompressionGroup,
+} from './metaSpanSummarizer.js'
+export { DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT, replaceMergedSpanGroup, selectDeterministicUpgradeSpans }
 import { HostIdleDreamRunner, type HostIdleDreamOptions, type SilentDreamActivityKind } from './idleDreamRunner.js'
 import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBridge.js'
-import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
+import { extractCompactLiveBoardSnapshot, extractStaticTopologyFromBoard, renderCompactLiveBoardBaseline } from './stateDelta.js'
+import { buildLayer0SystemPrefix } from './stateProjection.js'
 import type { CompressionSpan } from './store.js'
-import {
-  DEVICE_HOST_ID,
-  DEVICE_HOST_SCOPE,
-  resolveAdaptiveSoftBudgetTokens,
-} from './storeHelpers.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, computeContiguousCompressedEndSeq, resolveAdaptiveSoftBudgetTokens } from './storeHelpers.js'
 import type { CompressDeviceHostDeps } from './turnCompression.js'
+import { estimateStoredWireTurnTokens, materializeWireTurns, type HostWireTurnRecord } from './wireJournal.js'
 
 /** 主流模型 Prompt Cache TTL 多为 5 分钟；空闲 6 分钟后压缩留出 1 分钟安全余量，避免破坏热缓存。 */
 export const DEFAULT_IDLE_COMPRESS_AFTER_MS = 6 * 60_000
 export const DEFAULT_IDLE_COMPRESS_MIN_ENTRIES = 6
-export const DEFAULT_IDLE_COMPRESS_MIN_TOKENS = 4_000
+export const DEFAULT_IDLE_COMPRESS_MIN_TOKENS = 6_000
 export const DEFAULT_IDLE_COMPRESS_KEEP_TAIL_ENTRIES = 4
 export const DEFAULT_IDLE_COMPRESS_KEEP_TAIL_USER_TURNS = 2
 export const DEFAULT_IDLE_MICRO_SPAN_MAX_SEQ = 4
@@ -48,7 +48,7 @@ export interface HostIdleCompressionOptions {
   idleAfterMs?: number
   /** 未压缩区间最小条目数门槛（默认 6），防止短对话无效触发。 */
   minEntries?: number
-  /** 未压缩区间最小估算 Token 门槛（默认 4000），控制成本与收益比。 */
+  /** 未压缩区间最小估算 Token 门槛（默认 6000），控制活跃窗口稳态并避免微碎片触发。 */
   minTokens?: number
   /** 尾部至少保留的未压缩记录条数（默认 4）。 */
   keepTailEntries?: number
@@ -62,6 +62,14 @@ export interface HostIdleCompressionOptions {
   microSpanMaxMergedSeq?: number
   /** 单次空闲窗口限量对历史 deterministic 摘要执行 LLM 重摘要升级的段数上限（默认 2，0 关闭）。 */
   maxDeterministicUpgradesPerIdle?: number
+  /** 二级冷摘要（Meta-Compression）保留不合并的近期段数（默认 8）。 */
+  metaCompressKeepRecentSpans?: number
+  /** 触发二级冷摘要的最小冷区旧段数（默认 6，0 关闭）。 */
+  metaCompressMinOldSpans?: number
+  /** 单次空闲窗口二级冷摘要最多合并的早期段数（默认 6）。 */
+  metaCompressBatchSize?: number
+  /** 单次二级冷摘要合并后的最大 seq 跨度上限（默认 400）。 */
+  metaCompressMaxMergedSeq?: number
   /** 后台无感 Dreaming 记忆巩固调度选项（默认启用，与 DCP 互斥错峰协同）。 */
   dream?: HostIdleDreamOptions
 }
@@ -102,7 +110,7 @@ export function selectIdleCompressionRanges(
   options?: Pick<
     HostIdleCompressionOptions,
     'minEntries' | 'minTokens' | 'keepTailEntries' | 'keepTailUserTurns'
-  >,
+  > & { wireTurns?: readonly HostWireTurnRecord[] },
 ): IdleCompressionSelection {
   const minEntries = Math.max(1, options?.minEntries ?? DEFAULT_IDLE_COMPRESS_MIN_ENTRIES)
   const minTokens = Math.max(0, options?.minTokens ?? DEFAULT_IDLE_COMPRESS_MIN_TOKENS)
@@ -140,18 +148,31 @@ export function selectIdleCompressionRanges(
     return { eligible: false, ranges: [], uncoveredEntries: 0, estimatedTokens: 0 }
   }
 
+  const sortedWireTurns =
+    options?.wireTurns !== undefined && options.wireTurns.length > 0
+      ? [...options.wireTurns].sort((a, b) => a.turnSeq - b.turnSeq)
+      : []
+  const countedWireTurns = new Set<number>()
+  let wireIdx = 0
   let uncoveredEntries = 0
   let estimatedTokens = 0
   let rangeIdx = 0
   for (const entry of entries) {
-    while (rangeIdx < ranges.length && ranges[rangeIdx]!.endSeq < entry.seq) {
-      rangeIdx += 1
-    }
+    while (rangeIdx < ranges.length && ranges[rangeIdx]!.endSeq < entry.seq) rangeIdx += 1
     const range = ranges[rangeIdx]
     if (range === undefined) break
     if (entry.seq >= range.startSeq && entry.seq <= range.endSeq) {
       uncoveredEntries += 1
-      estimatedTokens += estimateEntryHistoryTokens(entry)
+      while (wireIdx < sortedWireTurns.length && sortedWireTurns[wireIdx]!.endSeq < entry.seq) wireIdx += 1
+      const wt = sortedWireTurns[wireIdx]
+      if (wt !== undefined && entry.seq >= wt.turnSeq && entry.seq <= wt.endSeq) {
+        if (!countedWireTurns.has(wt.turnSeq)) {
+          countedWireTurns.add(wt.turnSeq)
+          estimatedTokens += estimateStoredWireTurnTokens(wt)
+        }
+      } else {
+        estimatedTokens += estimateEntryHistoryTokens(entry)
+      }
     }
   }
 
@@ -315,6 +336,10 @@ export class HostIdleCompressor {
   private readonly microSpanMinMergeCount: number
   private readonly microSpanMaxMergedSeq: number
   private readonly maxDeterministicUpgradesPerIdle: number
+  private readonly metaCompressKeepRecentSpans: number
+  private readonly metaCompressMinOldSpans: number
+  private readonly metaCompressBatchSize: number
+  private readonly metaCompressMaxMergedSeq: number
   private readonly logger: Logger
   private readonly dreamRunner: HostIdleDreamRunner
   private timer: NodeJS.Timeout | null = null
@@ -341,6 +366,10 @@ export class HostIdleCompressor {
       options?.microSpanMaxMergedSeq ?? DEFAULT_IDLE_MICRO_SPAN_MAX_MERGED_SEQ,
     )
     this.maxDeterministicUpgradesPerIdle = Math.max(0, options?.maxDeterministicUpgradesPerIdle ?? DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT)
+    this.metaCompressKeepRecentSpans = Math.max(1, options?.metaCompressKeepRecentSpans ?? DEFAULT_META_COMPRESS_KEEP_RECENT_SPANS)
+    this.metaCompressMinOldSpans = Math.max(0, options?.metaCompressMinOldSpans ?? DEFAULT_META_COMPRESS_MIN_OLD_SPANS)
+    this.metaCompressBatchSize = Math.max(2, options?.metaCompressBatchSize ?? DEFAULT_META_COMPRESS_BATCH_SIZE)
+    this.metaCompressMaxMergedSeq = Math.max(20, options?.metaCompressMaxMergedSeq ?? DEFAULT_META_COMPRESS_MAX_MERGED_SEQ)
     this.logger = deps.logger ?? silentLogger
     this.dreamRunner = new HostIdleDreamRunner({ ...deps, isCompressionRunning: () => this.activeRun !== null }, options?.dream)
   }
@@ -433,24 +462,17 @@ export class HostIdleCompressor {
     }
     const snapshotMaxSeq = meta.lastSeq
     const contextStartSeq = meta.contextStartSeq ?? 0
+    const currentActiveSpanStartSeq = meta.activeSpanStartSeq ?? 0
     const entries = this.deps.store.readTranscriptSinceSeq(DEVICE_HOST_ID, contextStartSeq)
     const existingSpans = this.deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq)
-    const selection = selectIdleCompressionRanges(entries, existingSpans, {
-      minEntries: this.minEntries,
-      minTokens: this.minTokens,
-      keepTailEntries: this.keepTailEntries,
-      keepTailUserTurns: this.keepTailUserTurns,
-    })
-    const microGroups = selectAdjacentMicroSpanGroups(existingSpans, entries, {
-      microSpanMaxSeq: this.microSpanMaxSeq,
-      microSpanMinMergeCount: this.microSpanMinMergeCount,
-      microSpanMaxMergedSeq: this.microSpanMaxMergedSeq,
-    })
-    const upgradeSpans = selectDeterministicUpgradeSpans(existingSpans, entries, {
-      maxCount: this.maxDeterministicUpgradesPerIdle,
-      excludeRanges: microGroups,
-    })
-    if (!selection.eligible && microGroups.length === 0 && upgradeSpans.length === 0) {
+    const activeSpansForMaintenance = currentActiveSpanStartSeq > 0 ? existingSpans.filter(s => s.startSeq >= currentActiveSpanStartSeq) : existingSpans
+    const wireRecords = this.deps.store.readWireJournal(DEVICE_HOST_ID).filter(t => t.turnSeq > contextStartSeq)
+    const selection = selectIdleCompressionRanges(entries, existingSpans, { minEntries: this.minEntries, minTokens: this.minTokens, keepTailEntries: this.keepTailEntries, keepTailUserTurns: this.keepTailUserTurns, wireTurns: wireRecords })
+    const microGroups = selectAdjacentMicroSpanGroups(activeSpansForMaintenance, entries, { microSpanMaxSeq: this.microSpanMaxSeq, microSpanMinMergeCount: this.microSpanMinMergeCount, microSpanMaxMergedSeq: this.microSpanMaxMergedSeq })
+    const metaGroup = this.metaCompressMinOldSpans > 0 ? selectColdMetaCompressionGroup(existingSpans, entries, { keepRecentSpans: this.metaCompressKeepRecentSpans, minOldSpans: this.metaCompressMinOldSpans, batchSize: this.metaCompressBatchSize, maxMergedSeq: this.metaCompressMaxMergedSeq, excludeRanges: microGroups }) : null
+    const upgradeSpans = selectDeterministicUpgradeSpans(activeSpansForMaintenance, entries, { maxCount: this.maxDeterministicUpgradesPerIdle, excludeRanges: [...microGroups, ...(metaGroup !== null ? [metaGroup] : [])] })
+    const preWindow = computeNextActiveSpanStartSeq(existingSpans, currentActiveSpanStartSeq)
+    if (!selection.eligible && microGroups.length === 0 && metaGroup === null && upgradeSpans.length === 0 && !preWindow.advanced) {
       this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
       return false
     }
@@ -474,97 +496,51 @@ export class HostIdleCompressor {
           ? { ...shellProxy, ...process.env }
           : undefined
 
+      const llmCommon = {
+        route: routeRes.route, signal: abortCtrl.signal,
+        ...(proxyEnv !== undefined ? { proxyEnv } : {}),
+        ...(this.deps.fetchImpl !== undefined ? { fetchImpl: this.deps.fetchImpl } : {}),
+        ...(this.deps.streamImpl !== undefined ? { streamImpl: this.deps.streamImpl } : {}),
+      }
       const generated: CompressionSpan[] = []
       const nowIso = this.deps.now().toISOString()
       for (const range of selection.ranges) {
         if (this.isInterrupted(abortCtrl.signal)) return false
-        const res = await summarizeSpanWithLlm({
-          entries,
-          startSeq: range.startSeq,
-          endSeq: range.endSeq,
-          route: routeRes.route,
-          signal: abortCtrl.signal,
-          ...(proxyEnv !== undefined ? { proxyEnv } : {}),
-          ...(this.deps.fetchImpl !== undefined ? { fetchImpl: this.deps.fetchImpl } : {}),
-          ...(this.deps.streamImpl !== undefined ? { streamImpl: this.deps.streamImpl } : {}),
-        })
+        const res = await summarizeSpanWithLlm({ entries, startSeq: range.startSeq, endSeq: range.endSeq, ...llmCommon })
         if (this.isInterrupted(abortCtrl.signal)) return false
-        generated.push({
-          startSeq: range.startSeq,
-          endSeq: range.endSeq,
-          summary: res.summary,
-          createdAt: nowIso,
-          source: res.source,
-          ...(res.fallbackReason !== undefined ? { fallbackReason: res.fallbackReason } : {}),
-        })
+        generated.push({ startSeq: range.startSeq, endSeq: range.endSeq, summary: res.summary, createdAt: nowIso, source: res.source, ...(res.fallbackReason !== undefined ? { fallbackReason: res.fallbackReason } : {}) })
       }
 
       const mergedMicroSpans: CompressionSpan[] = []
       for (const group of microGroups) {
         if (this.isInterrupted(abortCtrl.signal)) return false
-        const hasEntriesInGroup = entries.some(
-          entry => entry.seq >= group.startSeq && entry.seq <= group.endSeq,
-        )
-        let summary: string
-        let source: 'llm' | 'deterministic' | undefined
-        let fallbackReason: string | undefined
-        if (hasEntriesInGroup) {
-          const res = await summarizeSpanWithLlm({
-            entries,
-            startSeq: group.startSeq,
-            endSeq: group.endSeq,
-            route: routeRes.route,
-            signal: abortCtrl.signal,
-            ...(proxyEnv !== undefined ? { proxyEnv } : {}),
-            ...(this.deps.fetchImpl !== undefined ? { fetchImpl: this.deps.fetchImpl } : {}),
-            ...(this.deps.streamImpl !== undefined ? { streamImpl: this.deps.streamImpl } : {}),
-          })
-          if (this.isInterrupted(abortCtrl.signal)) return false
-          summary = res.summary
-          source = res.source
-          fallbackReason = res.fallbackReason
-        } else {
-          summary = group.spans.map(s => s.summary.trim()).filter(Boolean).join('\n')
-          source = 'deterministic'
-          fallbackReason = 'micro_span_concat'
-        }
-        mergedMicroSpans.push({
-          startSeq: group.startSeq,
-          endSeq: group.endSeq,
-          summary,
-          createdAt: nowIso,
-          ...(source !== undefined ? { source } : {}),
-          ...(fallbackReason !== undefined ? { fallbackReason } : {}),
-        })
+        const hasEntriesInGroup = entries.some(entry => entry.seq >= group.startSeq && entry.seq <= group.endSeq)
+        const res = hasEntriesInGroup
+          ? await summarizeSpanWithLlm({ entries, startSeq: group.startSeq, endSeq: group.endSeq, ...llmCommon })
+          : { summary: group.spans.map(s => s.summary.trim()).filter(Boolean).join('\n'), source: 'deterministic' as const, fallbackReason: 'micro_span_concat' }
+        if (this.isInterrupted(abortCtrl.signal)) return false
+        mergedMicroSpans.push({ startSeq: group.startSeq, endSeq: group.endSeq, summary: res.summary, createdAt: nowIso, source: res.source, ...(res.fallbackReason !== undefined ? { fallbackReason: res.fallbackReason } : {}) })
+      }
+
+      let metaMergedSpan: CompressionSpan | null = null
+      if (metaGroup !== null && !this.isInterrupted(abortCtrl.signal)) {
+        const res = await summarizeMetaSpansWithLlm({ spans: metaGroup.spans, ...llmCommon })
+        if (this.isInterrupted(abortCtrl.signal)) return false
+        metaMergedSpan = { startSeq: metaGroup.startSeq, endSeq: metaGroup.endSeq, summary: res.summary, createdAt: nowIso, source: res.source, ...(res.fallbackReason !== undefined ? { fallbackReason: res.fallbackReason } : {}) }
       }
 
       const upgradedSpans: CompressionSpan[] = []
       for (const span of upgradeSpans) {
         if (this.isInterrupted(abortCtrl.signal)) return false
-        const res = await summarizeSpanWithLlm({
-          entries,
-          startSeq: span.startSeq,
-          endSeq: span.endSeq,
-          route: routeRes.route,
-          signal: abortCtrl.signal,
-          ...(proxyEnv !== undefined ? { proxyEnv } : {}),
-          ...(this.deps.fetchImpl !== undefined ? { fetchImpl: this.deps.fetchImpl } : {}),
-          ...(this.deps.streamImpl !== undefined ? { streamImpl: this.deps.streamImpl } : {}),
-        })
+        const res = await summarizeSpanWithLlm({ entries, startSeq: span.startSeq, endSeq: span.endSeq, ...llmCommon })
         if (this.isInterrupted(abortCtrl.signal)) return false
         if (res.source === 'llm') {
-          upgradedSpans.push({
-            startSeq: span.startSeq,
-            endSeq: span.endSeq,
-            summary: res.summary,
-            createdAt: nowIso,
-            source: 'llm',
-          })
+          upgradedSpans.push({ startSeq: span.startSeq, endSeq: span.endSeq, summary: res.summary, createdAt: nowIso, source: 'llm' })
         }
       }
 
       if (
-        (generated.length === 0 && mergedMicroSpans.length === 0 && upgradedSpans.length === 0) ||
+        (generated.length === 0 && mergedMicroSpans.length === 0 && metaMergedSpan === null && upgradedSpans.length === 0 && !preWindow.advanced) ||
         this.isInterrupted(abortCtrl.signal)
       ) {
         this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
@@ -572,17 +548,14 @@ export class HostIdleCompressor {
       }
 
       if ((this.deps.store.readMeta(DEVICE_HOST_ID)?.contextStartSeq ?? 0) !== contextStartSeq) return false
-      let merged = this.deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq)
-      for (const span of mergedMicroSpans) {
-        merged = replaceMergedSpanGroup(merged, span)
+      if (generated.length > 0 || mergedMicroSpans.length > 0 || metaMergedSpan !== null || upgradedSpans.length > 0) {
+        let merged = this.deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq)
+        for (const span of mergedMicroSpans) merged = replaceMergedSpanGroup(merged, span)
+        if (metaMergedSpan !== null) merged = replaceMergedSpanGroup(merged, metaMergedSpan)
+        for (const span of upgradedSpans) merged = replaceMergedSpanGroup(merged, span)
+        for (const span of generated) merged = mergeCompressionSpan(merged, span)
+        this.deps.store.writeCompressions(DEVICE_HOST_ID, merged)
       }
-      for (const span of upgradedSpans) {
-        merged = replaceMergedSpanGroup(merged, span)
-      }
-      for (const span of generated) {
-        merged = mergeCompressionSpan(merged, span)
-      }
-      this.deps.store.writeCompressions(DEVICE_HOST_ID, merged)
       this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
 
       const board = await (this.deps.buildStateBoard
@@ -590,54 +563,62 @@ export class HostIdleCompressor {
         : this.deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE))
       if (this.isInterrupted(abortCtrl.signal)) return true
 
-      const latestEntries = this.deps.store.readTranscriptSinceSeq(DEVICE_HOST_ID, contextStartSeq); const latestSpans = this.deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq)
-      const actor = buildMemoryActor({
-        ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}),
-        listManagedProjects: this.deps.listManagedProjects,
-      })
+      const latestEntries = this.deps.store.readTranscriptSinceSeq(DEVICE_HOST_ID, contextStartSeq)
+      const latestSpans = this.deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq)
+      const windowDecision = computeNextActiveSpanStartSeq(latestSpans, currentActiveSpanStartSeq)
+      const effectiveActiveSpanStartSeq = windowDecision.nextActiveSpanStartSeq
+      this.deps.store.pruneWireJournalForCompressions(DEVICE_HOST_ID, latestSpans, effectiveActiveSpanStartSeq)
+      const latestSkipSeq = computeContiguousCompressedEndSeq(latestSpans, contextStartSeq)
+      const latestWireTurns = (
+        await materializeWireTurns(
+          this.deps.store
+            .readWireJournal(DEVICE_HOST_ID)
+            .filter(t => t.endSeq > latestSkipSeq && t.endSeq > contextStartSeq),
+          routeRes.route.protocol,
+        )
+      ).turns
+      const actor = buildMemoryActor({ ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}), listManagedProjects: this.deps.listManagedProjects })
       const memoryProjection = buildActorLayer0MemoryProjection(this.deps.memoryStore, actor)
       const digests = this.deps.store.readArchiveDigests(DEVICE_HOST_ID)
       const toolSchemas = this.deps.listToolSchemas?.()
       const baseBudgets = computeContextBudgets(routeRes.route.contextWindow)
       const hardBudgetTokens = baseBudgets.hardBudgetTokens
-      const softBudgetTokens = resolveAdaptiveSoftBudgetTokens(
-        baseBudgets.softBudgetTokens,
-        hardBudgetTokens,
-        this.deps.store.readCacheDiagnostics(DEVICE_HOST_ID),
-      )
+      const softBudgetTokens = resolveAdaptiveSoftBudgetTokens(baseBudgets.softBudgetTokens, hardBudgetTokens, this.deps.store.readCacheDiagnostics(DEVICE_HOST_ID))
+      const nextLastCompressedAt =
+        generated.length > 0 ? nowIso : meta.compression.lastCompressedAt
       const pruned = buildPrunedLlmMessages({
-        systemPrefix: buildLayer0SystemPrefix({
-          scope: DEVICE_HOST_SCOPE,
-          memoryProjection,
-          ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}),
-        }),
-        transcript: latestEntries,
-        compressions: latestSpans,
-        liveTailMessage: renderLayer2LiveStateBoard({
-          board,
-          crons: this.deps.listCrons(),
-          ...(digests.length > 0 ? { archiveDigests: digests } : {}),
-        }),
+        systemPrefix: buildLayer0SystemPrefix({ scope: DEVICE_HOST_SCOPE, memoryProjection, staticTopology: extractStaticTopologyFromBoard(board), ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}) }),
+        transcript: latestEntries, compressions: latestSpans,
+        ...(latestWireTurns.length > 0 ? { wireTurns: latestWireTurns } : {}),
+        ...(effectiveActiveSpanStartSeq > 0 ? { activeSpanStartSeq: effectiveActiveSpanStartSeq } : {}),
+        liveTailMessage: latestWireTurns.length === 0 ? renderCompactLiveBoardBaseline(extractCompactLiveBoardSnapshot(board)) : '',
         ...(toolSchemas !== undefined ? { tools: toolSchemas } : {}),
-        softBudgetTokens,
-        hardBudgetTokens,
-        archiveDigestCount: digests.length,
-        memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
-        lastCompressedAt: nowIso,
+        skipEphemeralPrune: true,
+        softBudgetTokens, hardBudgetTokens,
+        archiveDigestCount: digests.length, memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
+        ...(nextLastCompressedAt !== undefined ? { lastCompressedAt: nextLastCompressedAt } : {}),
       })
       const updated = this.deps.store.updateMeta(
         DEVICE_HOST_SCOPE,
         this.deps.now().toISOString(),
-        cur => ({ ...cur, compression: pruned.stats }),
+        cur => ({
+          ...cur,
+          ...(windowDecision.advanced ? { activeSpanStartSeq: effectiveActiveSpanStartSeq } : {}),
+          compression: pruned.stats,
+        }),
       )
       this.deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
         type: 'summary_updated',
         summary: await this.deps.buildSummary(updated, board),
       })
+      const latestActiveSpans =
+        effectiveActiveSpanStartSeq > 0
+          ? latestSpans.filter(s => s.startSeq >= effectiveActiveSpanStartSeq)
+          : latestSpans
       if (
         !this.isInterrupted(abortCtrl.signal) &&
         upgradedSpans.length > 0 &&
-        selectDeterministicUpgradeSpans(latestSpans, latestEntries, { maxCount: 1 }).length > 0
+        selectDeterministicUpgradeSpans(latestActiveSpans, latestEntries, { maxCount: 1 }).length > 0
       ) {
         this.hasPendingDeterministicUpgrade = true
       }

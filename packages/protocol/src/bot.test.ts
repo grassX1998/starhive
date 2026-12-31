@@ -11,8 +11,10 @@ import {
   flowPreflightTargetSchema,
   hostAgentRemoteTaskCreateBodySchema,
   isDelegatedTaskForBot,
+  isSubtaskOrchestrator,
   isTaskOwnedByBot,
   listActiveScenarioBotIdsFromBots,
+  shouldTaskWakeBot,
   summarizeBotBoardCounts,
   taskOrchestratorRefSchema,
   telemetryDomainSchema,
@@ -63,11 +65,11 @@ describe('bot domain schemas', () => {
       }).success,
     ).toBe(false)
 
-    // Flow preflight target 兼容映射旧枚举值
+    // Flow preflight target 严格校验现行枚举值
     expect(flowPreflightTargetSchema.parse('all_devices')).toBe('all_devices')
     expect(flowPreflightTargetSchema.parse('any_device')).toBe('any_device')
-    expect(flowPreflightTargetSchema.parse('all_scoped_devices')).toBe('all_devices')
-    expect(flowPreflightTargetSchema.parse('any_scoped_device')).toBe('any_device')
+    expect(flowPreflightTargetSchema.safeParse('all_scoped_devices').success).toBe(false)
+    expect(flowPreflightTargetSchema.safeParse('any_scoped_device').success).toBe(false)
     expect(flowPreflightTargetSchema.parse({ deviceId: 'dev-1' })).toEqual({ deviceId: 'dev-1' })
   })
 
@@ -180,7 +182,7 @@ describe('bot domain schemas', () => {
         {
           chatId: 'm-dev',
           title: '多阶段发布',
-          engine: 'claude',
+          engine: 'agy',
           projectPath: '/srv/starhive',
           turnState: 'idle',
           taskKind: 'orchestrator',
@@ -200,7 +202,7 @@ describe('bot domain schemas', () => {
         {
           chatId: 's-dev-1',
           title: '阶段 1',
-          engine: 'claude',
+          engine: 'agy',
           projectPath: '/srv/starhive',
           turnState: 'running',
           orchestrator: {
@@ -244,28 +246,56 @@ describe('bot domain schemas', () => {
     })
   })
 
-  it('recognizes delegatedFromBotId in isTaskOwnedByBot & isDelegatedTaskForBot and preserves retainAfterArchive confirmations', () => {
+  it('excludes delegatedFromBotId from delegator ownership, isolates subtasks, and gates shouldTaskWakeBot for manual tasks', () => {
+    const activeIds = () => new Set(['bot:scn_ops', 'bot:scn_infra'])
     const delegatedOrch = {
       deviceId: 'ivo-win',
       hostId: 'bot:scn_ops',
       botId: 'bot:scn_ops',
       botName: 'ivo-win Ops',
-      delegatedFromBotId: 'bot:scn_infra',
-      delegatedFromBotName: '基础设施与多节点',
+      delegatedFromBotId: STARHIVE_BOT_ID,
+      delegatedFromBotName: 'Starhive',
       delegatedFromDeviceId: 'dev-root',
       delegationId: 'dlg_abc123',
       boundAt: '2026-12-16T00:00:00.000Z',
     }
-    expect(isTaskOwnedByBot(delegatedOrch, { botId: 'bot:scn_infra', botKind: 'scenario' })).toBe(true)
+    // 委托任务仅归属执行方，不再混入委托方或 bot:starhive
+    expect(isTaskOwnedByBot(delegatedOrch, { botId: STARHIVE_BOT_ID, botKind: 'starhive', listActiveScenarioBotIds: activeIds })).toBe(false)
+    expect(isTaskOwnedByBot(delegatedOrch, { botId: 'bot:scn_infra', botKind: 'scenario' })).toBe(false)
     expect(isTaskOwnedByBot(delegatedOrch, { botId: 'bot:scn_ops', botKind: 'scenario' })).toBe(true)
-    expect(isTaskOwnedByBot(delegatedOrch, { botId: 'bot:scn_other', botKind: 'scenario' })).toBe(false)
-    expect(isDelegatedTaskForBot(delegatedOrch, 'bot:scn_infra')).toBe(true)
+    expect(isDelegatedTaskForBot(delegatedOrch, STARHIVE_BOT_ID)).toBe(true)
     expect(isDelegatedTaskForBot(delegatedOrch, 'bot:scn_ops')).toBe(false)
+
+    // 跨项目 Subtask 隔离标识永不归属或唤醒任何 Bot
+    const subtaskOrch = { deviceId: 'dev-root', hostId: 'subtask:parent-1', boundAt: '2026-12-29T00:00:00.000Z' }
+    expect(isSubtaskOrchestrator(subtaskOrch)).toBe(true)
+    expect(isTaskOwnedByBot(subtaskOrch, { botId: STARHIVE_BOT_ID, botKind: 'starhive', listActiveScenarioBotIds: activeIds })).toBe(false)
+    expect(isTaskOwnedByBot(undefined, { botId: STARHIVE_BOT_ID, botKind: 'starhive', listActiveScenarioBotIds: activeIds }, { isSubtask: true })).toBe(false)
+
+    // shouldTaskWakeBot：无主手动任务不唤醒 bot:starhive；仅显式归属 bot:starhive 与已归档 Scenario Bot 允许唤醒
+    const starhiveFilter = { botId: STARHIVE_BOT_ID, botKind: 'starhive' as const, listActiveScenarioBotIds: activeIds }
+    expect(shouldTaskWakeBot(undefined, starhiveFilter)).toBe(false)
+    expect(shouldTaskWakeBot({ deviceId: 'd1', hostId: 'device:self', boundAt: '2026-12-29T00:00:00.000Z' }, starhiveFilter)).toBe(false)
+    expect(shouldTaskWakeBot(subtaskOrch, starhiveFilter)).toBe(false)
+    expect(shouldTaskWakeBot(delegatedOrch, starhiveFilter)).toBe(false)
+    expect(shouldTaskWakeBot({ deviceId: 'd1', hostId: STARHIVE_BOT_ID, botId: STARHIVE_BOT_ID, boundAt: '2026-12-29T00:00:00.000Z' }, starhiveFilter)).toBe(true)
+    expect(shouldTaskWakeBot({ deviceId: 'd1', hostId: 'bot:scn_archived', botId: 'bot:scn_archived', boundAt: '2026-12-29T00:00:00.000Z' }, starhiveFilter)).toBe(true)
+    expect(shouldTaskWakeBot(delegatedOrch, { botId: 'bot:scn_ops', botKind: 'scenario' })).toBe(true)
 
     const board: HostAgentStateBoard = {
       generatedAt: '2026-12-16T01:00:00.000Z',
       scope: { kind: 'device' },
-      activeTasks: [],
+      activeTasks: [
+        {
+          chatId: 't-delegated-1',
+          title: '跨 Bot 委托任务',
+          engine: 'codex',
+          projectPath: '/srv/infra',
+          turnState: 'running',
+          orchestrator: delegatedOrch,
+          updatedAt: '2026-12-16T01:00:00.000Z',
+        },
+      ],
       pendingDecisions: [],
       pendingTaskConfirmations: [
         {
@@ -282,8 +312,105 @@ describe('bot domain schemas', () => {
       ],
       enabledCronsCount: 0,
     }
-    const slice = filterBotOwnedSubtasks(board, { botId: 'bot:scn_infra', botKind: 'scenario' })
-    expect(slice.confirmations).toHaveLength(1)
-    expect(slice.confirmations[0]?.taskRef.chatId).toBe('rem-err-1')
+    const starhiveSlice = filterBotOwnedSubtasks(board, starhiveFilter)
+    expect(starhiveSlice.tasks).toEqual([])
+    expect(starhiveSlice.confirmations).toHaveLength(1)
+    expect(starhiveSlice.confirmations[0]?.taskRef.chatId).toBe('rem-err-1')
+    const opsSlice = filterBotOwnedSubtasks(board, { botId: 'bot:scn_ops', botKind: 'scenario' })
+    expect(opsSlice.tasks.map(t => t.chatId)).toEqual(['t-delegated-1'])
+  })
+
+  it('merges bound Plan↔Mission pairs into 1 top-level active/running task in summarizeBotBoardCounts', () => {
+    const orch = { deviceId: 'd1', hostId: 'bot:scn_trade', botId: 'bot:scn_trade', boundAt: '2026-12-30T08:00:00.000Z' }
+    const board: HostAgentStateBoard = {
+      generatedAt: '2026-12-30T09:00:00.000Z',
+      scope: { kind: 'device' },
+      activeTasks: [
+        {
+          chatId: 'plan-1',
+          title: '9 阶段联合编排方案',
+          engine: 'agy',
+          projectPath: '/srv/glu',
+          turnState: 'idle',
+          taskIntent: 'plan',
+          managedMissionId: 'mission-1',
+          orchestrator: orch,
+          updatedAt: '2026-12-30T09:00:00.000Z',
+        },
+        {
+          chatId: 'mission-1',
+          title: '9 阶段联合编排 Mission',
+          engine: 'agy',
+          projectPath: '/srv/glu',
+          turnState: 'idle',
+          taskKind: 'orchestrator',
+          ownerPlanChatId: 'plan-1',
+          missionProgress: {
+            phase: 'running',
+            doneMilestones: 0,
+            totalMilestones: 0,
+            activeChildCount: 1,
+            autoAdvanceEnabled: true,
+            doneStages: 3,
+            totalStages: 9,
+            runningStages: 1,
+          },
+          orchestrator: orch,
+          updatedAt: '2026-12-30T09:00:00.000Z',
+        },
+        {
+          chatId: 'stage-4',
+          title: '阶段 4',
+          engine: 'agy',
+          projectPath: '/srv/glu',
+          turnState: 'running',
+          orchestrator: { ...orch, parentTaskId: 'mission-1', milestoneId: 'stage4' },
+          updatedAt: '2026-12-30T09:00:00.000Z',
+        },
+        {
+          chatId: 'plan-2',
+          title: '6 阶段盘后修复方案',
+          engine: 'agy',
+          projectPath: '/srv/glu',
+          turnState: 'idle',
+          taskIntent: 'plan',
+          managedMissionId: 'mission-2',
+          orchestrator: orch,
+          updatedAt: '2026-12-30T09:00:00.000Z',
+        },
+        {
+          chatId: 'mission-2',
+          title: '6 阶段盘后修复 Mission',
+          engine: 'agy',
+          projectPath: '/srv/glu',
+          turnState: 'idle',
+          taskKind: 'orchestrator',
+          ownerPlanChatId: 'plan-2',
+          missionProgress: {
+            phase: 'waiting_trigger',
+            doneMilestones: 0,
+            totalMilestones: 0,
+            activeChildCount: 0,
+            waitingReason: '等待 15:30 盘后时间门禁',
+            autoAdvanceEnabled: true,
+            doneStages: 0,
+            totalStages: 6,
+            runningStages: 1,
+          },
+          orchestrator: orch,
+          updatedAt: '2026-12-30T09:00:00.000Z',
+        },
+      ],
+      pendingDecisions: [],
+      pendingTaskConfirmations: [],
+      enabledCronsCount: 0,
+    }
+    const slice = filterBotOwnedSubtasks(board, { botId: 'bot:scn_trade', botKind: 'scenario' })
+    expect(summarizeBotBoardCounts(slice)).toEqual({
+      activeTasksCount: 2,
+      runningTasksCount: 2,
+      pendingDecisionsCount: 0,
+      unconfirmedTasksCount: 0,
+    })
   })
 })

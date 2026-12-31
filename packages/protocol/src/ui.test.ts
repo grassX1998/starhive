@@ -33,14 +33,13 @@ const device = {
 }
 
 const engines = {
-  claude: { status: 'ready', activeVersion: '2.1.330' },
   codex: { status: 'missing' },
-  opencode: { status: 'failed', error: '下载超时' },
+  dsh: { status: 'failed', error: '下载超时' },
 }
 
 const chatSummary = {
   chatId: 'a1b2c3d4e5f6',
-  engine: 'claude',
+  engine: 'agy',
   cwd: '/home/user/project',
   mode: 'bypassPermissions',
   turnState: 'idle',
@@ -163,7 +162,7 @@ const uiEvtCases: EvtCase[] = [
   {
     op: 'engines.status',
     body: { deviceId: 'dev-1', engines },
-    invalid: { deviceId: 'dev-1', engines: {} },
+    invalid: { deviceId: 'dev-1', engines: { codex: { status: 'bad' } } },
   },
   {
     op: 'agentConfig.changed',

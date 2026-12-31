@@ -81,6 +81,8 @@ export {
 export type { PendingUpdateReceipt } from './update-receipt.js'
 export {
   DEFAULT_UPDATER_TIMEOUTS,
+  UPDATE_GUARD_REASON_PREFIXES,
+  UpdateGuardError,
   UpdateInProgressError,
   UpdateInvalidError,
   UpdateStepError,
@@ -89,9 +91,11 @@ export {
 export type {
   StartUpdateInput,
   StartUpdateResult,
+  UpdateGuardReason,
   Updater,
   UpdaterOptions,
   UpdaterSink,
+  UpdaterSwitchGuard,
   UpdaterTimeouts,
 } from './updater.js'
 export { brokerArtifactUrls, brokerUrl, enrollUrl, normalizeGatewayUrl } from './url.js'

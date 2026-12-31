@@ -5,6 +5,9 @@ import type { BrokerEvtBody, UpdatePhase, UpdateRecord } from '@starhive/protoco
 import type { AutoUpdateGuardStore } from './autoUpdateState.js'
 import { isNewerVersion } from './githubApi.js'
 
+/** 内存中保留的更新记录上限；超出后优先淘汰最早的终态记录，防止长期运行内存无限增长。 */
+export const MAX_TRACKED_UPDATES = 200
+
 /**
  * 直连热更新记录状态机：
  * 负责维护设备更新进度、终态对账（succeeded / rolled_back / failed）、僵尸记录超时回收，
@@ -13,12 +16,28 @@ import { isNewerVersion } from './githubApi.js'
 export class DirectUpdateTracker {
   private readonly guard: AutoUpdateGuardStore
   private readonly now: () => Date
+  private readonly maxTrackedUpdates: number
   private readonly updates = new Map<string, UpdateRecord>()
   private readonly updateMeta = new Map<string, { phase: UpdatePhase; updatedAtMs: number }>()
 
-  constructor(options: { guard: AutoUpdateGuardStore; now?: () => Date }) {
+  constructor(options: {
+    guard: AutoUpdateGuardStore
+    now?: () => Date
+    maxTrackedUpdates?: number
+  }) {
     this.guard = options.guard
     this.now = options.now ?? (() => new Date())
+    this.maxTrackedUpdates = Math.max(1, options.maxTrackedUpdates ?? MAX_TRACKED_UPDATES)
+  }
+
+  private pruneIfNeeded(): void {
+    if (this.updates.size <= this.maxTrackedUpdates) return
+    for (const [id, record] of this.updates) {
+      if (this.updates.size <= this.maxTrackedUpdates) break
+      if (record.status === 'running' || record.status === 'pending') continue
+      this.updates.delete(id)
+      this.updateMeta.delete(id)
+    }
   }
 
   hasActiveUpdate(target: string): boolean {
@@ -58,6 +77,7 @@ export class DirectUpdateTracker {
     if (status === 'running') {
       this.updateMeta.set(record.updateId, { phase: 'prepared', updatedAtMs: nowDate.getTime() })
     }
+    this.pruneIfNeeded()
     return record
   }
 
@@ -83,6 +103,7 @@ export class DirectUpdateTracker {
     this.updates.set(updateId, next)
     if (terminal) {
       this.updateMeta.delete(updateId)
+      this.pruneIfNeeded()
     } else {
       const prev = this.updateMeta.get(updateId)
       this.updateMeta.set(updateId, {
@@ -111,6 +132,7 @@ export class DirectUpdateTracker {
         createdAt: nowDate.toISOString(),
       }
       this.updates.set(body.updateId, existing)
+      this.pruneIfNeeded()
     }
     if (existing === undefined || existing.target !== deviceId || existing.status !== 'running') {
       return undefined

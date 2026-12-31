@@ -168,6 +168,42 @@ describe('BotTelemetryObservationsCard & useBotTelemetry', () => {
     })
     expect(onBoardMutated).toHaveBeenCalledTimes(2)
   })
+
+  it('useBotTelemetry 在 WS state:open 重连与切回前台 visibilitychange(5s 节流) 时自动补拉', async () => {
+    const listeners = new Set<(ev: import('../../../conn/types').ConnectionEvent) => void>()
+    const list = vi.fn(async () => ({ items: [], updatedAt: '2026-12-17T10:05:00Z' }))
+    const connection: BotTelemetryConnection = {
+      bot: {
+        telemetry: {
+          list,
+          promoteToPlan: vi.fn(),
+          dismiss: vi.fn(),
+        },
+      },
+      subscribe: fn => {
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      },
+    }
+
+    function SyncHarness() {
+      useBotTelemetry(connection, 'bot:scn_platform', true)
+      return <div />
+    }
+
+    render(<SyncHarness />)
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1))
+
+    // WS 重连触发补拉
+    for (const fn of listeners) fn({ type: 'state', state: 'open' })
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2))
+
+    // visibilitychange 切回前台触发补拉，5s 内连续触发被节流为 1 次
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(3))
+  })
 })
 
 describe('BotEditorModal telemetrySubscriptions 配置', () => {

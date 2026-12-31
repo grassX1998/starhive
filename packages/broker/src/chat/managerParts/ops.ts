@@ -191,6 +191,12 @@ export function createChatOpDispatcher(
   async function handleSend(body: unknown): Promise<Record<string, never>> {
     if (isRecord(body) && typeof body.chatId === 'string') {
       const meta = await ctx.requireMeta(body.chatId).catch(() => null)
+      if (meta?.taskKind === 'orchestrator') {
+        throw new ChatOpError(
+          'CONFLICT',
+          'Mission 编排会话不支持直接发送对话指令，请在推进图控制或来源 Plan / 阶段子任务中操作',
+        )
+      }
       if (
         meta?.kind === 'task' &&
         meta.workspace?.mode === 'inplace' &&
@@ -608,9 +614,7 @@ export function createChatOpDispatcher(
     'task.reopen': body => handleTaskReopenOp(ctx, body),
     'task.setIntent': async body => {
       const res = await handleTaskSetIntentOp(ctx, body)
-      if (res.previousIntent !== res.taskIntent) {
-        ctx.onTaskIntentChanged?.(res.chatId, res.taskIntent)
-      }
+      if (res.previousIntent !== res.taskIntent) ctx.onTaskIntentChanged?.(res.chatId, res.taskIntent)
       return res
     },
     'task.setRecyclePolicy': body => handleTaskSetRecyclePolicyOp(ctx, body),
@@ -636,15 +640,9 @@ export function createChatOpDispatcher(
 
   async function dispatch(op: string, body: unknown): Promise<unknown> {
     const handler = opTable[op]
-    if (handler === undefined) {
-      throw new ChatOpError('BAD_REQUEST', `unsupported chat op: ${op}`)
-    }
+    if (handler === undefined) throw new ChatOpError('BAD_REQUEST', `unsupported chat op: ${op}`)
     return handler(body)
   }
 
-  return {
-    dispatch,
-    subtaskHandlers,
-    cancelAllInFlightTasks: taskHandlers.cancelAllInFlight,
-  }
+  return { dispatch, subtaskHandlers, cancelAllInFlightTasks: taskHandlers.cancelAllInFlight }
 }

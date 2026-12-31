@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   computeUnknownMergeBackoffMs,
+  consumeTransientMergeRetry,
   isBrokerFallbackMergeReady,
   isMergeConflictError,
   isPrMergeabilityUnknown,
@@ -162,5 +163,200 @@ describe('autopilotPolicy', () => {
     expect(shouldResetFixPhaseToWatching(resolvingState, 'sha-1')).toBe(false)
     expect(shouldResetFixPhaseToWatching(resolvingState, 'sha-2')).toBe(true)
     expect(shouldResetFixPhaseToWatching(resolvingState, undefined)).toBe(false)
+  })
+
+  it.each<{
+    label: string
+    state: TaskDeliveryState
+    incoming: Pick<TaskRemoteStatus, 'ci' | 'pr'>
+    expected: boolean
+  }>([
+    {
+      label: 'fixing_ci 下 headSha 未变但远端 CI 已 passed -> 切回 watching',
+      state: makeBaseState({ phase: 'fixing_ci', lastHandledCiSha: 'sha-1' }),
+      incoming: {
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+        pr: { number: 42, title: 'PR', url: 'https://github.com/org/repo/pull/42', state: 'open', draft: false },
+      },
+      expected: true,
+    },
+    {
+      label: 'fixing_ci 下 headSha 未变且 CI 仍 failed -> 保持 fixing_ci',
+      state: makeBaseState({ phase: 'fixing_ci', lastHandledCiSha: 'sha-1' }),
+      incoming: {
+        ci: { state: 'failed', total: 1, passed: 0, failed: 1, pending: 0, checks: [] },
+        pr: { number: 42, title: 'PR', url: 'https://github.com/org/repo/pull/42', state: 'open', draft: false },
+      },
+      expected: false,
+    },
+    {
+      label: 'resolving_conflict 下 headSha 未变但冲突已解除且可合并 -> 切回 watching',
+      state: makeBaseState({ phase: 'resolving_conflict', lastHandledConflictKey: 'sha-1:base-1' }),
+      incoming: {
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+        pr: {
+          number: 42,
+          title: 'PR',
+          url: 'https://github.com/org/repo/pull/42',
+          state: 'open',
+          draft: false,
+          hasConflicts: false,
+          mergeable: true,
+        },
+      },
+      expected: true,
+    },
+    {
+      label: 'resolving_conflict 由 merge_api 触发且 headSha 未变时，不因陈旧 PR 元数据误切回 watching',
+      state: makeBaseState({
+        phase: 'resolving_conflict',
+        lastHandledConflictKey: 'sha-1:base-1:merge_api',
+      }),
+      incoming: {
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+        pr: {
+          number: 42,
+          title: 'PR',
+          url: 'https://github.com/org/repo/pull/42',
+          state: 'open',
+          draft: false,
+          hasConflicts: false,
+          mergeable: true,
+        },
+      },
+      expected: false,
+    },
+    {
+      label: 'resolving_conflict 下 headSha 未变且仍有冲突或不可合并 -> 保持 resolving_conflict',
+      state: makeBaseState({ phase: 'resolving_conflict', lastHandledConflictKey: 'sha-1:base-1' }),
+      incoming: {
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+        pr: {
+          number: 42,
+          title: 'PR',
+          url: 'https://github.com/org/repo/pull/42',
+          state: 'open',
+          draft: false,
+          hasConflicts: true,
+          mergeable: false,
+        },
+      },
+      expected: false,
+    },
+  ])('shouldResetFixPhaseToWatching 远端自愈判定：$label', ({ state, incoming, expected }) => {
+    expect(shouldResetFixPhaseToWatching(state, 'sha-1', incoming)).toBe(expected)
+  })
+
+  it.each<{ label: string; error: unknown; expected: boolean }>([
+    {
+      label: 'SERVICE_UNAVAILABLE HTTP timeout',
+      error: new ScmError('SERVICE_UNAVAILABLE', 'HTTP request timed out after 30000ms'),
+      expected: true,
+    },
+    {
+      label: 'SERVICE_UNAVAILABLE 502',
+      error: new ScmError('SERVICE_UNAVAILABLE', 'GitHub 服务暂时不可用：Bad Gateway', 502),
+      expected: true,
+    },
+    {
+      label: 'SERVICE_UNAVAILABLE 429',
+      error: new ScmError('SERVICE_UNAVAILABLE', 'GitHub 服务暂时不可用：Too Many Requests', 429),
+      expected: true,
+    },
+    {
+      label: '409 concurrent base modified',
+      error: new ScmError(
+        'CONFLICT',
+        'GitHub 请求冲突或校验失败：Base branch was modified. Review and try the merge again.',
+        409,
+      ),
+      expected: true,
+    },
+    {
+      label: 'plain network disconnect error',
+      error: new Error('HTTP response closed prematurely'),
+      expected: true,
+    },
+    {
+      label: 'string concurrent message (backward compat)',
+      error: 'Head branch was modified. Review and try the merge again.',
+      expected: true,
+    },
+    {
+      label: 'local proxy missing http_proxy config',
+      error: new ScmError(
+        'SERVICE_UNAVAILABLE',
+        '代理模式已设置为强制走代理，但设备上未配置 http_proxy / https_proxy',
+      ),
+      expected: false,
+    },
+    {
+      label: 'local invalid proxy URL',
+      error: new ScmError('SERVICE_UNAVAILABLE', 'invalid HTTP proxy URL: http://bad'),
+      expected: false,
+    },
+    {
+      label: 'local unsupported proxy protocol',
+      error: new ScmError('SERVICE_UNAVAILABLE', 'unsupported proxy protocol: ftp:'),
+      expected: false,
+    },
+    {
+      label: '401 unauthorized',
+      error: new ScmError('UNAUTHORIZED', 'Bad credentials', 401),
+      expected: false,
+    },
+    {
+      label: '403 forbidden',
+      error: new ScmError('UNAUTHORIZED', 'Resource not accessible by integration', 403),
+      expected: false,
+    },
+    {
+      label: '404 not found',
+      error: new ScmError('NOT_FOUND', 'PR not found', 404),
+      expected: false,
+    },
+    {
+      label: '405 not mergeable',
+      error: new ScmError('BAD_REQUEST', 'Pull Request is not mergeable', 405),
+      expected: false,
+    },
+    {
+      label: '406 not acceptable',
+      error: new ScmError('BAD_REQUEST', 'Branch cannot be merged', 406),
+      expected: false,
+    },
+    {
+      label: '422 unprocessable entity',
+      error: new ScmError('CONFLICT', 'Validation Failed', 422),
+      expected: false,
+    },
+    {
+      label: '409 non-concurrent conflict',
+      error: new ScmError('CONFLICT', 'GitHub 请求冲突或校验失败：Merge conflict', 409),
+      expected: false,
+    },
+  ])('isTransientMergeError 边界判定：$label -> $expected', ({ error, expected }) => {
+    expect(isTransientMergeError(error)).toBe(expected)
+  })
+
+  it('consumeTransientMergeRetry 默认最多重试 3 次（总计 4 次尝试）', () => {
+    const retries = new Map<string, { key: string; count: number }>()
+    expect(consumeTransientMergeRetry(retries, 'c1', '42:sha1')).toEqual({
+      canRetry: true,
+      count: 1,
+    })
+    expect(consumeTransientMergeRetry(retries, 'c1', '42:sha1')).toEqual({
+      canRetry: true,
+      count: 2,
+    })
+    expect(consumeTransientMergeRetry(retries, 'c1', '42:sha1')).toEqual({
+      canRetry: true,
+      count: 3,
+    })
+    expect(consumeTransientMergeRetry(retries, 'c1', '42:sha1')).toEqual({
+      canRetry: false,
+      count: 4,
+    })
+    expect(retries.has('c1')).toBe(false)
   })
 })

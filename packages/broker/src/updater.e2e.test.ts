@@ -21,9 +21,10 @@ import {
 import { addTrustKey } from './trust.js'
 import {
   buildArtifact,
+  cleanupRootProcesses,
   currentRef,
   ensureUpdateBuild,
-  killLingering,
+  findLingeringRootPids,
   makeRoot,
   normalReleaseMain,
   readReleases,
@@ -117,25 +118,25 @@ async function setup(options: { drainMs?: number; confirmMs?: number } = {}): Pr
 
   v1Ref = writeRelease(
     root,
-    'releases/v1',
-    normalReleaseMain({ version: 'v1', tmuxSocket, ...(drainMsForV1 !== undefined ? { drainMs: drainMsForV1 } : {}) }),
+    'releases/1.0.0',
+    normalReleaseMain({ version: '1.0.0', tmuxSocket, ...(drainMsForV1 !== undefined ? { drainMs: drainMsForV1 } : {}) }),
   )
   setCurrent(root, v1Ref)
   launcher = startLauncher(root, { confirmMs: options.confirmMs ?? 8_000 })
 
   const connection = await gateway.waitForConnection(0, 15_000)
   const hello = await connection.waitForHello(15_000)
-  expect(hello.version).toBe('v1')
+  expect(hello.version).toBe('1.0.0')
   expect(hello.update).toBeUndefined()
   return connection
 }
 
 function installV2(artifact: FakeArtifact): void {
-  // 只登记制品；releases/v2 必须由 updater 校验后解压产生。
-  gateway.setArtifact('v2', artifact)
+  // 只登记制品；releases/2.0.0 必须由 updater 校验后解压产生。
+  gateway.setArtifact('2.0.0', artifact)
 }
 
-async function buildV2(version = 'v2'): Promise<FakeArtifact> {
+async function buildV2(version = '2.0.0'): Promise<FakeArtifact> {
   return buildArtifact({
     version,
     mainSource: normalReleaseMain({ version, tmuxSocket }),
@@ -143,7 +144,7 @@ async function buildV2(version = 'v2'): Promise<FakeArtifact> {
   })
 }
 
-function sendUpdate(connection: FakeConnection, updateId: string, version = 'v2'): Promise<unknown> {
+function sendUpdate(connection: FakeConnection, updateId: string, version = '2.0.0'): Promise<unknown> {
   return connection.request('broker.update', { updateId, version })
 }
 
@@ -158,10 +159,15 @@ beforeEach(() => {
 afterEach(async () => {
   await launcher?.stop()
   launcher = null
-  if (root !== undefined) killLingering(root)
   if (tmuxSocket !== undefined) await disposeTmuxServer(tmuxSocket)
   if (gateway !== undefined) await gateway.stop()
-  if (root !== undefined) rmSync(root, { recursive: true, force: true })
+  let lingering: number[] = []
+  if (root !== undefined) {
+    await cleanupRootProcesses(root)
+    lingering = findLingeringRootPids(root)
+    rmSync(root, { recursive: true, force: true })
+  }
+  expect(lingering).toEqual([])
 })
 
 afterAll(() => {
@@ -197,11 +203,11 @@ describe('broker updater (real launcher + real broker processes)', () => {
       )
       expect((switching.body as ProgressBody).updateId).toBe(updateId)
 
-      const v2Connection = await waitForReceipt(gateway, 'v2', 'succeeded')
+      const v2Connection = await waitForReceipt(gateway, '2.0.0', 'succeeded')
       const phases = updateProgressPhases(connection, updateId)
       expect(phases).toEqual(['downloading', 'verifying', 'draining', 'switching'])
 
-      const receipt = v2Connection.helloBodies.find(hello => hello.version === 'v2')?.update
+      const receipt = v2Connection.helloBodies.find(hello => hello.version === '2.0.0')?.update
       expect(receipt?.updateId).toBe(updateId)
       expect(receipt?.result).toBe('succeeded')
 
@@ -220,7 +226,7 @@ describe('broker updater (real launcher + real broker processes)', () => {
       expect(capturePane(tmuxSocket, 'keep')).toContain(marker)
 
       await waitFor(() => readTxn(root)?.phase === 'committed', 5_000, 'txn committed')
-      expect(currentRef(root)).toBe('releases/v2')
+      expect(currentRef(root)).toBe('releases/2.0.0')
     },
     40_000,
   )
@@ -257,7 +263,7 @@ describe('broker updater (real launcher + real broker processes)', () => {
         event => (event.body as ProgressBody).phase === 'switching',
         12_000,
       )
-      await waitForReceipt(gateway, 'v2', 'succeeded')
+      await waitForReceipt(gateway, '2.0.0', 'succeeded')
 
       const events = connection.events
       const exitIndex = events.findIndex(
@@ -316,7 +322,7 @@ describe('broker updater (real launcher + real broker processes)', () => {
       )
       // exec sleep 30 应因 200ms drain 超时被杀后迅速切换，而非等到 30s 结束；放宽上限以抗 CI 2 核抖动。
       expect(Date.now() - startedAt).toBeLessThan(15_000)
-      await waitForReceipt(gateway, 'v2', 'succeeded')
+      await waitForReceipt(gateway, '2.0.0', 'succeeded')
     },
     60_000,
   )
@@ -355,8 +361,8 @@ describe('broker updater (real launcher + real broker processes)', () => {
       connection.terminate()
       await waitFor(() => !isProcessGroupAlive(pgid), 3_000, 'exec killed on disconnect')
 
-      const v2Connection = await waitForReceipt(gateway, 'v2', 'succeeded', 25_000)
-      expect(v2Connection.helloBodies.find(hello => hello.version === 'v2')?.update?.updateId).toBe(
+      const v2Connection = await waitForReceipt(gateway, '2.0.0', 'succeeded', 25_000)
+      expect(v2Connection.helloBodies.find(hello => hello.version === '2.0.0')?.update?.updateId).toBe(
         'upd-disconnect',
       )
     },
@@ -380,7 +386,7 @@ describe('broker updater (real launcher + real broker processes)', () => {
       await expect(sendUpdate(connection, 'upd-idem')).resolves.toEqual({})
       await expect(sendUpdate(connection, 'upd-other')).rejects.toThrow(/CONFLICT/)
 
-      await waitForReceipt(gateway, 'v2', 'succeeded')
+      await waitForReceipt(gateway, '2.0.0', 'succeeded')
     },
     40_000,
   )
@@ -400,8 +406,8 @@ describe('broker updater (real launcher + real broker processes)', () => {
             const other = await generateSigningKey(join(root, 'state', 'other-signing.key'))
             const otherPem = readFileSync(other.keyPath, 'utf8')
             return buildArtifact({
-              version: 'v2',
-              mainSource: normalReleaseMain({ version: 'v2', tmuxSocket }),
+              version: '2.0.0',
+              mainSource: normalReleaseMain({ version: '2.0.0', tmuxSocket }),
               privateKeyPem: otherPem,
             })
           },
@@ -411,8 +417,8 @@ describe('broker updater (real launcher + real broker processes)', () => {
           detail: /DIGEST_MISMATCH/,
           artifact: () =>
             buildArtifact({
-              version: 'v2',
-              mainSource: normalReleaseMain({ version: 'v2', tmuxSocket }),
+              version: '2.0.0',
+              mainSource: normalReleaseMain({ version: '2.0.0', tmuxSocket }),
               privateKeyPem,
               manifestSha256: '0'.repeat(64),
             }),
@@ -420,15 +426,15 @@ describe('broker updater (real launcher + real broker processes)', () => {
         {
           name: 'path traversal',
           detail: /UNSAFE_ENTRY/,
-          artifact: async () => unsafeArtifact('v2', privateKeyPem, '../x'),
+          artifact: async () => unsafeArtifact('2.0.0', privateKeyPem, '../x'),
         },
         {
           name: 'platform mismatch',
           detail: /platform darwin-arm64 does not match local platform/,
           artifact: () =>
             buildArtifact({
-              version: 'v2',
-              mainSource: normalReleaseMain({ version: 'v2', tmuxSocket }),
+              version: '2.0.0',
+              mainSource: normalReleaseMain({ version: '2.0.0', tmuxSocket }),
               privateKeyPem,
               platform: 'darwin-arm64',
             }),
@@ -438,8 +444,8 @@ describe('broker updater (real launcher + real broker processes)', () => {
           detail: /is not a broker artifact/,
           artifact: () =>
             buildArtifact({
-              version: 'v2',
-              mainSource: normalReleaseMain({ version: 'v2', tmuxSocket }),
+              version: '2.0.0',
+              mainSource: normalReleaseMain({ version: '2.0.0', tmuxSocket }),
               privateKeyPem,
               name: '@starhive/gateway',
             }),
@@ -461,8 +467,8 @@ describe('broker updater (real launcher + real broker processes)', () => {
         expect(body.phase).toBe('verifying')
         expect(body.detail).toMatch(testCase.detail)
 
-        expect(readReleases(root)).toEqual(['v1'])
-        expect(currentRef(root)).toBe('releases/v1')
+        expect(readReleases(root)).toEqual(['1.0.0'])
+        expect(currentRef(root)).toBe('releases/1.0.0')
         expect(readTxn(root)).toBeNull()
 
         // 失败后恢复服务：新 exec 正常执行。
@@ -479,6 +485,8 @@ describe('broker updater (real launcher + real broker processes)', () => {
         launcher = null
         await disposeTmuxServer(tmuxSocket)
         await gateway.stop()
+        await cleanupRootProcesses(root)
+        expect(findLingeringRootPids(root)).toEqual([])
         rmSync(root, { recursive: true, force: true })
       }
     },
@@ -490,7 +498,7 @@ describe('broker updater (real launcher + real broker processes)', () => {
     async () => {
       const connection = await setup()
       gateway.helloHandler = (hello, attempt) =>
-        hello.version === 'v2'
+        hello.version === '2.0.0'
           ? { ok: false, error: { code: 'PROTOCOL_UNSUPPORTED', message: 'protocol out of range' } }
           : { ok: true, response: { connGen: attempt, config: gateway.helloConfig } }
 
@@ -500,12 +508,12 @@ describe('broker updater (real launcher + real broker processes)', () => {
 
       const v2Connection = await waitForHello(
         gateway,
-        hello => hello.version === 'v2',
-        'v2 hello attempt',
+        hello => hello.version === '2.0.0',
+        '2.0.0 hello attempt',
       )
-      expect(v2Connection.helloBodies[0]?.version).toBe('v2')
+      expect(v2Connection.helloBodies[0]?.version).toBe('2.0.0')
 
-      const rolledBack = await waitForReceipt(gateway, 'v1', 'rolled_back', 25_000)
+      const rolledBack = await waitForReceipt(gateway, '1.0.0', 'rolled_back', 25_000)
       const receipt = rolledBack.helloBodies.find(hello => hello.update?.result === 'rolled_back')
         ?.update
       expect(receipt).toEqual({ updateId, phase: 'rolled_back', result: 'rolled_back' })
@@ -515,7 +523,7 @@ describe('broker updater (real launcher + real broker processes)', () => {
         5_000,
         'launcher wrote rolled_back',
       )
-      expect(currentRef(root)).toBe('releases/v1')
+      expect(currentRef(root)).toBe('releases/1.0.0')
     },
     60_000,
   )

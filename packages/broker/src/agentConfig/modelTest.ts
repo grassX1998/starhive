@@ -3,16 +3,10 @@ import { request as httpsRequest } from 'node:https'
 import { connect as tlsConnect } from 'node:tls'
 
 import {
-  MANAGED_ENGINES,
-  effectiveEngineAuthOf,
-  effectiveProvidersOf,
   type AgentConfigModelTestCheck,
   type AgentConfigModelTestResponse,
   type ChatErrorKind,
   type EffectiveAgentConfig,
-  type EngineAuthConfig,
-  type ManagedEngine,
-  type ModelEntry,
   type ModelProtocol,
   type ProviderConfig,
 } from '@starhive/protocol'
@@ -20,6 +14,11 @@ import {
 import { connectViaProxy, isSocks5ProxyUrl } from '../shared/httpProxy.js'
 import { resolveProviderProxyTarget } from '../shared/providerProxy.js'
 import { extractUrlSecrets, redactUrlCredentials } from '../shared/redact.js'
+import {
+  buildToolContractProbe,
+  evaluateToolContractProbeResponse,
+  isToolContractProbeProtocol,
+} from './toolContractProbe.js'
 
 const ERROR_MAX_CHARS = 4000
 const MAX_MODEL_TEST_BODY_BYTES = 64 * 1024
@@ -272,72 +271,37 @@ async function postJson(
   })
 }
 
-function allProviderCatalogEntries(provider: ProviderConfig): ModelEntry[] {
-  return [
-    ...(provider.models?.claude ?? []),
-    ...(provider.models?.codex ?? []),
-    ...(provider.models?.opencode ?? []),
-  ]
-}
-
 function pickModelForProtocol(
   protocol: ModelProtocol,
   provider: ProviderConfig,
-  authMap: Record<ManagedEngine, EngineAuthConfig>,
   config: EffectiveAgentConfig,
 ): string | undefined {
-  const authDefaultOf = (engine: ManagedEngine): string | undefined => {
-    const entry = authMap[engine]
-    return entry.mode === 'provider' && entry.providerId === provider.id
+  const defaultModelOf = (engine: 'codex' | 'dsh'): string | undefined => {
+    const entry = config.engines[engine]
+    return entry.authMode === 'provider' && entry.providerId === provider.id
       ? entry.defaultModel
       : undefined
   }
-  const catalogEntries = allProviderCatalogEntries(provider)
-  const nativeForProtocol = catalogEntries.find(entry => entry.protocols?.includes(protocol))?.id
-
-  if (protocol === 'anthropic-messages') {
-    return (
-      authDefaultOf('claude') ??
-      authDefaultOf('opencode') ??
-      nativeForProtocol ??
-      provider.models?.claude?.[0]?.id ??
-      provider.models?.opencode?.[0]?.id ??
-      config.model?.defaultModels.claude ??
-      config.model?.defaultModels.opencode ??
-      authDefaultOf('codex') ??
-      provider.models?.codex?.[0]?.id ??
-      config.model?.defaultModels.codex
-    )
-  }
+  const firstCatalogModel = provider.models?.[0]?.id
 
   if (protocol === 'openai-responses') {
     return (
-      authDefaultOf('codex') ??
-      nativeForProtocol ??
-      provider.models?.codex?.[0]?.id ??
-      config.model?.defaultModels.codex ??
-      authDefaultOf('claude') ??
-      authDefaultOf('opencode')
+      defaultModelOf('codex') ??
+      firstCatalogModel ??
+      defaultModelOf('dsh')
     )
   }
 
   return (
-    nativeForProtocol ??
-    authDefaultOf('claude') ??
-    authDefaultOf('codex') ??
-    authDefaultOf('opencode') ??
-    provider.models?.claude?.[0]?.id ??
-    provider.models?.codex?.[0]?.id ??
-    provider.models?.opencode?.[0]?.id ??
-    config.model?.defaultModels.claude ??
-    config.model?.defaultModels.codex ??
-    config.model?.defaultModels.opencode
+    defaultModelOf('dsh') ??
+    firstCatalogModel ??
+    defaultModelOf('codex')
   )
 }
 
 function protocolsToTest(
   provider: ProviderConfig,
-  authMap: Record<ManagedEngine, EngineAuthConfig>,
+  config: EffectiveAgentConfig,
   requestedProtocol?: ModelProtocol,
 ): ModelProtocol[] {
   if (requestedProtocol !== undefined) return [requestedProtocol]
@@ -345,13 +309,21 @@ function protocolsToTest(
     return [...provider.protocols]
   }
   const protocols: ModelProtocol[] = ['anthropic-messages']
-  const codexAuth = authMap.codex
+  const codex = config.engines.codex
   if (
-    codexAuth.mode === 'provider' &&
-    codexAuth.providerId === provider.id &&
-    (codexAuth.defaultModel !== undefined || (provider.models?.codex?.length ?? 0) > 0)
+    codex.authMode === 'provider' &&
+    codex.providerId === provider.id &&
+    (codex.defaultModel !== undefined || (provider.models?.length ?? 0) > 0)
   ) {
     protocols.push('openai-responses')
+  }
+  const dsh = config.engines.dsh
+  if (
+    dsh.authMode === 'provider' &&
+    dsh.providerId === provider.id &&
+    (dsh.defaultModel !== undefined || (provider.models?.length ?? 0) > 0)
+  ) {
+    protocols.push('openai-chat')
   }
   return protocols
 }
@@ -395,11 +367,7 @@ function buildProtocolProbe(
   model: string,
   key: string,
 ): { url: string; headers: Record<string, string>; body: string } {
-  const rawBase =
-    protocol === 'anthropic-messages'
-      ? (provider.anthropicBaseUrl ?? provider.baseUrl)
-      : (provider.openaiBaseUrl ?? provider.baseUrl)
-  const url = buildProtocolEndpointUrl(rawBase, protocol)
+  const url = buildProtocolEndpointUrl(provider.baseUrl, protocol)
 
   if (protocol === 'anthropic-messages') {
     return {
@@ -457,31 +425,24 @@ export interface RunModelTestInput {
   secrets: ReadonlyMap<string, string>
   providerId?: string
   protocol?: ModelProtocol
+  /** 为 true 时在 anthropic-messages / openai-chat 连通测试通过后追加 1-Tool 确定性工具契约探针。 */
+  probeToolContract?: boolean
   env?: Readonly<Record<string, string | undefined>>
   now: () => number
   timeoutMs: number
   fetchImpl?: typeof fetch
 }
 
-/** 向目标模型服务发起分协议 1-token ping 探测（遵循 Provider 代理策略），验证配置、网络与密钥可用性。 */
+/** 向目标模型服务发起分协议 1-token ping 探测（遵循 Provider 代理策略），可选附带 1-Tool 确定性契约探针。 */
 export async function runModelConnectivityTest(
   input: RunModelTestInput,
 ): Promise<AgentConfigModelTestResponse> {
-  const { config, secrets, providerId, protocol, env, now, timeoutMs, fetchImpl } = input
+  const { config, secrets, providerId, protocol, probeToolContract, env, now, timeoutMs, fetchImpl } =
+    input
   if (config === null) {
     return { ok: false, kind: 'internal', message: '未配置模型服务' }
   }
-  const resolveInput = {
-    model: config.model ?? {
-      name: '未配置',
-      baseUrl: 'https://unused.invalid',
-      keySecret: { secretId: 'unused' },
-      defaultModels: {},
-    },
-    ...(config.providers !== undefined ? { providers: config.providers } : {}),
-    ...(config.engineAuth !== undefined ? { engineAuth: config.engineAuth } : {}),
-  }
-  const providers = effectiveProvidersOf(resolveInput)
+  const providers = config.providers ?? []
   const targetProvider =
     providerId !== undefined ? providers.find(item => item.id === providerId) : providers[0]
   if (targetProvider === undefined) {
@@ -496,26 +457,23 @@ export async function runModelConnectivityTest(
     return { ok: false, kind: 'auth', message: '缺少模型服务密钥' }
   }
 
-  const authMap = effectiveEngineAuthOf(resolveInput)
   const baseSecretValues = [key, ...extractUrlSecrets(targetProvider.proxyUrl)]
-  const targetProtocols = protocolsToTest(targetProvider, authMap, protocol)
+  const targetProtocols = protocolsToTest(targetProvider, config, protocol)
   const plan: Array<{ protocol: ModelProtocol; model: string }> = []
   for (const proto of targetProtocols) {
-    const model = pickModelForProtocol(proto, targetProvider, authMap, config)
+    const model = pickModelForProtocol(proto, targetProvider, config)
     if (model !== undefined) plan.push({ protocol: proto, model })
   }
 
   if (plan.length === 0) {
-    const fallbackModel =
-      MANAGED_ENGINES.map(engine => authMap[engine]).find(
+    const fallbackModel = (['dsh', 'codex'] as const)
+      .map(engine => config.engines[engine])
+      .find(
         item =>
-          item.mode === 'provider' &&
+          item.authMode === 'provider' &&
           item.providerId === targetProvider.id &&
           item.defaultModel !== undefined,
-      )?.defaultModel ??
-      config.model?.defaultModels.claude ??
-      config.model?.defaultModels.codex ??
-      config.model?.defaultModels.opencode
+      )?.defaultModel
     if (fallbackModel === undefined) {
       return { ok: false, kind: 'internal', message: '未配置默认模型' }
     }
@@ -556,20 +514,62 @@ export async function runModelConnectivityTest(
         message: sanitizeAndRedact(proxyResolution.error, proxySecrets),
       }
     }
+    const sendProbe = (target: {
+      url: string
+      headers: Record<string, string>
+      body: string
+    }): Promise<{ status: number; body: string }> =>
+      fetchImpl !== undefined
+        ? postWithFetch(fetchImpl, target.url, target.headers, target.body, timeoutMs)
+        : postJson(
+            target.url,
+            target.headers,
+            target.body,
+            timeoutMs,
+            proxyResolution.bypassProxy ? undefined : proxyResolution.proxyUrl,
+          )
     const started = now()
     try {
-      const response =
-        fetchImpl !== undefined
-          ? await postWithFetch(fetchImpl, probe.url, probe.headers, probe.body, timeoutMs)
-          : await postJson(
-              probe.url,
-              probe.headers,
-              probe.body,
-              timeoutMs,
-              proxyResolution.bypassProxy ? undefined : proxyResolution.proxyUrl,
-            )
+      const response = await sendProbe(probe)
       const latencyMs = Math.max(0, now() - started)
       if (response.status >= 200 && response.status < 300) {
+        if (probeToolContract === true && isToolContractProbeProtocol(item.protocol)) {
+          const toolProbe = buildToolContractProbe(item.protocol, probe.url, item.model, key)
+          const probeStarted = now()
+          const probeResp = await sendProbe(toolProbe)
+          const probeLatencyMs = Math.max(0, now() - probeStarted)
+          const toolContract = evaluateToolContractProbeResponse({
+            protocol: item.protocol,
+            status: probeResp.status,
+            body: probeResp.body,
+            latencyMs: probeLatencyMs,
+            sanitizeAndRedact: raw => sanitizeAndRedact(raw, proxySecrets),
+          })
+          const totalCheckLatency = latencyMs + probeLatencyMs
+          if (!toolContract.ok) {
+            return {
+              protocol: item.protocol,
+              model: item.model,
+              ok: false,
+              status: toolContract.status ?? response.status,
+              latencyMs: totalCheckLatency,
+              kind:
+                toolContract.status !== undefined && (toolContract.status < 200 || toolContract.status >= 300)
+                  ? classifyHttpStatus(toolContract.status)
+                  : 'engine',
+              message: toolContract.message ?? '工具契约探针失败',
+              toolContract,
+            }
+          }
+          return {
+            protocol: item.protocol,
+            model: item.model,
+            ok: true,
+            status: response.status,
+            latencyMs: totalCheckLatency,
+            toolContract,
+          }
+        }
         return {
           protocol: item.protocol,
           model: item.model,

@@ -26,13 +26,12 @@ export function buildBotCollaborationTools(
   if (backend.listBots !== undefined) {
     tools.push({
       name: 'list_bots',
-      description: '列出集群可用 Bot、职责、Scope 与在线态。',
+      description: 'List cluster bots & status.',
       inputSchema: {
         type: 'object',
         properties: {
           kind: { type: 'string', enum: ['starhive', 'scenario'] },
         },
-        additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
@@ -44,7 +43,7 @@ export function buildBotCollaborationTools(
         const res = await backend.listBots!({
           ...(rawKind !== undefined ? { kind: rawKind as BotKind } : {}),
         })
-        return { text: JSON.stringify(res, null, 2) }
+        return { text: JSON.stringify(res) }
       },
     })
   }
@@ -52,17 +51,16 @@ export function buildBotCollaborationTools(
   if (options.isRemoteDelegatedTurn !== true && backend.delegateToBot !== undefined) {
     tools.push({
       name: 'delegate_to_bot',
-      description: '将需求携上下文转发给指定 Bot 执行（默认 async 异步回调，可选 sync 等待）。',
+      description: 'Delegate to bot (default async, or sync).',
       inputSchema: {
         type: 'object',
         required: ['botId', 'instruction'],
         properties: {
-          botId: { type: 'string', description: '目标 Bot ID（见 list_bots）' },
-          instruction: { type: 'string', description: '自包含需求说明' },
-          context: { type: 'string', description: '补充上下文' },
-          mode: { type: 'string', enum: ['async', 'sync'], description: '默认 async' },
+          botId: { type: 'string' },
+          instruction: { type: 'string' },
+          context: { type: 'string' },
+          mode: { type: 'string', enum: ['async', 'sync'] },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -87,7 +85,7 @@ export function buildBotCollaborationTools(
           ctx.signal,
         )
         return {
-          text: JSON.stringify(res, null, 2),
+          text: JSON.stringify(res),
           ...(res.ok ? {} : { isError: true }),
         }
       },

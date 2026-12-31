@@ -338,6 +338,7 @@ export function primaryBadgeLabel(
         if (t.missionProgress?.phase === 'waiting_decision') return '待决策'
         return conf !== undefined ? CONF_LABEL[conf.category] : '待处理'
       case 'running':
+        if (t.missionProgress?.phase === 'waiting_trigger') return '等待触发'
         return isMissionRunning(t) ? '推进中' : '运行中'
       case 'subrunning':
         return `子任务运行中 (${taskBackgroundCount(t)})`

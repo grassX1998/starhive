@@ -39,6 +39,9 @@ import type {
   DeviceCap,
   DeviceEnginesResponse,
   DeviceLoginChallengeResponse,
+  DevicePushTokenDeleteResponse,
+  DevicePushTokenPutRequest,
+  DevicePushTokenPutResponse,
   DeviceSummary,
   EngineAutoUpdateRunResponse,
   EngineAutoUpdateStatusResponse,
@@ -190,7 +193,7 @@ export interface WebTlsPublicInfo {
  */
 export interface ZeroHubWebController {
   getWorkspaceStatus(): WorkspaceStatusResponse
-  createWorkspaceInvite(ttlMs?: number): WorkspaceInviteResponse
+  createWorkspaceInvite(ttlMs?: number): WorkspaceInviteResponse | Promise<WorkspaceInviteResponse>
   approveWorkspaceJoin(
     requestId: string,
     body: WorkspaceApproveJoinRequest,
@@ -198,6 +201,11 @@ export interface ZeroHubWebController {
   rejectWorkspaceJoin(requestId: string, reason?: string): Promise<WorkspaceRejectJoinResponse>
   revokeWorkspaceMember(deviceId: string, reason?: string): Promise<WorkspaceRevokeMemberResponse>
   renameDevice?(deviceId: string, name: string | null): Promise<RenameDeviceResponse>
+  setDevicePushToken?(
+    deviceId: string,
+    body: DevicePushTokenPutRequest,
+  ): Promise<DevicePushTokenPutResponse>
+  deleteDevicePushToken?(deviceId: string): Promise<DevicePushTokenDeleteResponse>
 
   getAgentConfig?(): AgentConfigGetResponse
   putAgentConfig?(
@@ -239,12 +247,17 @@ export interface ZeroHubWebController {
   syncGitHubReleases?(req?: GitHubSyncRequest): Promise<GitHubSyncResponse>
   setAutoUpdate?(target: string, enabled: boolean): Promise<AutoUpdatePolicyState>
   listUpdates?(query?: { target?: string; status?: string; limit?: number }): UpdateRecord[]
-  createDirectUpdate?(target: string, version: string): Promise<{ update: UpdateRecord }>
+  createDirectUpdate?(
+    target: string,
+    version: string,
+    options?: { allowDowngrade?: boolean },
+  ): Promise<{ update: UpdateRecord }>
 
   listBots?(): BotListResponse
   getBot?(botId: string): BotDefinition | undefined
   upsertBot?(input: BotUpsertInput): Promise<BotDefinition>
   archiveBot?(botId: string): Promise<BotDefinition>
+  setBotDefaultEngine?(botId: string, defaultEngine: EngineName | null): Promise<BotDefinition>
 
   issueOnboardingSshCredential?(input: SshCredentialSubmitInput): SshCredentialTicketResponse
   probeOnboardingNode?(target: SshTargetInput): Promise<RemoteNodeProbeResult>

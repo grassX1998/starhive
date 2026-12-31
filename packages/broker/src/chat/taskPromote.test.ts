@@ -726,7 +726,7 @@ describe('task.promoteWorkspace', () => {
     await ensureChatDir(fx.root, secondChatId)
     await writeChatMeta(fx.root, {
       chatId: secondChatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: nonGitDir,
       projectPath: nonGitDir,
       mode: 'plan',
@@ -822,5 +822,94 @@ describe('task.promoteWorkspace', () => {
     })) as { targetMode: string }
     expect(explicitRes.targetMode).toBe('inplace-write')
     expect(await readCopyBaseManifest(fx.root, fx.chatId)).toBeNull()
+  })
+
+  it('defers patch migration until after old host stops and reverse-migrates or preserves worktree on rollback', async () => {
+    // 1. 顺序校验 + 回滚反向迁回成功：主目录保留用户已跟踪修改与未跟踪文件
+    const repoA = await createTempGitRepo()
+    await writeFile(join(repoA, 'app.ts'), 'export const v = 42\n', 'utf8')
+    await writeFile(join(repoA, 'draft.txt'), 'unsaved-note\n', 'utf8')
+    const fxA = await makePromoteFixture({
+      projectPath: repoA,
+      metaPatch: {
+        workspace: { mode: 'inplace', rootPath: repoA, vcsKind: 'git-local', readonly: false },
+      },
+    })
+    const order: string[] = []
+    const origStop = fxA.launcher.stop
+    fxA.launcher.stop = vi.fn(async () => {
+      order.push('stop')
+      return origStop()
+    })
+    const realMigrateA = fxA.git.migrateUncommittedToWorktree!.bind(fxA.git)
+    let migrateCallsA = 0
+    fxA.git.migrateUncommittedToWorktree = vi.fn(async input => {
+      migrateCallsA += 1
+      order.push(`migrate:${migrateCallsA}`)
+      const res = await realMigrateA(input)
+      if (migrateCallsA === 1) {
+        // 触发 Step 5 patchChatMeta 返回 null，从而进入 rollbackCreatedWorkspace
+        await rm(chatPaths(fxA.root, fxA.chatId).metaPath, { force: true })
+      }
+      return res
+    })
+
+    await expect(
+      handleTaskPromoteWorkspaceOp(fxA.ctx, {
+        chatId: fxA.chatId,
+        targetMode: 'worktree',
+        carryUncommitted: 'patch',
+      }),
+    ).rejects.toMatchObject({ code: 'INTERNAL' })
+
+    expect(order).toEqual(['stop', 'migrate:1', 'migrate:2'])
+    expect(await readFile(join(repoA, 'app.ts'), 'utf8')).toBe('export const v = 42\n')
+    expect(await readFile(join(repoA, 'draft.txt'), 'utf8')).toBe('unsaved-note\n')
+
+    // 2. 反向迁回失败时禁止 force 删除新 Worktree，保留用户改动并在错误消息中告知路径
+    const repoB = await createTempGitRepo()
+    await writeFile(join(repoB, 'app.ts'), 'export const v = 99\n', 'utf8')
+    await writeFile(join(repoB, 'notes.txt'), 'keep-me\n', 'utf8')
+    const fxB = await makePromoteFixture({
+      projectPath: repoB,
+      metaPatch: {
+        workspace: { mode: 'inplace', rootPath: repoB, vcsKind: 'git-local', readonly: false },
+      },
+    })
+    const realMigrateB = fxB.git.migrateUncommittedToWorktree!.bind(fxB.git)
+    const removeSpy = vi.spyOn(fxB.git, 'worktreeRemove')
+    const branchDeleteSpy = vi.spyOn(fxB.git, 'branchDelete')
+    let createdWtPath = ''
+    let migrateCallsB = 0
+    fxB.git.migrateUncommittedToWorktree = vi.fn(async input => {
+      migrateCallsB += 1
+      if (migrateCallsB === 1) {
+        createdWtPath = input.targetWorktreePath
+        const res = await realMigrateB(input)
+        await rm(chatPaths(fxB.root, fxB.chatId).metaPath, { force: true })
+        return res
+      }
+      throw new Error('reverse apply conflict')
+    })
+
+    let caughtErr: unknown
+    try {
+      await handleTaskPromoteWorkspaceOp(fxB.ctx, {
+        chatId: fxB.chatId,
+        targetMode: 'worktree',
+        carryUncommitted: 'patch',
+      })
+    } catch (err) {
+      caughtErr = err
+    }
+    expect(caughtErr).toMatchObject({
+      code: 'INTERNAL',
+      message: expect.stringContaining(createdWtPath),
+    })
+    expect(removeSpy).not.toHaveBeenCalled()
+    expect(branchDeleteSpy).not.toHaveBeenCalled()
+    expect((await stat(createdWtPath)).isDirectory()).toBe(true)
+    expect(await readFile(join(createdWtPath, 'app.ts'), 'utf8')).toBe('export const v = 99\n')
+    expect(await readFile(join(createdWtPath, 'notes.txt'), 'utf8')).toBe('keep-me\n')
   })
 })

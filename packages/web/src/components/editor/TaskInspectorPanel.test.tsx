@@ -25,7 +25,7 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
 
   const parentTask: ChatSummary = {
     chatId: 't-parent',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/wt/starhive/t-parent',
     mode: 'default',
     title: '支持跨项目 Subtask',
@@ -52,7 +52,7 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
 
   const childSubtask: ChatSummary = {
     chatId: 't-child-1',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/wt/sdk/t-child-1',
     mode: 'default',
     title: '更新 SDK',
@@ -296,7 +296,7 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
       worktreePath: '/wt/sdk/t-child-1',
       branch: 'task/sdk',
       baseBranch: 'main',
-      engine: 'claude' as const,
+      engine: 'agy' as const,
       viewTab: 'process' as const,
     }
 

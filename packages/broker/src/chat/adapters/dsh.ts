@@ -1,71 +1,38 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { rm } from 'node:fs/promises'
 
-import type {
-  ChatApprovalDecision,
-  ChatCatalogCommand,
-  ChatCatalogMcp,
-  ChatEngine,
-  ChatMode,
-} from '@starhive/protocol'
+import type { ChatApprovalDecision, ChatCatalogCommand, ChatCatalogMcp, ChatEngine, ChatMode } from '@starhive/protocol'
 
 import { applyProviderProxyEnv } from '../../shared/providerProxy.js'
 import { AsyncQueue } from '../async-queue.js'
 import type {
-  AdapterCatalog,
-  AdapterEvent,
-  AdapterQuestionAnswer,
-  EngineAdapter,
-  EngineStartOptions,
-  QueueEditRequest,
-  SendPayload,
-  SetModelRequest,
+  AdapterCatalog, AdapterEvent, AdapterQuestionAnswer, EngineAdapter,
+  EngineStartOptions, QueueEditRequest, SendPayload, SetModelRequest,
 } from '../contracts.js'
 import { buildPlanEnv } from '../shared/planEnv.js'
-import { buildAgyMcpCatalog, type ToolState } from './agy/helpers.js'
-import { AgyInteractionStore } from './agy/interactions.js'
-import { parseAgyPlanEntries, toolPresentation } from './agy/protocol.js'
+import { AcpInteractionStore } from './shared/acp/acpInteractionStore.js'
+import { buildAcpMcpCatalog } from './shared/acp/acpMcp.js'
+import { parseAcpPlanEntries, type ToolState } from './shared/acp/acpProtocol.js'
 import {
-  DSH_CLOSE_GRACE_MS,
-  DSH_INTERRUPT_TIMEOUT_MS,
-  DSH_QUEUE_PREVIEW_LIMIT,
-  DSH_REQUEST_TIMEOUT_MS,
-  DSH_SESSION_INIT_TIMEOUT_MS,
-  DSH_SIGTERM_GRACE_MS,
-  DSH_STDERR_TAIL_CHARS,
-  buildDshArgs,
-  buildDshCatalogSnapshot,
-  buildDshPromptBlocks,
-  buildDshSendText,
-  createDshModelState,
-  isDshMode,
-  normalizeDshMode,
-  prepareDshTaskPromptPatch,
-  resolveDshSpawnSpec,
-  stripSocksProxyEnv,
-  terminateWindowsProcessTree,
+  DSH_CLOSE_GRACE_MS, DSH_INTERRUPT_TIMEOUT_MS, DSH_QUEUE_PREVIEW_LIMIT,
+  DSH_REQUEST_TIMEOUT_MS, DSH_SESSION_INIT_TIMEOUT_MS, DSH_SIGTERM_GRACE_MS,
+  DSH_STDERR_TAIL_CHARS, buildDshArgs, buildDshCatalogSnapshot, buildDshPromptBlocks,
+  buildDshSendText, createDshModelState, isDshMode, normalizeDshMode,
+  prepareDshTaskPromptPatch, resolveDshSpawnSpec, stripSocksProxyEnv, terminateWindowsProcessTree,
   type DshActiveTurn,
 } from './dsh/helpers.js'
 import {
-  editDshQueue,
-  finishDshTurn,
-  handleDshNotification,
-  initializeDshSession,
-  setDshModel,
-  type DshSessionHost,
+  editDshQueue, emitDshResultUsage, failRunningDshTools, finishDshTurn, handleDshNotification,
+  initializeDshSession, setDshModel, type DshSessionHost,
 } from './dsh/sessionOps.js'
 import { DshTitleGenerator } from './dsh/title.js'
 import { NdjsonRpcTransport } from './shared/jsonRpcTransport.js'
-import { truncate } from './shared/parse.js'
 import { AdapterPendingQueue } from './shared/pendingQueue.js'
-import { appendTail, terminateChildProcess, waitForExit } from './shared/process.js'
+import { appendTail, cleanupExitedProcessGroup, terminateChildProcess, waitForExit } from './shared/process.js'
 import {
-  applyExtraPathDirs,
-  collectSecretValues,
-  createRedactedEventEmitter,
-  redactSecrets,
-  redactToolDetail,
+  applyExtraPathDirs, collectSecretValues, createRedactedEventEmitter, redactSecrets, redactToolDetail,
 } from './shared/redactor.js'
+import { TransientTurnRetryBudget, type TransientTurnRetryBudgetOptions } from './shared/transientTurnRetry.js'
 
 export { resolveDshSpawnSpec, stripSocksProxyEnv }
 
@@ -75,6 +42,8 @@ export interface DshAdapterOptions {
   interruptTimeoutMs?: number
   titleFallbackDelayMs?: number
   titleGenerateTimeoutMs?: number
+  turnRetryDelaysMs?: readonly number[]
+  turnRetryBudget?: TransientTurnRetryBudgetOptions
   platform?: NodeJS.Platform
 }
 
@@ -87,7 +56,8 @@ class DshEngineAdapter implements EngineAdapter {
   private readonly interruptTimeoutMs: number
   private readonly platform: NodeJS.Platform
   private readonly tools = new Map<string, ToolState>()
-  private readonly interactions = new AgyInteractionStore({
+  private readonly interactions = new AcpInteractionStore({
+    engineLabel: 'dsh',
     getMode: () => this.mode,
     getSessionId: () => this.sessionId,
     isActive: () => !this.closed && !this.exitEmitted,
@@ -99,11 +69,11 @@ class DshEngineAdapter implements EngineAdapter {
     dispatchSend: payload => this.dispatchSend(payload),
     emitEvent: event => this.emit(event),
   })
-  private readonly pendingQueue = new AdapterPendingQueue({
-    engineLabel: 'dsh',
-    previewLimit: DSH_QUEUE_PREVIEW_LIMIT,
-  })
+  private readonly pendingQueue = new AdapterPendingQueue({ engineLabel: 'dsh', previewLimit: DSH_QUEUE_PREVIEW_LIMIT })
   private readonly titleGenerator: DshTitleGenerator
+  private readonly turnRetryDelaysMs: readonly number[] | undefined
+  private readonly turnRetryBudget: TransientTurnRetryBudget
+  private tainted = false
 
   private child: ChildProcessWithoutNullStreams | null = null
   private tempPatchDir: string | null = null
@@ -137,6 +107,8 @@ class DshEngineAdapter implements EngineAdapter {
     this.platform = options.platform ?? process.platform
     this.sessionInitTimeoutMs = options.sessionInitTimeoutMs ?? DSH_SESSION_INIT_TIMEOUT_MS
     this.interruptTimeoutMs = options.interruptTimeoutMs ?? DSH_INTERRUPT_TIMEOUT_MS
+    this.turnRetryDelaysMs = options.turnRetryDelaysMs
+    this.turnRetryBudget = new TransientTurnRetryBudget(options.turnRetryBudget)
     this.titleGenerator = new DshTitleGenerator({
       getMainSessionId: () => this.sessionId,
       getCwd: () => this.cwd,
@@ -172,6 +144,8 @@ class DshEngineAdapter implements EngineAdapter {
     this.abortCleanup = () => options.signal.removeEventListener('abort', onAbort)
 
     this.cwd = options.cwd
+    this.tainted = options.tainted === true
+    this.turnRetryBudget.reset()
     this.firstUserPrompt = undefined
     this.titleGenerator.reset()
     if (options.initialTitle !== undefined) this.titleGenerator.markPreNamed(options.initialTitle)
@@ -181,7 +155,7 @@ class DshEngineAdapter implements EngineAdapter {
     })
     this.redactionGuard.reset()
     this.redactionGuard.checkSecrets(this.secretValues, options.cwd)
-    this.mcpServers = buildAgyMcpCatalog(options.runtime.mcpServers)
+    this.mcpServers = buildAcpMcpCatalog(options.runtime.mcpServers)
 
     const dshEnv: NodeJS.ProcessEnv = {
       ...process.env,
@@ -194,23 +168,13 @@ class DshEngineAdapter implements EngineAdapter {
 
     const taskPatch = await prepareDshTaskPromptPatch(options.runtime)
     if (taskPatch !== undefined) this.tempPatchDir = taskPatch.tempDir
-    const rawArgs = await buildDshArgs(
-      options.runtime.configDir,
-      taskPatch !== undefined ? [taskPatch.patchPath] : [],
-    )
+    const rawArgs = await buildDshArgs(options.runtime.configDir, taskPatch !== undefined ? [taskPatch.patchPath] : [])
     if (this.closed || this.closing || options.signal.aborted) {
-      this.abortCleanup?.()
-      this.abortCleanup = null
+      this.abortCleanup?.(); this.abortCleanup = null
       await this.cleanupTempPatchDir()
       throw new Error('dsh adapter closed before spawn')
     }
-
-    const spec = resolveDshSpawnSpec(
-      options.runtime.binPath,
-      rawArgs,
-      this.platform,
-      dshEnv.ComSpec ?? dshEnv.COMSPEC,
-    )
+    const spec = resolveDshSpawnSpec(options.runtime.binPath, rawArgs, this.platform, dshEnv.ComSpec ?? dshEnv.COMSPEC)
     this.useWindowsTreeKill = spec.useWindowsTreeKill
 
     const child = spawn(spec.command, spec.args, {
@@ -324,6 +288,7 @@ class DshEngineAdapter implements EngineAdapter {
     this.closed = true
     this.closing = true
     this.clearInterruptTimer()
+    this.active?.retryAbort?.abort()
     this.titleGenerator.cancel()
     this.abortCleanup?.()
     this.abortCleanup = null
@@ -343,6 +308,8 @@ class DshEngineAdapter implements EngineAdapter {
             sigtermMs: DSH_SIGTERM_GRACE_MS,
           })
         }
+      } else if (child !== null) {
+        await cleanupExitedProcessGroup(child)
       }
       this.emitExit(child?.exitCode ?? null)
       await this.cleanupTempPatchDir()
@@ -351,15 +318,19 @@ class DshEngineAdapter implements EngineAdapter {
   }
 
   private async cleanupTempPatchDir(): Promise<void> {
-    const dir = this.tempPatchDir
-    if (dir === null) return
-    this.tempPatchDir = null
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+    const dir = this.tempPatchDir; this.tempPatchDir = null
+    if (dir !== null) await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
 
   private cancelActiveTurn(): void {
     if (this.sessionId === undefined || this.active === null) return
     this.interactions.cancelPermissions()
+    if (this.active.retryAbort !== undefined) {
+      this.active.retryAbort.abort()
+      delete this.active.retryAbort
+      this.finishTurn(this.active, this.active.promptGen, { stopReason: 'cancelled' }, undefined)
+      return
+    }
     if (!this.rpc.writeLine({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.sessionId } })) {
       throw new Error('dsh session/cancel 写入失败')
     }
@@ -402,7 +373,9 @@ class DshEngineAdapter implements EngineAdapter {
       if (sendText.length > 0) this.firstUserPrompt = sendText
     }
     const turnId = `turn-${++this.turnCounter}`
-    const turn: DshActiveTurn = { turnId, text: '', promptGen: 1 }
+    const turn: DshActiveTurn = {
+      turnId, text: '', promptBlocks: prompt, hasToolActivity: false, promptGen: 1, autoRetryCount: 0,
+    }
     this.active = turn
     let finished: Promise<unknown>
     try {
@@ -425,6 +398,20 @@ class DshEngineAdapter implements EngineAdapter {
     )
   }
 
+  private async continueActiveTurn(turn: DshActiveTurn, promptGen: number, prompt: unknown[]): Promise<void> {
+    if (this.closed || this.exitEmitted || this.sessionId === undefined) throw new Error('dsh adapter is closed')
+    if (this.active !== turn || turn.promptGen !== promptGen) return
+    const { result: finished } = await this.rpc.requestDelivered(
+      'session/prompt',
+      { sessionId: this.sessionId, prompt },
+      { running: !this.closed && !this.exitEmitted },
+    )
+    finished.then(
+      result => this.finishTurn(turn, promptGen, result, undefined),
+      (error: Error) => this.finishTurn(turn, promptGen, undefined, error),
+    )
+  }
+
   private async steerActiveTurn(payload: SendPayload): Promise<void> {
     if (this.closed) throw new Error('dsh adapter is closed')
     if (this.sessionId === undefined) throw new Error('dsh adapter is not started')
@@ -437,18 +424,43 @@ class DshEngineAdapter implements EngineAdapter {
     }
     const turn = this.active
     this.clearInterruptTimer()
-    const nextGen = ++turn.promptGen
-    const { result: finished } = await this.rpc.requestDelivered(
-      'session/prompt',
-      { sessionId: this.sessionId, prompt },
-      { running: !this.closed && !this.exitEmitted },
-    )
+    if (turn.retryAbort !== undefined) {
+      turn.retryAbort.abort()
+      delete turn.retryAbort
+    }
+    const prevGen = turn.promptGen
+    const nextGen = prevGen + 1
+    const steerWindow: NonNullable<DshActiveTurn['steerWindow']> = { prevGen }
+    turn.promptGen = nextGen
+    turn.promptBlocks = prompt
+    turn.steerWindow = steerWindow
+    let finished: Promise<unknown>
+    try {
+      ;({ result: finished } = await this.rpc.requestDelivered(
+        'session/prompt',
+        { sessionId: this.sessionId, prompt },
+        { running: !this.closed && !this.exitEmitted },
+      ))
+    } catch (error) {
+      if (this.active === turn && turn.promptGen === nextGen) {
+        const deferred = turn.steerWindow === steerWindow ? steerWindow.outcome : undefined
+        turn.promptGen = prevGen
+        if (turn.steerWindow === steerWindow) delete turn.steerWindow
+        if (deferred !== undefined) this.finishTurn(turn, prevGen, deferred.result, deferred.error)
+      }
+      throw error
+    }
+    if (turn.steerWindow === steerWindow) {
+      delete turn.steerWindow
+      if (steerWindow.outcome !== undefined) emitDshResultUsage(this.sessionHost(), steerWindow.outcome.result)
+    }
     this.autoDrainPaused = false
     this.interruptingForSend = false
     this.flushReasoning()
     if (turn.text.length > 0) {
       this.emit({ type: 'assistant_message', text: turn.text })
       turn.text = ''
+      turn.hasEmittedAssistantMessage = true
     }
     if (payload.clientMessageId !== undefined) {
       this.emit({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
@@ -504,11 +516,11 @@ class DshEngineAdapter implements EngineAdapter {
 
   private emitQueue(): void { this.queue.push({ type: 'queue', items: this.pendingQueue.toProtocolItems() }) }
 
-  private emitTodo(items: ReturnType<typeof parseAgyPlanEntries>): void {
+  private emitTodo(items: ReturnType<typeof parseAcpPlanEntries>): void {
     const sig = JSON.stringify(items)
     if (sig === this.lastTodoSig) return
     this.lastTodoSig = sig
-    this.queue.push({ type: 'todo', items })
+    this.emit({ type: 'todo', items })
   }
 
   private flushReasoning(): void {
@@ -539,10 +551,11 @@ class DshEngineAdapter implements EngineAdapter {
     this.spawnError = error
     const message = this.redact(`dsh 引擎进程错误：${error.message}`)
     this.rpc.rejectAll(new Error(message))
-    if (!this.exitEmitted) this.queue.push({ type: 'error', kind: 'engine', message })
+    if (!this.exitEmitted) this.emit({ type: 'error', kind: 'engine', message })
   }
 
   private onProcessClose(code: number | null): void {
+    if (this.child !== null) void cleanupExitedProcessGroup(this.child)
     this.rpc.flushStdout()
     this.emitExit(code)
   }
@@ -551,6 +564,7 @@ class DshEngineAdapter implements EngineAdapter {
     if (this.exitEmitted) return
     this.exitEmitted = true
     this.clearInterruptTimer()
+    this.active?.retryAbort?.abort()
     this.titleGenerator.cancel()
     this.rpc.markClosed()
     const detail = this.spawnError !== null ? this.spawnError.message : this.stderrTail.trim()
@@ -563,31 +577,15 @@ class DshEngineAdapter implements EngineAdapter {
     this.interactions.clear()
     this.interruptingForSend = false
     this.flushReasoning()
-    for (const [id, state] of this.tools) {
-      if (state.reported !== 'running') continue
-      state.reported = 'failed'
-      const presentation = toolPresentation(state, undefined, undefined)
-      this.emit({
-        type: 'tool_call',
-        id: truncate(id, 128),
-        name: truncate(state.name, 128),
-        summary: this.redact(truncate(presentation.summary, 200)),
-        status: 'failed',
-        ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
-        ...(presentation.detail !== undefined
-          ? { detail: redactToolDetail(presentation.detail, text => this.redact(text)) }
-          : {}),
-        durationMs: Math.max(0, Date.now() - state.startedAt),
-      })
-    }
+    failRunningDshTools(this.sessionHost())
     if (this.pendingQueue.clear()) this.emitQueue()
     if (!this.closing && (code === null || code !== 0)) {
       const suffix = tail.length > 0 ? `：${tail}` : ''
       const label = code === null ? '未知' : String(code)
-      this.queue.push({
+      this.emit({
         type: 'error',
         kind: 'engine',
-        message: this.redact(`dsh 引擎异常退出（code ${label}）${suffix}`),
+        message: `dsh 引擎异常退出（code ${label}）${suffix}`,
       })
     }
     this.queue.push({ type: 'exited', code })
@@ -612,6 +610,8 @@ class DshEngineAdapter implements EngineAdapter {
       setReady: ready => { this.ready = ready },
       isClosed: () => this.closed,
       isExitEmitted: () => this.exitEmitted,
+      isTainted: () => this.tainted,
+      consumeTurnRetryBudget: () => this.turnRetryBudget.consume(),
       getActiveTurn: () => this.active,
       setActiveTurn: turn => { this.active = turn },
       getAutoDrainPaused: () => this.autoDrainPaused,
@@ -619,7 +619,9 @@ class DshEngineAdapter implements EngineAdapter {
       getInterruptingForSend: () => this.interruptingForSend,
       setInterruptingForSend: value => { this.interruptingForSend = value },
       request: (method, params, timeoutMs) => this.request(method, params, timeoutMs),
+      getTurnRetryDelaysMs: () => this.turnRetryDelaysMs,
       startTurn: payload => this.startTurn(payload),
+      continueActiveTurn: (turn, promptGen, prompt) => this.continueActiveTurn(turn, promptGen, prompt),
       steerActiveTurn: payload => this.steerActiveTurn(payload),
       drainNextQueued: () => this.drainNextQueued(),
       catalogSnapshot: () => this.catalogSnapshot(),

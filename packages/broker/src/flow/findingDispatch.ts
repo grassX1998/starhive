@@ -1,6 +1,7 @@
 import {
   DEFAULT_ENGINE,
   type BotDefinition,
+  type EngineName,
   type FlowApprovalPolicy,
   type FlowRemoteCheckResponse,
   type FlowStepResult,
@@ -79,8 +80,10 @@ export function buildSkippedFlowRunRecord(input: {
   reason: string
   stepResults: FlowStepResult[]
   triggerContext?: FlowRunTriggerContext
+  guardBlocks?: readonly string[]
 }): ScenarioFlowRunRecord {
-  const { runId, flowId, botId, triggerSource, startedMs, finishedMs, reason, stepResults, triggerContext } = input
+  const { runId, flowId, botId, triggerSource, startedMs, finishedMs, reason, stepResults, triggerContext, guardBlocks } = input
+  const mergedGuardBlocks = [...new Set([...(triggerContext?.guardBlocks ?? []), ...(guardBlocks ?? [])])].slice(0, 50)
   return {
     runId, flowId, botId, triggerSource, status: 'skipped',
     startedAt: new Date(startedMs).toISOString(), finishedAt: new Date(finishedMs).toISOString(),
@@ -88,6 +91,7 @@ export function buildSkippedFlowRunRecord(input: {
     anomalyDetected: false, attentionOutcome: 'silent', summary: reason,
     ...(triggerContext?.sourceTrust !== undefined ? { sourceTrust: triggerContext.sourceTrust } : {}),
     ...(triggerContext?.taintSources !== undefined && triggerContext.taintSources.length > 0 ? { taintSources: triggerContext.taintSources } : {}),
+    ...(mergedGuardBlocks.length > 0 ? { guardBlocks: mergedGuardBlocks } : {}),
   }
 }
 
@@ -189,6 +193,7 @@ export interface MaterializeFindingToPlanTaskInput {
   brokerRoot: string
   projectPath: string
   finding: ParsedScoutFinding
+  defaultEngine?: EngineName
   dedupeStore: FindingDedupeStore
   createTask: (input: HostCreateTaskInput) => Promise<{ chatId: string; branch?: string; projectPath: string }>
   confirmations?: TaskConfirmationStore
@@ -315,7 +320,7 @@ export async function materializeFindingToPlanTask(
       ...(input.sourceLabel !== undefined ? { sourceLabel: input.sourceLabel } : {}),
       ...(input.deferConfirmation === true ? { deferTriage: true } : {}),
     }),
-    engine: input.finding.suggestedEngine ?? DEFAULT_ENGINE,
+    engine: input.finding.suggestedEngine ?? input.defaultEngine ?? DEFAULT_ENGINE,
     workspaceMode: 'auto',
     readonly: true,
     taskIntent: 'plan',

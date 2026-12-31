@@ -193,7 +193,7 @@ describe('M2 Zero-Hub pairing over :8445 + ClientOnlyDesktopHost e2e', () => {
     const badInvite = rootWs.issueInviteCode()
     const badPinToken = decodePairingToken(
       encodePairingToken({
-        v: 1,
+        v: 2,
         workspaceId: rootWs.workspaceId,
         endpoints: [{ host: '127.0.0.1', port: peerListen.port }],
         serverPin: `sha256//${'B'.repeat(43)}=`,
@@ -216,7 +216,7 @@ describe('M2 Zero-Hub pairing over :8445 + ClientOnlyDesktopHost e2e', () => {
     // Wrong inviteCode rejected with 403
     const wrongInviteToken = decodePairingToken(
       encodePairingToken({
-        v: 1,
+        v: 2,
         workspaceId: rootWs.workspaceId,
         endpoints: [{ host: '127.0.0.1', port: peerListen.port }],
         serverPin,
@@ -264,7 +264,7 @@ describe('M2 Zero-Hub pairing over :8445 + ClientOnlyDesktopHost e2e', () => {
     // 4. Issue valid pairingToken on Root & initiate pairing via /api/desktop/pair/start
     const issued = rootWs.issueInviteCode()
     const pairingToken = encodePairingToken({
-      v: 1,
+      v: 2,
       workspaceId: rootWs.workspaceId,
       endpoints: [{ host: '127.0.0.1', port: peerListen.port }],
       serverPin,
@@ -305,7 +305,7 @@ describe('M2 Zero-Hub pairing over :8445 + ClientOnlyDesktopHost e2e', () => {
       deviceId: pending[0]!.data.deviceId,
       signPubKey: pending[0]!.data.signPubKey,
       boxPubKey: pending[0]!.data.boxPubKey,
-      role: 'untrusted',
+      role: 'member',
       deviceKind: 'client',
       label: pending[0]!.data.hostname,
     })
@@ -467,7 +467,7 @@ describe('M2 Zero-Hub pairing over :8445 + ClientOnlyDesktopHost e2e', () => {
     const invite = rootWs.issueInviteCode(10 * 60_000)
     const token = decodePairingToken(
       encodePairingToken({
-        v: 1,
+        v: 2,
         workspaceId: rootWs.workspaceId,
         endpoints: [{ host: '127.0.0.1', port: listen.port }],
         serverPin: computeCertSpkiPin(tlsMaterial.certPem),
@@ -501,7 +501,7 @@ describe('M2 Zero-Hub pairing over :8445 + ClientOnlyDesktopHost e2e', () => {
       deviceId: pending[0]!.data.deviceId,
       signPubKey: pending[0]!.data.signPubKey,
       boxPubKey: pending[0]!.data.boxPubKey,
-      role: 'untrusted',
+      role: 'member',
       deviceKind: 'client',
       label: 'long-wait-client',
     })

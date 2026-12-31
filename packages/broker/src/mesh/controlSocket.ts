@@ -3,12 +3,22 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync } from 'node
 import { connect, createServer, type Server, type Socket } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
 
+import type {
+  DeviceStatus,
+  DeviceSummary,
+  Metrics,
+  PeerLinkMode,
+  TailnetInfo,
+} from '@starhive/protocol'
+
 import { silentLogger, type Logger } from '../log.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { restrictFileToCurrentUser } from '../shared/winAcl.js'
+import { isTailnetIp } from '../tailnet.js'
 
 export type ControlAction =
   | 'peer.status'
+  | 'peer.devices'
   | 'web.status'
   | 'web.enable'
   | 'web.disable'
@@ -42,6 +52,59 @@ export interface ControlResponse {
 export interface ControlEndpointDescriptor {
   endpoint: string
   token: string
+}
+
+/** `peer.devices` 只读控制命令返回的单节点脱敏摘要（仅白名单运维遥测字段）。 */
+export interface ControlPeerDeviceSummary {
+  deviceId: string
+  hostname: string
+  isSelf: boolean
+  os: string
+  arch: string
+  version: string
+  status: DeviceStatus
+  linkMode?: PeerLinkMode
+  lastSeenAt: string | null
+  tailnet?: TailnetInfo
+  peerPort?: number
+  webEnabled?: boolean
+  metrics?: Metrics
+}
+
+export interface ControlPeerDevicesResponse {
+  generatedAt: string
+  selfDeviceId: string
+  devices: ControlPeerDeviceSummary[]
+}
+
+/**
+ * 将内存态 `DeviceSummary` 按白名单投影为 `peer.devices` 只读脱敏条目：
+ * - 显式剔除 `home`、`engines`（含 `auth.account`/`error`）、`tools`、`configRev`、更新详情与任何公钥/证书/局域网地址/凭据；
+ * - `tailnet` 仅保留合法 Tailnet 内网 IP（`100.64.0.0/10` / `fd7a:115c:a1e0::/48`）与节点名，剔除公网或非 Tailnet 地址。
+ */
+export function sanitizeControlPeerDevice(
+  summary: DeviceSummary,
+  selfDeviceId: string,
+): ControlPeerDeviceSummary {
+  const tailnet =
+    summary.tailnet !== undefined && isTailnetIp(summary.tailnet.ip)
+      ? { ip: summary.tailnet.ip, name: summary.tailnet.name }
+      : undefined
+  return {
+    deviceId: summary.deviceId,
+    hostname: summary.hostname,
+    isSelf: summary.deviceId === selfDeviceId,
+    os: summary.os,
+    arch: summary.arch,
+    version: summary.version,
+    status: summary.status,
+    ...(summary.linkMode !== undefined ? { linkMode: summary.linkMode } : {}),
+    lastSeenAt: summary.lastSeenAt,
+    ...(tailnet !== undefined ? { tailnet } : {}),
+    ...(summary.peerPort !== undefined ? { peerPort: summary.peerPort } : {}),
+    ...(summary.webEnabled !== undefined ? { webEnabled: summary.webEnabled } : {}),
+    ...(summary.metrics !== undefined ? { metrics: summary.metrics } : {}),
+  }
 }
 
 export type ControlHandler = (

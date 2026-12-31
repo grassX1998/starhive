@@ -15,7 +15,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
+  BOT_IDEA_IMAGE_DIR,
+  CHAT_ATTACHMENT_DIR,
   FS_CHUNK_BYTES,
+  MAX_CHAT_ATTACHMENT_BYTES,
   MAX_EDITABLE_FILE_BYTES,
   type BrokerEvtBody,
 } from '@starhive/protocol'
@@ -270,6 +273,153 @@ describe('fs.write* 原子保存', () => {
       manager.writeChunk({ uploadId: first.uploadId, offset: 0, data: b64('x') }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' })
   })
+
+  it('purpose=attachment 允许最高 25 MiB 且严格限制在受控附件缓存目录内', async () => {
+    const home = await newDir()
+    const attachDir = join(home, CHAT_ATTACHMENT_DIR, 'chat-1')
+    const ideaDir = join(home, BOT_IDEA_IMAGE_DIR, 'bot-1')
+    const stateDir = join(home, '.local', 'share', 'starhive-broker2', 'state')
+    await mkdir(attachDir, { recursive: true })
+    await mkdir(ideaDir, { recursive: true })
+    await mkdir(stateDir, { recursive: true })
+    const { manager } = createHarness(home)
+
+    // editor 模式仍受 8 MiB 限制
+    await expect(
+      manager.writeBegin({
+        path: join(attachDir, 'too-big-editor.txt'),
+        baseSha256: null,
+        size: MAX_EDITABLE_FILE_BYTES + 1,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+
+    // attachment 模式在受控缓存目录内允许 > 8 MiB 且 <= 25 MiB
+    const bigBegin = await manager.writeBegin({
+      path: join(attachDir, 'big.pdf'),
+      baseSha256: null,
+      size: MAX_CHAT_ATTACHMENT_BYTES,
+      purpose: 'attachment',
+    })
+    await manager.writeAbort({ uploadId: bigBegin.uploadId })
+
+    const ideaBegin = await manager.writeBegin({
+      path: join(ideaDir, 'pic.png'),
+      baseSha256: null,
+      size: MAX_EDITABLE_FILE_BYTES + 1024,
+      purpose: 'attachment',
+    })
+    await manager.writeAbort({ uploadId: ideaBegin.uploadId })
+
+    // attachment 模式超过 25 MiB 拒绝
+    await expect(
+      manager.writeBegin({
+        path: join(attachDir, 'over.bin'),
+        baseSha256: null,
+        size: MAX_CHAT_ATTACHMENT_BYTES + 1,
+        purpose: 'attachment',
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+
+    // 严禁借 purpose=attachment 写任意目录、state 目录或经 symlink 逃逸
+    await expect(
+      manager.writeBegin({
+        path: join(home, 'arbitrary.bin'),
+        baseSha256: null,
+        size: 16,
+        purpose: 'attachment',
+      }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+
+    await expect(
+      manager.writeBegin({
+        path: join(stateDir, 'leak.bin'),
+        baseSha256: null,
+        size: 16,
+        purpose: 'attachment',
+      }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+
+    const escapeLink = join(attachDir, 'escape-dir')
+    await symlink(home, escapeLink)
+    await expect(
+      manager.writeBegin({
+        path: join(escapeLink, 'pwned.bin'),
+        baseSha256: null,
+        size: 16,
+        purpose: 'attachment',
+      }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+  })
+
+  it('writeBegin 后目标文件被替换为指向 deniedRoots 的 symlink：拒绝提交且不修改敏感文件并清理临时文件', async () => {
+    const home = await newDir()
+    const workDir = join(home, 'work')
+    const stateDir = join(home, '.local', 'share', 'starhive-broker2', 'state')
+    await mkdir(workDir, { recursive: true })
+    await mkdir(stateDir, { recursive: true })
+
+    const targetPath = join(workDir, 'note.txt')
+    const secretFile = join(stateDir, 'identity.json')
+    await writeFile(targetPath, 'original')
+    await writeFile(secretFile, '{"secret":"keep"}')
+
+    const { manager } = createHarness(home)
+    const { uploadId } = await manager.writeBegin({
+      path: targetPath,
+      baseSha256: sha256('original'),
+      size: 7,
+    })
+    await manager.writeChunk({ uploadId, offset: 0, data: b64('hacked!') })
+
+    // 模拟 TOCTOU：在 writeBegin 与 writeCommit 之间把目标文件替换为指向敏感文件的 symlink
+    await rm(targetPath)
+    await symlink(secretFile, targetPath)
+
+    await expect(manager.writeCommit({ uploadId })).rejects.toMatchObject({ code: 'CONFLICT' })
+    expect(await readFile(secretFile, 'utf8')).toBe('{"secret":"keep"}')
+    expect(await tempFiles(workDir)).toEqual([])
+    expect(manager.activeUploads()).toBe(0)
+  })
+
+  it('writeBegin 后父目录被替换为指向 deniedRoots 或其他目录的 symlink：拒绝提交且不落盘', async () => {
+    const home = await newDir()
+    const workDir = join(home, 'work')
+    const backupDir = join(home, 'work-moved')
+    const otherDir = join(home, 'other')
+    const stateDir = join(home, '.local', 'share', 'starhive-broker2', 'state')
+    await mkdir(workDir, { recursive: true })
+    await mkdir(otherDir, { recursive: true })
+    await mkdir(stateDir, { recursive: true })
+
+    const targetPath = join(workDir, 'injected.txt')
+    const { manager } = createHarness(home)
+
+    // 场景 1：父目录被替换为指向 deniedRoots 的 symlink
+    const first = await manager.writeBegin({ path: targetPath, baseSha256: null, size: 7 })
+    await manager.writeChunk({ uploadId: first.uploadId, offset: 0, data: b64('payload') })
+    await rename(workDir, backupDir)
+    await symlink(stateDir, workDir)
+
+    await expect(manager.writeCommit({ uploadId: first.uploadId })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    })
+    await expect(stat(join(stateDir, 'injected.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(manager.activeUploads()).toBe(0)
+
+    // 场景 2：父目录被替换为指向另一个非敏感目录的 symlink（命中 dirRealpath 变更校验）
+    await rm(workDir)
+    await rename(backupDir, workDir)
+    const second = await manager.writeBegin({ path: targetPath, baseSha256: null, size: 7 })
+    await manager.writeChunk({ uploadId: second.uploadId, offset: 0, data: b64('payload') })
+    await rename(workDir, backupDir)
+    await symlink(otherDir, workDir)
+
+    await expect(manager.writeCommit({ uploadId: second.uploadId })).rejects.toMatchObject({
+      code: 'CONFLICT',
+    })
+    await expect(stat(join(otherDir, 'injected.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(manager.activeUploads()).toBe(0)
+  })
 })
 
 describe('fs.mkdir / fs.rename / fs.delete', () => {
@@ -433,6 +583,69 @@ describe('fs.reset 清理未提交上传', () => {
       expect(uploadCtrl.activeCount()).toBe(0)
       expect((await readdir(dir)).filter(f => f.startsWith('.starhive-upload-'))).toEqual([])
     } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('enforces maxUploads under concurrent writeBegin without leaking temp files or reservations', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'starhive-fs-maxuploads-'))
+    const maxUploads = 3
+    let releaseGate!: () => void
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve
+    })
+    const uploadCtrl = createFsUploadController({
+      resolvePath: p => p,
+      assertPathAllowed: async () => {
+        await gate
+      },
+      uploadTtlMs: 5_000,
+      maxUploads,
+      logger: silentLogger,
+    })
+    try {
+      const promises = Array.from({ length: maxUploads + 4 }, (_, i) =>
+        uploadCtrl.writeBegin({
+          path: join(dir, `file-${i}.txt`),
+          size: 4,
+          baseSha256: null,
+        }),
+      )
+      releaseGate()
+      const results = await Promise.allSettled(promises)
+      const succeeded = results.filter(
+        (r): r is PromiseFulfilledResult<{ uploadId: string }> => r.status === 'fulfilled',
+      )
+      const rejected = results.filter(
+        (r): r is PromiseRejectedResult => r.status === 'rejected',
+      )
+
+      expect(succeeded).toHaveLength(maxUploads)
+      expect(rejected).toHaveLength(4)
+      for (const r of rejected) {
+        expect(r.reason).toBeInstanceOf(FsError)
+        expect((r.reason as FsError).code).toBe('SERVICE_UNAVAILABLE')
+      }
+      expect(uploadCtrl.activeCount()).toBe(maxUploads)
+      expect((await readdir(dir)).filter(f => f.startsWith('.starhive-upload-'))).toHaveLength(
+        maxUploads,
+      )
+
+      // 释放其中一个上传后，计数准确回落，允许新的 writeBegin 成功
+      await uploadCtrl.writeAbort({ uploadId: succeeded[0]!.value.uploadId })
+      const extra = await uploadCtrl.writeBegin({
+        path: join(dir, 'extra.txt'),
+        size: 4,
+        baseSha256: null,
+      })
+      expect(extra.uploadId).toMatch(/^u-/)
+      expect(uploadCtrl.activeCount()).toBe(maxUploads)
+
+      await uploadCtrl.reset()
+      expect(uploadCtrl.activeCount()).toBe(0)
+      expect((await readdir(dir)).filter(f => f.startsWith('.starhive-upload-'))).toEqual([])
+    } finally {
+      await uploadCtrl.reset()
       await rm(dir, { recursive: true, force: true })
     }
   })

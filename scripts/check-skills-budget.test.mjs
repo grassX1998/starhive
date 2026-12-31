@@ -125,7 +125,7 @@ describe('check-skills-budget', () => {
     const bloatedTool = { name: 'bloated', description: '冗长工具描述。'.repeat(600), inputSchema: {} }
     const result = evaluateSystemSkillsBudget([makeSkill()], [AGENT_PLUGINS[0]], {
       taskMcpExecuteTools: [bloatedTool],
-      taskMcpPlanTools: [bloatedTool, bloatedTool],
+      taskMcpPlanTools: [bloatedTool, bloatedTool, bloatedTool],
       coreRulesPrompt: '过度膨胀的核心准则。'.repeat(400),
     })
     expect(result.ok).toBe(false)

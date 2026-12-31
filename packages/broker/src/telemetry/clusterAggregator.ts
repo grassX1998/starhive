@@ -264,8 +264,7 @@ export class TelemetryClusterAggregator {
       skippedRemoteTargetCount: 0,
     }
     try {
-      const cursors = readPullCursors(this.deps.brokerRoot)
-      let cursor = cursors[peerDeviceId]
+      let cursor = readPullCursors(this.deps.brokerRoot)[peerDeviceId]
 
       for (let page = 0; page < MAX_PULL_PAGES_PER_RUN; page += 1) {
         let raw: unknown
@@ -305,8 +304,9 @@ export class TelemetryClusterAggregator {
         }
         if (res.nextCursor !== undefined && res.nextCursor !== cursor) {
           cursor = res.nextCursor
-          cursors[peerDeviceId] = cursor
-          writePullCursors(this.deps.brokerRoot, cursors)
+          const latestCursors = readPullCursors(this.deps.brokerRoot)
+          latestCursors[peerDeviceId] = cursor
+          writePullCursors(this.deps.brokerRoot, latestCursors)
           summary.nextCursor = cursor
         }
         if (res.hasMore !== true || res.clusters.length === 0) break

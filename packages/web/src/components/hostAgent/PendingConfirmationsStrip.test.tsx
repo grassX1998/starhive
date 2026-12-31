@@ -101,7 +101,7 @@ describe('PendingConfirmationsStrip「已阅」一键关闭', () => {
     const localTask: HostAgentTaskDigest = {
       chatId: 'task-auth',
       title: '修复鉴权超时',
-      engine: 'claude',
+      engine: 'agy',
       projectPath: '/workspace/starhive',
       turnState: 'idle',
       workspaceMode: 'worktree',

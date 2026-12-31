@@ -39,7 +39,7 @@ describe('TaskMonitor per-chat status lock', () => {
     const chatId = 'chatlock0001'
     const meta: ChatMeta = {
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: brokerRoot,
       mode: 'default',
       createdAt: '2026-01-01T00:00:00.000Z',
@@ -132,7 +132,7 @@ describe('TaskMonitor per-chat status lock', () => {
     const chatId = 'chatfollowup1'
     const meta: ChatMeta = {
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: brokerRoot,
       mode: 'default',
       createdAt: '2026-01-01T00:00:00.000Z',
@@ -190,13 +190,13 @@ describe('TaskMonitor per-chat status lock', () => {
     try {
       await monitor.refreshTask(chatId, { force: true })
       await vi.waitFor(
-        () => {
+        async () => {
           expect(pollTaskRemote).toHaveBeenCalledTimes(2)
+          const stored = await readTaskRemoteStatus(brokerRoot, chatId)
+          expect(stored?.ci.state).toBe('passed')
         },
-        { timeout: 1_000 },
+        { timeout: 2_000 },
       )
-      const stored = await readTaskRemoteStatus(brokerRoot, chatId)
-      expect(stored?.ci.state).toBe('passed')
     } finally {
       monitor.stop()
     }

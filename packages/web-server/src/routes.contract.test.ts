@@ -57,7 +57,7 @@ function extractFrontendRoutes(): Array<{ file: string; method: string; rawPath:
       const concretePath = rawPath
         .replace(/\$\{suffix\}/g, '')
         .replace(/\$\{encodeURIComponent\(deviceId\)\}/g, 'dev-1')
-        .replace(/\$\{encodeURIComponent\(engine\)\}/g, 'claude')
+        .replace(/\$\{encodeURIComponent\(engine\)\}/g, 'codex')
         .replace(/\$\{encodeURIComponent\(secretId\)\}/g, 'sec-1')
         .replace(/\$\{encodeURIComponent\(skillId\)\}/g, 'skill-1')
         .replace(/\$\{encodeURIComponent\(sourceId\)\}/g, 'src-1')
@@ -74,9 +74,7 @@ function extractFrontendRoutes(): Array<{ file: string; method: string; rawPath:
 
 function makeEngineStatusMap(): EngineStatusMap {
   return {
-    claude: { status: 'ready', activeVersion: ENGINE_LOCK.claude['linux-x64'].version },
     codex: { status: 'ready', activeVersion: ENGINE_LOCK.codex['linux-x64'].version },
-    opencode: { status: 'missing' },
     agy: { status: 'ready', activeVersion: ENGINE_LOCK.agy['linux-x64'].version },
   }
 }
@@ -99,21 +97,14 @@ function makeAgentConfig(): AgentConfig {
   return {
     rev: 1,
     updatedAt: new Date().toISOString(),
-    model: {
-      name: 'Default',
-      baseUrl: 'https://api.anthropic.com',
-      keySecret: { secretId: 'model' },
-      defaultModels: {},
+    engines: {
+      agy: { enabled: true, authMode: 'subscription' },
+      codex: { enabled: true, authMode: 'provider' },
+      dsh: { enabled: true, authMode: 'provider' },
     },
     instructions: { text: '' },
     skills: [],
     mcp: [],
-    agents: [],
-    engines: {
-      claude: { enabled: true },
-      codex: { enabled: true },
-      opencode: { enabled: true },
-    },
     deviceOverrides: {},
   }
 }
@@ -124,6 +115,7 @@ describe('web-server REST 路由契约测试', () => {
   let baseUrl: string
   let device: DeviceSummary
   let routerRequestSpy: ReturnType<typeof vi.fn>
+  let createDirectUpdateSpy: ReturnType<typeof vi.fn>
 
   beforeAll(async () => {
     tmpDir = mkdtempSync(join(tmpdir(), 'starhive-routes-contract-'))
@@ -167,7 +159,7 @@ describe('web-server REST 路由契约测试', () => {
           return {
             session: {
               sessionId: 'login-1',
-              engine: 'claude',
+              engine: 'agy',
               status: 'awaiting_browser',
               needsInput: false,
               startedAt: Date.now(),
@@ -178,7 +170,7 @@ describe('web-server REST 路由契约测试', () => {
           return {
             session: {
               sessionId: 'login-1',
-              engine: 'claude',
+              engine: 'agy',
               status: 'succeeded',
               needsInput: false,
               startedAt: Date.now(),
@@ -373,10 +365,10 @@ describe('web-server REST 路由契约测试', () => {
         checkedAt: new Date().toISOString(),
         engines: [
           {
-            engine: 'claude',
-            lockedVersion: ENGINE_LOCK.claude['linux-x64'].version,
-            configuredVersion: ENGINE_LOCK.claude['linux-x64'].version,
-            latestVersion: ENGINE_LOCK.claude['linux-x64'].version,
+            engine: 'codex',
+            lockedVersion: ENGINE_LOCK.codex['linux-x64'].version,
+            configuredVersion: ENGINE_LOCK.codex['linux-x64'].version,
+            latestVersion: ENGINE_LOCK.codex['linux-x64'].version,
           },
         ],
       }),
@@ -387,11 +379,11 @@ describe('web-server REST 路由契约测试', () => {
       }),
       getEngineAutoUpdateStatus: () => ({
         running: false,
-        items: [{ engine: 'claude', effectiveEnabled: false, status: 'idle' }],
+        items: [{ engine: 'agy', effectiveEnabled: false, status: 'idle' }],
       }),
       runEngineAutoUpdate: async () => ({
         checkedAt: new Date().toISOString(),
-        items: [{ engine: 'claude', effectiveEnabled: false, status: 'skipped' }],
+        items: [{ engine: 'agy', effectiveEnabled: false, status: 'skipped' }],
       }),
       getGitHubReleases: () => ({
         syncing: false,
@@ -433,17 +425,16 @@ describe('web-server REST 路由契约测试', () => {
       }),
       setAutoUpdate: async () => ({ gateway: false, devices: {} }),
       listUpdates: () => [],
-      createDirectUpdate: async (target, version) => ({
+      createDirectUpdate: (createDirectUpdateSpy = vi.fn(async (target: string, version: string) => ({
         update: {
           updateId: 'upd-1',
           target,
           from: '0.35.0',
           to: version,
-          status: 'pending',
+          status: 'pending' as const,
           createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
         },
-      }),
+      }))),
     }
 
     const uiHub = new MeshUiHub({
@@ -537,14 +528,14 @@ describe('web-server REST 路由契约测试', () => {
     expect(policy.json.policy).toBe('manual')
 
     // 4. POST /api/devices/:id/engines/:engine/ensure
-    const ensured = await reqJson('POST', '/api/devices/dev-1/engines/claude/ensure', {})
+    const ensured = await reqJson('POST', '/api/devices/dev-1/engines/codex/ensure', {})
     expect(ensured.status).toBe(200)
-    expect(ensured.json.engine).toBe('claude')
+    expect(ensured.json.engine).toBe('codex')
 
     // 5. POST /api/devices/:id/engines/:engine/update
-    const updated = await reqJson('POST', '/api/devices/dev-1/engines/claude/update', {})
+    const updated = await reqJson('POST', '/api/devices/dev-1/engines/codex/update', {})
     expect(updated.status).toBe(200)
-    expect(updated.json).toEqual({ engine: 'claude', accepted: true })
+    expect(updated.json).toEqual({ engine: 'codex', accepted: true })
 
     // 6. POST /api/agent-config/providers/sync-models
     const synced = await reqJson('POST', '/api/agent-config/providers/sync-models', { persist: false })
@@ -578,7 +569,7 @@ describe('web-server REST 路由契约测试', () => {
 
     // 11. PUT /api/agent-config/engines/versions
     const putVer = await reqJson('PUT', '/api/agent-config/engines/versions', {
-      targets: { claude: ENGINE_LOCK.claude['linux-x64'].version },
+      targets: { codex: ENGINE_LOCK.codex['linux-x64'].version },
     })
     expect(putVer.status).toBe(200)
     expect(putVer.json.rev).toBe(2)
@@ -591,5 +582,19 @@ describe('web-server REST 路由契约测试', () => {
     const autoRun = await reqJson('POST', '/api/agent-config/engines/auto-update/run', {})
     expect(autoRun.status).toBe(200)
     expect(Array.isArray(autoRun.json.items)).toBe(true)
+
+    // 13. POST /api/updates 透传可选 allowDowngrade（常规升级不传，显式回滚透传）
+    createDirectUpdateSpy.mockClear()
+    const updNormal = await reqJson('POST', '/api/updates', { target: 'dev-1', version: '0.36.0' })
+    expect(updNormal.status).toBe(200)
+    expect(createDirectUpdateSpy).toHaveBeenLastCalledWith('dev-1', '0.36.0')
+
+    const updRollback = await reqJson('POST', '/api/updates', {
+      target: 'dev-1',
+      version: '0.34.0',
+      allowDowngrade: true,
+    })
+    expect(updRollback.status).toBe(200)
+    expect(createDirectUpdateSpy).toHaveBeenLastCalledWith('dev-1', '0.34.0', { allowDowngrade: true })
   })
 })

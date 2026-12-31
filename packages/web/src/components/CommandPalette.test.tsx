@@ -115,7 +115,7 @@ describe('CommandPalette 快捷入口', () => {
       },
       {
         chatId: 'c-wait',
-        engine: 'claude',
+        engine: 'agy',
         cwd: PROJECT.path,
         mode: 'default',
         kind: 'task',
@@ -211,7 +211,7 @@ describe('CommandPalette 快捷入口', () => {
     const onOpenProjectChat = vi.fn()
     const planChat: ChatSummary = {
       chatId: 'c-plan-high',
-      engine: 'claude',
+      engine: 'agy',
       cwd: PROJECT.path,
       mode: 'default',
       kind: 'task',

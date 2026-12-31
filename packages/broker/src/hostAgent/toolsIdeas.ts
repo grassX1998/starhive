@@ -107,6 +107,7 @@ export interface ProjectedIdeaItem {
   linkedTaskChatId?: string
   linkedTaskDeviceId?: string
   imageCount: number
+  attachmentCount: number
   promotingAt?: number
   promotedAt?: number
   createdAt: number
@@ -122,6 +123,16 @@ function isInboxStatus(status: BotIdeaStatus): boolean {
 }
 
 function projectIdea(item: BotIdeaItem): ProjectedIdeaItem {
+  const seenImagePaths = new Set<string>()
+  const seenAllPaths = new Set<string>()
+  for (const img of item.images ?? []) {
+    seenImagePaths.add(img.path)
+    seenAllPaths.add(img.path)
+  }
+  for (const att of item.attachments ?? []) {
+    seenAllPaths.add(att.path)
+    if (att.kind === 'image') seenImagePaths.add(att.path)
+  }
   return {
     id: item.id,
     title: item.title,
@@ -134,7 +145,8 @@ function projectIdea(item: BotIdeaItem): ProjectedIdeaItem {
     ...(item.linkedTaskDeviceId !== undefined
       ? { linkedTaskDeviceId: item.linkedTaskDeviceId }
       : {}),
-    imageCount: item.images?.length ?? 0,
+    imageCount: seenImagePaths.size,
+    attachmentCount: seenAllPaths.size,
     ...(item.promotingAt !== undefined ? { promotingAt: item.promotingAt } : {}),
     ...(item.promotedAt !== undefined ? { promotedAt: item.promotedAt } : {}),
     createdAt: item.createdAt,
@@ -219,31 +231,17 @@ export function buildIdeaControlTools(
   return [
     {
       name: 'list_ideas',
-      description:
-        '查询当前 Bot 的 Idea List 条目（按视图/状态/优先级/项目/关键词过滤；图片仅返回 imageCount）。',
+      description: 'List bot Ideas.',
       inputSchema: {
         type: 'object',
         properties: {
-          view: {
-            type: 'string',
-            enum: ['inbox', 'history', 'all'],
-            description: '视图分组：inbox(backlog|promoting) | history(promoted|archived) | all（默认 all）',
-          },
-          status: {
-            type: 'string',
-            enum: [...BOT_IDEA_STATUSES],
-            description: '可选：按精确状态过滤（优先于 view）',
-          },
-          priority: {
-            type: 'string',
-            enum: [...BOT_IDEA_PRIORITIES],
-            description: '可选：按优先级过滤',
-          },
-          projectPath: { type: 'string', description: '可选：按关联项目路径过滤' },
-          query: { type: 'string', description: '可选：按标题/备注关键词不区分大小写检索' },
-          limit: { type: 'number', description: `可选：返回条数上限（默认 ${DEFAULT_LIST_LIMIT}，最大 ${MAX_LIST_LIMIT}）` },
+          view: { type: 'string', enum: ['inbox', 'history', 'all'] },
+          status: { type: 'string', enum: [...BOT_IDEA_STATUSES] },
+          priority: { type: 'string', enum: [...BOT_IDEA_PRIORITIES] },
+          projectPath: { type: 'string' },
+          query: { type: 'string' },
+          limit: { type: 'number' },
         },
-        additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
@@ -321,27 +319,18 @@ export function buildIdeaControlTools(
     },
     {
       name: 'create_idea',
-      description:
-        '向当前 Bot 的 Idea List 新增一条 backlog 条目（默认按 inbox 标题去重；后台 event Turn 须满足零污点、未关闭自治与频率上限）。',
+      description: 'Add backlog Idea (dedupes inbox; auto-trigger: upsert_task_trigger).',
       inputSchema: {
         type: 'object',
         required: ['title'],
         properties: {
-          title: { type: 'string', description: `待办/想法标题（≤${BOT_IDEA_TITLE_MAX_CHARS} 字）` },
-          notes: { type: 'string', description: `可选补充说明（≤${BOT_IDEA_NOTES_MAX_CHARS} 字）` },
-          priority: {
-            type: 'string',
-            enum: [...BOT_IDEA_PRIORITIES],
-            description: '可选优先级：p0 | p1（默认）| p2',
-          },
-          projectPath: { type: 'string', description: '可选关联托管项目绝对路径' },
-          deviceId: { type: 'string', description: '可选目标设备 ID' },
-          allowDuplicate: {
-            type: 'boolean',
-            description: '仅 user Turn 生效：true 时跳过 inbox 标题去重强制新建',
-          },
+          title: { type: 'string' },
+          notes: { type: 'string' },
+          priority: { type: 'string', enum: [...BOT_IDEA_PRIORITIES] },
+          projectPath: { type: 'string' },
+          deviceId: { type: 'string' },
+          allowDuplicate: { type: 'boolean' },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
@@ -417,7 +406,7 @@ export function buildIdeaControlTools(
             turnEventCreates += 1
             bridge.recordEventCreate()
             return {
-              text: JSON.stringify({ created: true, idea: projectIdea(idea) }, null, 2),
+              text: JSON.stringify({ created: true, idea: projectIdea(idea) }),
               autoHandled: true,
             }
           } catch (err) {
@@ -451,7 +440,7 @@ export function buildIdeaControlTools(
             ...(projectPath !== undefined ? { projectPath } : {}),
             ...(deviceId !== undefined ? { deviceId } : {}),
           })
-          return { text: JSON.stringify({ created: true, idea: projectIdea(idea) }, null, 2) }
+          return { text: JSON.stringify({ created: true, idea: projectIdea(idea) }) }
         } catch (err) {
           return formatError(err)
         }
@@ -459,28 +448,19 @@ export function buildIdeaControlTools(
     },
     {
       name: 'update_idea',
-      description:
-        '更新当前 Bot 的单条 Idea（标题/备注/优先级/backlog|archived/关联项目；保留原有图片，禁止伪造 promoting/promoted）。',
+      description: 'Update Idea ("" clears notes/projectPath/deviceId).',
       inputSchema: {
         type: 'object',
         required: ['ideaId'],
         properties: {
-          ideaId: { type: 'string', description: '待更新的 Idea ID' },
-          title: { type: 'string', description: `可选：新标题（≤${BOT_IDEA_TITLE_MAX_CHARS} 字）` },
-          notes: {
-            type: 'string',
-            description: `可选：新备注（≤${BOT_IDEA_NOTES_MAX_CHARS} 字；传空字符串清空）`,
-          },
+          ideaId: { type: 'string' },
+          title: { type: 'string' },
+          notes: { type: 'string' },
           priority: { type: 'string', enum: [...BOT_IDEA_PRIORITIES] },
-          status: {
-            type: 'string',
-            enum: [...UPDATABLE_IDEA_STATUSES],
-            description: '仅允许 backlog | archived（promoting/promoted 由转任务流程自动维护）',
-          },
-          projectPath: { type: 'string', description: '可选：新项目路径（传空字符串清空）' },
-          deviceId: { type: 'string', description: '可选：新设备 ID（传空字符串清空）' },
+          status: { type: 'string', enum: [...UPDATABLE_IDEA_STATUSES] },
+          projectPath: { type: 'string' },
+          deviceId: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -572,7 +552,7 @@ export function buildIdeaControlTools(
 
         try {
           const { idea } = await bridge.upsert(payload)
-          return { text: JSON.stringify({ updated: true, idea: projectIdea(idea) }, null, 2) }
+          return { text: JSON.stringify({ updated: true, idea: projectIdea(idea) }) }
         } catch (err) {
           return formatError(err)
         }
@@ -580,14 +560,13 @@ export function buildIdeaControlTools(
     },
     {
       name: 'delete_idea',
-      description: '删除当前 Bot 的单条 Idea List 条目（仅限用户直连对话轮次）。',
+      description: 'Delete Idea.',
       inputSchema: {
         type: 'object',
         required: ['ideaId'],
         properties: {
-          ideaId: { type: 'string', description: '待删除的 Idea ID' },
+          ideaId: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -603,7 +582,7 @@ export function buildIdeaControlTools(
           if (!res.deleted) {
             return { text: `未找到 Idea "${ideaId}"`, isError: true }
           }
-          return { text: JSON.stringify({ deleted: true, ideaId }, null, 2) }
+          return { text: JSON.stringify({ deleted: true, ideaId }) }
         } catch (err) {
           return formatError(err)
         }

@@ -1,7 +1,8 @@
 import type { HostAgentTaskDigest } from '@starhive/protocol'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
 import { CHAT_UI, DELEGATION_UI } from '../../copy'
+import { useVisibleInterval } from '../../hooks/useVisibleInterval'
 import { Icon, type IconName } from '../../icons'
 import type { ChatToolItem, SubagentActivityStats } from '../../state/chat/types'
 import {
@@ -88,10 +89,23 @@ function resolveDelegationStatus(
   liveTask: HostAgentTaskDigest | null | undefined,
   taskArchived: boolean | undefined,
   durationMs?: number,
-): { label: string; tone: 'ok' | 'err' | 'run'; icon: 'refresh' | 'check' | 'x'; spinning: boolean } {
+): {
+  label: string
+  tone: 'ok' | 'err' | 'run' | 'muted'
+  icon: 'refresh' | 'check' | 'x' | 'stop'
+  spinning: boolean
+} {
   const isAsyncDispatch = category === 'create_task' || category === 'create_subtask'
   if (status === 'failed') {
     return { label: DELEGATION_UI.statusFailed, tone: 'err', icon: 'x', spinning: false }
+  }
+  if (status === 'cancelled') {
+    const base = DELEGATION_UI.statusCancelled
+    const label =
+      durationMs === undefined
+        ? base
+        : `${base} · ${CHAT_UI.toolSeconds(Math.max(1, Math.round(durationMs / 1000)))}`
+    return { label, tone: 'muted', icon: 'stop', spinning: false }
   }
   if (status === 'running' || status === 'started') {
     const base = isAsyncDispatch ? DELEGATION_UI.statusDispatching : DELEGATION_UI.statusRunning
@@ -157,12 +171,10 @@ export function DelegationToolCard({
   const [stopping, setStopping] = useState(false)
   const isActive = item.status === 'running' || item.status === 'started'
   const [nowMs, setNowMs] = useState(() => Date.now())
-
-  useEffect(() => {
-    if (!isActive || item.startedAt === undefined) return
-    const timer = setInterval(() => setNowMs(Date.now()), 1_000)
-    return () => clearInterval(timer)
-  }, [isActive, item.startedAt])
+  useVisibleInterval(
+    () => setNowMs(Date.now()),
+    isActive && item.startedAt !== undefined ? 1_000 : null,
+  )
 
   const hasInputRef = v3 && item.input === undefined && item.inputRef !== undefined
   const lazyInput = useLazyBlob(hasInputRef ? item.inputRef : undefined, loadBlob, open)
@@ -234,6 +246,9 @@ export function DelegationToolCard({
     }
     if (item.status === 'failed') {
       return steps > 0 ? `子会话执行失败 · ${steps} 步` : '子会话执行失败'
+    }
+    if (item.status === 'cancelled') {
+      return steps > 0 ? `子会话已结束 · 共 ${steps} 步` : '子会话已结束'
     }
     return steps > 0 ? `子会话已完成 · 共 ${steps} 步` : '子会话已完成'
   })()

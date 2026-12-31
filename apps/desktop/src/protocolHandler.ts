@@ -13,11 +13,11 @@ export const DESKTOP_APP_ORIGIN = `${DESKTOP_APP_SCHEME}://${DESKTOP_APP_HOST}`
 export const DESKTOP_SPLASH_PATH = '/__desktop/splash'
 export const DESKTOP_SESSION_COOKIE = 'starhive_desktop_session'
 
-/** 桌面应用内置协议安全策略（兼容内联样式/脚本、Mermaid SVG/data URI、回环 WS 与受控反代 iframe）。 */
+/** 桌面应用内置协议安全策略（兼容内联样式/脚本、Bot 沙箱页 data: 模块与样式、Mermaid SVG/data URI、回环 WS 与受控反代 iframe）。 */
 export const DESKTOP_APP_CSP = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' blob:",
-  "style-src 'self' 'unsafe-inline'",
+  "script-src 'self' 'unsafe-inline' blob: data:",
+  "style-src 'self' 'unsafe-inline' data:",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
   "worker-src 'self' blob:",

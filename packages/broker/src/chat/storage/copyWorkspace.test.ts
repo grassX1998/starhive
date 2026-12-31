@@ -7,9 +7,15 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   applyCopyWorkspaceToProject,
   createCopyWorkspace,
+  evaluateCopyEligibility,
   removeCopyWorkspace,
   saveCopyBaseManifest,
 } from './copyWorkspace.js'
+import {
+  captureNonGitBaseline,
+  computeDirFingerprint,
+  scanNonGitDirectory,
+} from './nonGitSnapshot.js'
 
 const dirs: string[] = []
 
@@ -123,5 +129,109 @@ describe('copyWorkspace security isolation and depth guard', () => {
     expect(await removeCopyWorkspace(root, null, worktreesDir, copyPath)).toBe(true)
     await expect(lstat(copyPath)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await readFile(join(projectDir, 'node_modules', 'dep.txt'), 'utf8')).toBe('dep-keep\n')
+  })
+
+  it('home/root short-circuits baseline, copy eligibility, createCopyWorkspace, and shallow-scans fingerprint', async () => {
+    const base = await makeTempDir('starhive-home-guard-')
+    const brokerRoot = join(base, 'broker')
+    const worktreesDir = join(brokerRoot, 'worktrees')
+    const fakeHome = join(base, 'home')
+    await mkdir(join(fakeHome, 'Library', 'Messages'), { recursive: true })
+    await mkdir(join(fakeHome, 'sub'), { recursive: true })
+    await writeFile(join(fakeHome, 'top.txt'), 'hello\n', 'utf8')
+    await writeFile(join(fakeHome, '.zsh_history'), 'secret-cmd\n', 'utf8')
+    await writeFile(join(fakeHome, 'Library', 'Messages', 'chat.db'), 'tcc\n', 'utf8')
+    await writeFile(join(fakeHome, 'sub', 'nested.txt'), 'nested\n', 'utf8')
+
+    // 1. scanNonGitDirectory 对主目录降级浅层扫描：仅扫顶层非隐藏文件，绝不进子目录
+    const scannedHome = await scanNonGitDirectory(fakeHome, 100, {
+      homeDir: fakeHome,
+      platform: 'darwin',
+    })
+    expect(scannedHome.entries.map(e => e.relPath)).toEqual(['top.txt'])
+
+    // 2. computeDirFingerprint 忽略子目录变更，仅响应顶层常规文件
+    const fp1 = await computeDirFingerprint(fakeHome, { homeDir: fakeHome, platform: 'darwin' })
+    await writeFile(join(fakeHome, 'Library', 'Messages', 'chat.db'), 'changed\n', 'utf8')
+    const fp2 = await computeDirFingerprint(fakeHome, { homeDir: fakeHome, platform: 'darwin' })
+    expect(fp2).toBe(fp1)
+
+    // 3. captureNonGitBaseline 遇主目录直接短路写 skipped=true，不创建 backups/
+    await mkdir(join(brokerRoot, 'state', 'chats', 'chat-home'), { recursive: true })
+    const manifest = await captureNonGitBaseline(brokerRoot, 'chat-home', fakeHome, {
+      homeDir: fakeHome,
+      platform: 'darwin',
+    })
+    expect(manifest.skipped).toBe(true)
+    expect(manifest.files).toEqual({})
+    expect(manifest.backupBytes).toBe(0)
+    await expect(lstat(join(brokerRoot, 'state', 'chats', 'chat-home', 'backups'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+
+    // 4. evaluateCopyEligibility 与 createCopyWorkspace 零扫描直接拒绝主目录
+    const elig = await evaluateCopyEligibility(fakeHome, {
+      root: brokerRoot,
+      home: fakeHome,
+      platform: 'darwin',
+    })
+    expect(elig.eligible).toBe(false)
+    expect(elig.fileCount).toBe(0)
+    await expect(
+      createCopyWorkspace(worktreesDir, fakeHome, {
+        root: brokerRoot,
+        home: fakeHome,
+        platform: 'darwin',
+      }),
+    ).rejects.toThrow(/用户主目录或系统根目录不支持副本隔离模式/)
+  })
+
+  it('darwin: scanNonGitDirectory 与 assertNoSensitiveSymlinksInSource 跳过 TCC/敏感目录且不误伤显式子项目', async () => {
+    const base = await makeTempDir('starhive-tcc-scan-')
+    const brokerRoot = join(base, 'broker')
+    const worktreesDir = join(brokerRoot, 'worktrees')
+    const fakeHome = join(base, 'Users', 'alice')
+    const brokerStateInHome = join(fakeHome, '.local', 'share', 'starhive-broker2', 'state')
+    const explicitRepo = join(fakeHome, 'Documents', 'my-repo')
+    await mkdir(join(fakeHome, 'Library', 'Photos'), { recursive: true })
+    await mkdir(join(fakeHome, 'Library', 'Logs'), { recursive: true })
+    await mkdir(brokerStateInHome, { recursive: true })
+    await mkdir(join(explicitRepo, 'src', 'Library'), { recursive: true })
+    await writeFile(join(fakeHome, 'Library', 'Photos', 'p.jpg'), 'photo\n', 'utf8')
+    await writeFile(join(fakeHome, 'Library', 'Logs', 'app.log'), 'log\n', 'utf8')
+    await writeFile(join(brokerStateInHome, 'token.json'), 'secret\n', 'utf8')
+    await writeFile(join(explicitRepo, 'src', 'Library', 'util.ts'), 'export const x = 1\n', 'utf8')
+    // 在被跳过的 Library/Photos 内放一个指向 state 的软链：若过滤器生效，遍历不会进入 Library
+    await symlink(join(brokerStateInHome, 'token.json'), join(fakeHome, 'Library', 'Photos', 'leak-link'))
+
+    // 扫描 ~/Library 时：跳过 Photos，保留 Logs
+    const libScan = await scanNonGitDirectory(join(fakeHome, 'Library'), 100, {
+      homeDir: fakeHome,
+      platform: 'darwin',
+    })
+    expect(libScan.entries.map(e => e.relPath)).toEqual(['Logs/app.log'])
+
+    // 扫描 Users/（主目录父级）时：跳过 ~/Library、~/Documents 与 ~/.local/share/starhive-broker2/state
+    const usersScan = await scanNonGitDirectory(join(base, 'Users'), 100, {
+      homeDir: fakeHome,
+      platform: 'darwin',
+    })
+    expect(usersScan.entries).toEqual([])
+
+    // createCopyWorkspace 扫描 Users/ 时不会进入 ~/Library/Photos 触碰其中的软链
+    await writeFile(join(fakeHome, 'readme.txt'), 'ok\n', 'utf8')
+    const usersCopy = await createCopyWorkspace(worktreesDir, join(base, 'Users'), {
+      root: brokerRoot,
+      home: fakeHome,
+      platform: 'darwin',
+    })
+    expect(Object.keys(usersCopy.manifest.files)).toEqual(['alice/readme.txt'])
+
+    // 显式定位到 ~/Documents/my-repo 时，src/Library 不被误伤
+    const repoScan = await scanNonGitDirectory(explicitRepo, 100, {
+      homeDir: fakeHome,
+      platform: 'darwin',
+    })
+    expect(repoScan.entries.map(e => e.relPath)).toEqual(['src/Library/util.ts'])
   })
 })

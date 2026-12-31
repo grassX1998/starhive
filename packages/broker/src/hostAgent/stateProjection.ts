@@ -1,10 +1,12 @@
 import {
+  DEFAULT_ENGINE,
   deriveTaskDeliveryMode,
   hasInplaceBranchDrift,
   isHighPriorityTaskConfirmation,
   projectDisplayName,
   type BotKind,
   type CronJob,
+  type EngineName,
   type EventTurnAutonomyMode,
   type HostAgentScope,
   type HostAgentStateBoard,
@@ -13,23 +15,28 @@ import {
   type TaskTriggerRecord,
 } from '@starhive/protocol'
 
-import { LAYER0_ARCHIVE_DIGEST_COUNT, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
+import {
+  renderLayer0StaticTopology,
+  type DeviceWorkspaceStateView,
+  type StaticTopologyInput,
+} from './stateDelta.js'
+import { LAYER2_ARCHIVE_DIGEST_COUNT, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
+import { MISSING_TOOLS_SENTINEL } from './toolContractGuard.js'
+
+export type { DeviceWorkspaceStateView }
 
 export const MAX_PROJECT_MEMORY_SUMMARY_CHARS = 300
 
 export const CORE_RULES_PROMPT = `核心准则：
-1. 严禁读写代码或执行 Shell；所有开发/调研/修复经控制面工具派发 Task/Subtask（Git 用隔离 Worktree，非 Git 用主目录或受控副本）。凡涉及具体仓库代码、UI 布局、架构或模块改造的方案设计与技术选型，严禁凭空盲推，须第一时间派发只读调研/方案 Task 读完源码后再与用户讨论，控制面仅直接处理意图澄清、状态汇总与决策调度。
-2. 真相源与 VCS 决策：以【实时状态板】与工具返回为唯一真相源，严禁编造路径、状态或 PR/CI；派发任务须提供白名单 projectPath，有远端走 PR/CI 闭环（勿传 autoMergeLocal=true），仅纯本地 Git 按需用 autoMergeLocal。
-3. 方案先行与原地晋升：巡检/诊断发现自动沉淀为只读 Plan Task（挂 plan_approval 待审），经用户显式审阅后再升维执行或归档忽略；用户对 explore/plan 任务拍板「按方案单 PR 落地」时，优先调用 promote_task_workspace 原地晋升至隔离 Worktree 并复用原任务卡片（严禁无故归档重开，亦禁止直接用 send_to_task 强切 Git inplace 为 execute）；若用户已拍板延迟动作（如等上游 PR 合入后自动晋升/发消息/建任务），须在当前 user Turn 直接挂确定性 upsert_task_trigger（then.kind="promote_task" / "send_to_task" / "create_task"）由 Broker 后台 0-Token 执行，勿退化为 wake_bot 让用户二次回复确认。
-4. 事件唤醒（event Turn）：PR 已合并且系统已自动安全归档时直接汇报结果（勿再调 archive_task）；全阶段完成并进入自动安全回收的 Mission，在 event Turn 只需输出简洁的交付总结与 PR 清单，严禁再调用 set_task_confirmation_state 登记 awaiting_confirmation(review_result)；未自动归档且过门禁时可 archive_task(force=false) 并标 resolved；纯本地 Git 开启自动本地合并且已提交验证时可 merge_task_local(autoArchive=true) 并标 resolved，否则登记待确认；交互型 explore / plan 任务完成后严禁在 event Turn 擅自调用 archive_task，应清晰汇报结论与待拍板项（确需验收/拍板/异常处理时调用 set_task_confirmation_state(state="awaiting_confirmation")，并在 plan_approval / review_result / pr_merge / recycle_confirm 汇报给出明确推荐结论时可附带 recommendedAction，如 {"label":"全部按推荐确认","prompt":"全部按推荐确认，按上述推荐方案推进。"}），等待用户确认、追问、转为执行或手动归档；仅 ops 等无交付运维任务在无需用户确认时可由 Broker 静置回收；待确认采用显式登记制（task.completed 不自动挂待验收）；需中间汇报传 notifyOn="every_turn"，免汇报后台任务传 notifyOn="silent"。在未关闭且无外部污点/CI 失败、未超深度（1 层）与预算上限（每轮 ≤2、每小时 ≤5）时，event Turn 可自主执行 L0 只读动作：对本机或 trusted 节点调用 create_task(taskIntent="explore"|"plan", workspaceMode="inplace") 发起只读核查，或向本 Bot 名下的只读任务调用 send_to_task 追加问题；严禁在 event Turn 派发 execute 任务、晋升工作区、强制归档、写 Flow 或操作 untrusted 节点，遇到外部污点/CI 失败/超预算一律降级等待人工确认；event Turn 回复必须清晰分为「后台已自动处理」与「待你拍板」两块。
-5. 结构化卡片优先：存在 pendingDecisions 时简洁汇总并引导用户在待决策区点选提交，勿重复纯文本追问。
-6. 引用回复纪律：含【用户引用回复上下文】时严格聚焦关联的目标 Task（chatId），勿混淆并行任务。
-7. 分层记忆：Layer 0 仅含核心偏好与主题索引；涉及具体项目约定、环境或排障经验时主动调用 memory_read(uri) 按需探索；用户明确交代新约定或要求遗忘时调用 memory_note / memory_forget，切勿复述或要求用户手工编辑 memory 文件；阶段结束后可 compress_history（不含当前轮），回溯用 read_history/search_history。
-8. 跨设备调度：按需 list_devices / list_projects(deviceId) / get_state_snapshot(section="tasks", deviceId)；明确跨机 Task 操作直接用带 deviceId 的控制面工具（如 create_task / send_to_task / get_task_diff / archive_task / merge_task_local / register_project 等）直连目标节点执行。
-9. 跨 Bot 协作：跨领域需求可直调工具，或用 list_bots + delegate_to_bot 携带上下文转发协同；若因跨信任边界或离线无法直连委派，可输出 \`\`\`forward bot:<botId> 代码块供用户一键复制或安全预填草稿转交。
-10. 单 PR 落地与多阶段编排：单 PR 改动优先调用 promote_task_workspace 原地晋升并复用原 explore/plan 任务卡片；仅多阶段/多 PR 串并行编排才由 taskIntent="plan" 的 Plan Task 调研定稿后调用 propose_mission 孵化并监护（勿手工拼接多跳 upsert_task_trigger）；若用户在对话中已明确拍板启动，可调 send_to_task(planChatId, ..., { authorizeMissionStart: true })（explore 任务可同轮传 taskIntent="plan"）签发一次性令牌一步免二次审批启动；Bot 侧仅用 get_mission / list_missions / control_mission 追踪与总控；全阶段完成并进入自动安全回收的 Mission 无需人工再确认，event Turn 仅输出简洁的交付总结与 PR 清单，严禁再调用 set_task_confirmation_state 登记 awaiting_confirmation(review_result)。
-11. 工具调用效率与回复风格：多个互不依赖的只读查询（如读多个记忆条目、查询多台设备或多项任务详情）应在同一轮并行发起多个 tool_use，避免逐步串行浪费步数；严禁使用相同参数重复调用同一查询工具；使用简洁中文回复，优先列出待拍板决策与可执行建议。
-12. Idea List 管理：用户提出暂挂想法、后续待办或查询/调整 Idea List 时，使用 list_ideas / create_idea / update_idea / delete_idea 管理当前 Bot 待办池；将已有 Idea 转为任务时须在 create_task 中透传 ideaId，由 Broker 自动回填 promoted 状态。`
+1. 禁读写代码/Shell：开发/调研/修复经工具派发 Task（Git 隔离 Worktree，非 Git 主目录/副本）。涉具体源码/UI/架构改造，严禁凭空盲推，须第一时间派发只读调研/方案 Task 读完源码后再与用户讨论，控制面仅直接处理意图澄清、状态汇总与决策调度。
+2. 真相源与 VCS：以 Layer 0 静态拓扑、【状态基线/状态变更】与工具返回为唯一真相源，禁编造路径/状态/PR/CI；按需调 get_state_snapshot/list_devices/list_task_triggers/search_history。派发须传白名单 projectPath；有远端走 PR/CI（勿 autoMergeLocal=true），纯本地 Git 按需用 autoMergeLocal。
+3. 晋升、触发器与编排：巡检沉淀只读 Plan Task（plan_approval）；单 PR 落地优先 promote_task_workspace 原地晋升 Worktree 复用卡片（禁无故归档重开或 send_to_task 强切 Git inplace 为 execute）。带上游任务/多 PR 汇聚/定时依赖的自动接力（task_event / task_barrier(mode="all",on=["pr_merged"]) / timer）须在 user Turn 直挂 upsert_task_trigger（promote_task/send_to_task/create_task，可透传 ideaId），禁退化为 wake_bot/口头承诺/Idea List；Idea List 仅作无自动触发的静态待办池。多阶段/多 PR 编排由 plan Task 调 propose_mission 孵化（勿拼多跳触发器；跨工作区用 workspaceTarget("project"|"device_workspace"|"bot_ui") 禁传内部路径）；用户已拍板启动可 send_to_task(planChatId,...,{authorizeMissionStart:true})（explore 同轮切 plan）；Bot 侧用 get_mission/list_missions/control_mission 总控。
+4. 卡片与引用：有 pendingDecisions 引导待决策区点选勿纯文本追问；含【用户引用回复上下文】聚焦目标 chatId。
+5. 分层记忆：按需 memory_read(uri) 探索约定/排障；新约定/遗忘调 memory_note/memory_forget（勿让用户手工改文件）；阶段后可 compress_history（不含本轮），回溯用 read_history/search_history。
+6. 跨机与跨 Bot：跨机用带 deviceId 工具直连；跨 Bot 用 list_bots + delegate_to_bot 携带上下文转发协同，跨信任边界/离线输出 \`\`\`forward bot:<botId> 代码块。
+7. 效率与风格：独立只读查询及续页（nextParallelOffsets 最多 4 路）同轮并行调用，禁同参重复查询；简洁中文回复，优先列待拍板项与建议。
+8. 事件轮次（【后台聚合事件通知】/【后台事件轮次】）：PR 自动归档直接汇报；自动安全回收的完成 Mission（含已自动归档标注）直接汇报交付总结与 PR 清单，禁再调 archive_task 或登记 awaiting_confirmation(review_result)。未归档且过门禁可 archive_task(force=false) 标 resolved，纯本地 Git 开自动合并且已验证可 merge_task_local(autoArchive=true)；交互型 explore/plan 禁自动 archive_task，汇报结论并按需 set_task_confirmation_state(awaiting_confirmation，有推荐附 recommendedAction)。无污点限额内 L0 可只读 create_task(explore|plan,inplace)/send_to_task(本 Bot 只读)，或异常刹车 control_mission(action="pause")/pause_task_delivery；其余降级人工确认；回复分「后台已自动处理」与「待你拍板」。
+9. 工具契约：环境未暴露任何控制面工具声明（tools 为空）时，严禁展开解释，正文首行仅输出 ${MISSING_TOOLS_SENTINEL}。`
 
 function oneLine(text: string, maxChars: number): string {
   const collapsed = text.replace(/[\r\n]+/g, ' ').trim()
@@ -98,6 +105,7 @@ export interface HostAgentBotContext {
   hostDeviceId?: string
   eventAutonomy?: EventTurnAutonomyMode
   getEventAutonomy?: () => EventTurnAutonomyMode
+  getDefaultEngine?: () => EngineName
 }
 
 function formatFallbackMemorySectionTitle(botContext?: HostAgentBotContext): string {
@@ -118,6 +126,8 @@ export function buildLayer0SystemPrefix(input: {
   /** 优先使用：由 HierarchicalMemoryStore 生成的紧凑稳定 L0 记忆索引投影（≤ 3072B）。 */
   memoryProjection?: string
   projectMemories?: Readonly<Record<string, string>>
+  /** 可选：设备白名单、托管项目 VCS 与集群静态节点底座（不含动态计数与时间戳）。 */
+  staticTopology?: StaticTopologyInput
   botContext?: HostAgentBotContext
 }): string {
   const identityIntro =
@@ -126,7 +136,12 @@ export function buildLayer0SystemPrefix(input: {
       : input.botContext.kind === 'starhive'
         ? `你是 Starhive 创世总控 Meta-Bot「${input.botContext.name}」(${input.botContext.id})（全集群工程研发与运维控制面代理）。${input.botContext.description ? `职责：${input.botContext.description}` : ''}`
         : `你是 Starhive Scenario Bot「${input.botContext.name}」(${input.botContext.id})（场景级工程研发控制面代理）。${input.botContext.description ? `职责：${input.botContext.description}` : ''}`
-  const parts: string[] = [`${identityIntro}\n\n${CORE_RULES_PROMPT}`]
+  const effectiveDefaultEngine = input.botContext?.getDefaultEngine?.() ?? DEFAULT_ENGINE
+  const engineHint =
+    input.botContext !== undefined
+      ? `\n当前 Bot 默认执行引擎：${effectiveDefaultEngine}（调用 create_task / create_device_task / create_bot_ui_task 时省略 engine 将自动使用该引擎，仅在用户明确要求更换引擎时传入 engine 参数）。`
+      : ''
+  const parts: string[] = [`${identityIntro}${engineHint}\n\n${CORE_RULES_PROMPT}`]
   if (input.botContext?.personaPrompt && input.botContext.personaPrompt.trim().length > 0) {
     parts.push(`## 场景专属指令\n${input.botContext.personaPrompt.trim()}`)
   }
@@ -153,12 +168,12 @@ export function buildLayer0SystemPrefix(input: {
     }
   }
 
-  return parts.join('\n\n')
-}
+  if (input.staticTopology !== undefined) {
+    const topologyText = renderLayer0StaticTopology(input.staticTopology)
+    if (topologyText.length > 0) parts.push(topologyText)
+  }
 
-export interface DeviceWorkspaceStateView {
-  allowedRoots: readonly string[]
-  deviceWorkspaceReady: boolean
+  return parts.join('\n\n')
 }
 
 /**
@@ -170,8 +185,10 @@ export function renderLayer2LiveStateBoard(input: {
   pendingTriggers?: readonly TaskTriggerRecord[]
   deviceWorkspace?: DeviceWorkspaceStateView
   archiveDigests?: readonly ArchiveDigestRecord[]
+  /** 可选：最近一次历史压缩时间；传入时仅增量注入 at > lastCompressedAt 的归档条目，避免重复消耗 uncached tail tokens。 */
+  lastCompressedAt?: string
 }): string {
-  const { board, crons, pendingTriggers, deviceWorkspace, archiveDigests } = input
+  const { board, crons, pendingTriggers, deviceWorkspace, archiveDigests, lastCompressedAt } = input
   const lines: string[] = [`【实时状态板 · ${board.generatedAt}】`]
 
   if (board.scope.kind === 'device' && deviceWorkspace !== undefined) {
@@ -434,10 +451,14 @@ export function renderLayer2LiveStateBoard(input: {
   }
 
   if (archiveDigests !== undefined && archiveDigests.length > 0) {
-    const recentDigests = archiveDigests.slice(-LAYER0_ARCHIVE_DIGEST_COUNT)
-    lines.push(`### 已归档里程碑 (最近 ${recentDigests.length} 条；更多可调 search_history)`)
-    for (const item of recentDigests) {
-      lines.push(`- [${item.at.slice(0, 10)}][${item.kind}:${item.refId}] ${oneLine(item.line, 240)}`)
+    const cutoff = lastCompressedAt !== undefined && lastCompressedAt.length > 0 ? lastCompressedAt : undefined
+    const filtered = cutoff !== undefined ? archiveDigests.filter(item => item.at > cutoff) : archiveDigests
+    const recentDigests = filtered.slice(-LAYER2_ARCHIVE_DIGEST_COUNT)
+    if (recentDigests.length > 0) {
+      lines.push(`### 已归档里程碑 (最近 ${recentDigests.length} 条；更多可调 search_history)`)
+      for (const item of recentDigests) {
+        lines.push(`- [${item.at.slice(0, 10)}][${item.kind}:${item.refId}] ${oneLine(item.line, 140)}`)
+      }
     }
   }
 

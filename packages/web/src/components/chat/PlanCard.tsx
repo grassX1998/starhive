@@ -40,7 +40,7 @@ export interface PlanCardProps {
 }
 
 /**
- * chat.v3 第三批：Claude ExitPlanMode 计划审阅卡（V4 / 门控 `planReview`）。
+ * chat.v3 第三批：计划审阅卡（V4 / 门控 `planReview`）。
  * 支持按需加载冻结计划 blob、选择批准后的执行模式（acceptEdits / default）、编辑计划正文或要求修改。
  */
 export function PlanCard(props: PlanCardProps): ReactNode {
@@ -54,6 +54,7 @@ export function PlanCard(props: PlanCardProps): ReactNode {
   const [loadError, setLoadError] = useState(false)
   const [editedText, setEditedText] = useState('')
   const [reviseNote, setReviseNote] = useState('')
+  const loadControllerRef = useRef<AbortController | null>(null)
 
   const planRef = plan?.ref
   const loadBlob = props.loadBlob
@@ -62,17 +63,21 @@ export function PlanCard(props: PlanCardProps): ReactNode {
     setFullText(null)
     setLoadError(false)
     if (planRef === undefined || loadBlob === undefined) return
+    loadControllerRef.current?.abort()
     const controller = new AbortController()
+    loadControllerRef.current = controller
     setLoading(true)
     void loadBlob(planRef, () => undefined, controller.signal).then(
       loaded => {
         if (!controller.signal.aborted) {
+          loadControllerRef.current = null
           setFullText(loaded)
           setLoading(false)
         }
       },
       () => {
         if (!controller.signal.aborted) {
+          loadControllerRef.current = null
           setLoadError(true)
           setLoading(false)
         }
@@ -80,6 +85,8 @@ export function PlanCard(props: PlanCardProps): ReactNode {
     )
     return () => {
       controller.abort()
+      loadControllerRef.current?.abort()
+      loadControllerRef.current = null
     }
   }, [planRef, loadBlob])
 
@@ -91,14 +98,21 @@ export function PlanCard(props: PlanCardProps): ReactNode {
 
   const loadFullManually = (): void => {
     if (planRef === undefined || loadBlob === undefined) return
+    loadControllerRef.current?.abort()
+    const controller = new AbortController()
+    loadControllerRef.current = controller
     setLoading(true)
     setLoadError(false)
-    void loadBlob(planRef, () => undefined, new AbortController().signal).then(
+    void loadBlob(planRef, () => undefined, controller.signal).then(
       loaded => {
+        if (controller.signal.aborted) return
+        loadControllerRef.current = null
         setFullText(loaded)
         setLoading(false)
       },
       () => {
+        if (controller.signal.aborted) return
+        loadControllerRef.current = null
         setLoadError(true)
         setLoading(false)
       },

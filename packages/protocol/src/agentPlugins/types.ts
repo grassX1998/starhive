@@ -3,8 +3,6 @@ import type {
   EngineLockByPlatform,
   EngineName,
   EnginePlatform,
-  ManagedEngine,
-  SystemEngine,
 } from '../engines.js'
 
 /** 模型通信协议（供 Provider 同步与插件匹配共用）。 */
@@ -22,7 +20,7 @@ export const AGENT_AUTH_MODES = ['provider', 'subscription'] as const
 export type AgentAuthMode = (typeof AGENT_AUTH_MODES)[number]
 
 /** 共享条目兼容校验类别。 */
-export const AGENT_CONFIG_ITEM_KINDS = ['skill', 'mcp', 'agent'] as const
+export const AGENT_CONFIG_ITEM_KINDS = ['skill', 'mcp'] as const
 
 export type AgentConfigItemKind = (typeof AGENT_CONFIG_ITEM_KINDS)[number]
 
@@ -34,12 +32,8 @@ export type EngineCompatLevel = (typeof ENGINE_COMPAT_LEVELS)[number]
 export const ENGINE_COMPAT_REASONS = {
   /** Codex 子代理无法限制工具：限制失效可能做出超出预期的修改，需用户确认。 */
   codexAgentTools: 'codex.agent.tool-restriction',
-  /** Claude 的 MCP 忽略单独的工作目录。 */
-  claudeMcpCwd: 'claude.mcp.cwd-ignored',
   /** Codex 不支持旧式 SSE 远程 MCP。 */
   codexMcpSse: 'codex.mcp.sse-unsupported',
-  /** OpenCode 不支持旧式 SSE 远程 MCP。 */
-  opencodeMcpSse: 'opencode.mcp.sse-unsupported',
   /** agy（ACP）不支持旧式 SSE 远程 MCP。 */
   agyMcpSse: 'agy.mcp.sse-unsupported',
   /** dsh（ACP）不支持旧式 SSE 远程 MCP。 */
@@ -67,7 +61,7 @@ export interface AgentCompatItemView {
 }
 
 export interface NpmPackageSpec {
-  /** URL 编码后的 npm 包名（例如 `@anthropic-ai%2Fclaude-code-linux-x64`）。 */
+  /** URL 编码后的 npm 包名（例如 `@openai%2Fcodex`）。 */
   pkg: string
   /** 某些包按版本后缀分平台（例如 Codex 的 `-linux-x64`）。 */
   versionSuffix: string
@@ -92,17 +86,65 @@ export interface OfficialManifestSpec {
     Partial<Record<EnginePlatform, ManifestPlatformSpec>>
 }
 
+export interface GithubBinaryReleasePlatformSpec {
+  /** GitHub Release 资产文件名（如 `omo-linux-x64`、`omo-windows-x64.exe`）。 */
+  assetName: string
+  /** 落盘后的相对可执行文件路径（如 `omo`、`omo.exe`）。 */
+  bin: string
+  /** 解包/下载体积估算（字节），用于下载限额。 */
+  estimatedUnpackedSize: number
+}
+
+export interface GithubBinaryReleaseSpec {
+  /** GitHub 仓库 `owner/repo`（如 `code-yeongyu/oh-my-openagent`）。 */
+  repo: string
+  /** 可选轻量版本通道 URL（纯文本版本号，优先于 GitHub API 规避匿名限流）。 */
+  channelUrl?: string
+  /** Release tag 前缀，默认 `'v'`。 */
+  tagPrefix?: string
+  /** 校验和资产文件名，默认 `'SHA256SUMS'`。 */
+  checksumAsset?: string
+  /** 各平台原生单文件二进制资产映射。 */
+  platforms: Record<BaseEnginePlatform, GithubBinaryReleasePlatformSpec> &
+    Partial<Record<EnginePlatform, GithubBinaryReleasePlatformSpec>>
+}
+
+export const ENGINE_NPM_DIST_TAGS = ['latest', 'next', 'alpha'] as const
+
+export type EngineNpmDistTag = (typeof ENGINE_NPM_DIST_TAGS)[number]
+
+export interface NpmPackageInstallSpec {
+  /** npm 包名（如 `@deepseek-ai/dsh`）。 */
+  packageName: string
+  /** URL 编码后的 npm 包名（如 `@deepseek-ai%2Fdsh`），用于查询 registry 元数据。 */
+  encodedPackageName: string
+  /** 默认发布通道（如 `'latest'`）。 */
+  defaultDistTag: EngineNpmDistTag
+  /** 支持切换的发布通道列表（如 `['latest', 'next', 'alpha']`）。 */
+  distTags: readonly EngineNpmDistTag[]
+  /** 包内 `node_modules/.bin/<bin>` 可执行名（如 `'dsh'`）。 */
+  bin: string
+  /** 安装体积估算（字节）。 */
+  estimatedUnpackedSize: number
+}
+
 export interface AgentPluginManagedLifecycle {
   kind: 'managed'
   binary: string
   updateArgs: readonly string[]
   updateCommandDisplay: string
-  /** npm registry 分发规格（claude / codex / opencode）。 */
+  /** npm registry 分平台单二进制 tarball 分发规格。 */
   npmPackages?: Record<BaseEnginePlatform, NpmPackageSpec> &
     Partial<Record<EnginePlatform, NpmPackageSpec>>
   /** 官方 JSON manifest 分发规格（agy）。 */
   manifest?: OfficialManifestSpec
-  /** 内置默认锁定清单（系统自管 CLI 如 dsh 可省略）。 */
+  /** GitHub Releases 单文件原生二进制 + SHA256SUMS 分发规格（omo）。 */
+  githubBinaryRelease?: GithubBinaryReleaseSpec
+  /** 隔离前缀 npm-package 托管安装规格（dsh，支持 distTag 通道）。 */
+  npmPackage?: NpmPackageInstallSpec
+  /** 开启全局自动热更新且未显式覆盖单引擎开关时，该引擎是否默认纳入自动热更新。 */
+  autoUpdateDefault?: boolean
+  /** 内置默认锁定清单（纯 npm-package 托管 CLI 如 dsh 可省略）。 */
   defaultLock?: EngineLockByPlatform
   /** 是否支持用户输入任意历史版本号（manifest 源仅提供当前官方最新版）。 */
   supportsArbitraryVersion: boolean
@@ -147,7 +189,7 @@ export interface AgentPluginMcpCapability {
   targetDisplay: string
 }
 
-export type AgentSubagentSchemaKind = 'claude-md' | 'codex-toml' | 'opencode-orchestrated' | 'agy-md' | 'dsh-md'
+export type AgentSubagentSchemaKind = 'codex-toml' | 'agy-md' | 'dsh-md'
 
 export interface AgentPluginSubagentsCapability {
   supported: boolean
@@ -174,7 +216,7 @@ export interface AgentPluginCapabilities {
   skills: AgentPluginSkillsCapability
   mcp: AgentPluginMcpCapability
   subagents: AgentPluginSubagentsCapability
-  /** 该插件注册的专属配置扩展标识（如 `['opencode-plugins']`）。 */
+  /** 该插件注册的专属配置扩展标识。 */
   extensions: readonly string[]
 }
 
@@ -195,9 +237,3 @@ export interface AgentPluginDescriptor<TId extends EngineName = EngineName> {
   readonly builtinSkillAdapter: BuiltinSkillAdapterHints
   compat(kind: AgentConfigItemKind, item: AgentCompatItemView): EngineCompatResult
 }
-
-export type ManagedAgentPluginDescriptor<TId extends ManagedEngine = ManagedEngine> =
-  AgentPluginDescriptor<TId>
-
-export type SystemAgentPluginDescriptor<TId extends SystemEngine = SystemEngine> =
-  AgentPluginDescriptor<TId>

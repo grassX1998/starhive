@@ -12,7 +12,7 @@ import { loadChatState, readChatMeta } from './log.js'
 import { createChatManager } from './manager.js'
 
 class BgTaskTestAdapter implements EngineAdapter {
-  readonly engine = 'claude' as const
+  readonly engine = 'dsh' as const
   private readonly queue = new AsyncQueue<AdapterEvent>()
   readonly stoppedRequests: Array<{ toolId: string; childRef?: string }> = []
   stopResult = true
@@ -135,7 +135,7 @@ describe('手动停止后台任务与归档/关闭自动回收运行中后台任
     }
 
     const runtime: EngineRuntime = {
-      engine: 'claude',
+      engine: 'dsh',
       version: '1.0.0',
       binPath: '/bin/true',
       configDir: tmpBase,
@@ -166,7 +166,7 @@ describe('手动停止后台任务与归档/关闭自动回收运行中后台任
     await manager.start()
     try {
       const created = (await manager.dispatch('chat.create', {
-        engine: 'claude',
+        engine: 'dsh',
         cwd,
       })) as { chatId: string }
 

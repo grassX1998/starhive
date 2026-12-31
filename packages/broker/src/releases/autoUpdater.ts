@@ -1,8 +1,15 @@
-import type { BrokerDirectUpdateBody, DeviceSummary, UpdateRecord } from '@starhive/protocol'
+import {
+  isStrictlyNewerSemver,
+  type BrokerDirectUpdateBody,
+  type DeviceSummary,
+  type UpdateRecord,
+} from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
 import { UpdateInProgressError, type Updater } from '../updater.js'
+import { extractUpdateGuardReason, UPDATE_GUARD_REASON_PREFIXES } from '../updaterGuard.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
+import { DEFAULT_SWITCH_COOLDOWN_MS } from './autoUpdateState.js'
 import type { BrokerDirectReleaseService } from './directReleaseService.js'
 import { isNewerVersion } from './githubApi.js'
 
@@ -11,6 +18,8 @@ export interface PeerAutoUpdateTransport {
   listRemoteOnlineSummaries(): DeviceSummary[]
   dispatchDirectUpdate(deviceId: string, body: BrokerDirectUpdateBody): Promise<unknown>
   notifyUpdateStatus(record: UpdateRecord): void
+  /** 可选：对端因版本不一致/已最新/防降级拒绝时触发刷新 `/peer/info` 视图。 */
+  refreshPeerInfo?(deviceId: string): Promise<void> | void
 }
 
 export interface BrokerAutoUpdateControllerOptions {
@@ -27,6 +36,8 @@ export interface BrokerAutoUpdateControllerOptions {
   conflictWarnAfterMs?: number
   /** 对端断连/超时后的派发冷却时间（默认 10s），防止闪断时持续刷出失败记录。 */
   disconnectCooldownMs?: number
+  /** 成功向远端派发后的冷却时间（默认 60s），防止对端重启切换前后重复派发。 */
+  postDispatchCooldownMs?: number
   /** 本机事务尚在 confirming 未落盘 committed 时的延迟重试间隔（默认 1.5s）。 */
   confirmRetryDelayMs?: number
   /** 本机 confirming 态冲突的最大延迟重试次数（默认 5 次）。 */
@@ -43,6 +54,9 @@ export interface BrokerAutoUpdateControllerOptions {
   busyRetryDelayMs?: number
   logger?: Logger
 }
+
+/** 远端派发连续出现 BROKER_DISCONNECTED / TIMEOUT 达到该次数后熔断跳过该候选版本。 */
+const MAX_DISPATCH_TRANSIENT_ATTEMPTS = 3
 
 function errorCodeOf(error: unknown): string | undefined {
   if (error instanceof UpdateInProgressError) return error.code
@@ -76,6 +90,7 @@ export class BrokerAutoUpdateController {
   private readonly conflictCooldownMs: number
   private readonly conflictWarnAfterMs: number
   private readonly disconnectCooldownMs: number
+  private readonly postDispatchCooldownMs: number
   private readonly confirmRetryDelayMs: number
   private readonly maxConfirmRetries: number
   private readonly maxConcurrentDispatches: number
@@ -109,6 +124,7 @@ export class BrokerAutoUpdateController {
     this.conflictCooldownMs = options.conflictCooldownMs ?? 30_000
     this.conflictWarnAfterMs = options.conflictWarnAfterMs ?? 10 * 60_000
     this.disconnectCooldownMs = options.disconnectCooldownMs ?? 10_000
+    this.postDispatchCooldownMs = Math.max(0, options.postDispatchCooldownMs ?? DEFAULT_SWITCH_COOLDOWN_MS)
     this.confirmRetryDelayMs = options.confirmRetryDelayMs ?? 1_500
     this.maxConfirmRetries = options.maxConfirmRetries ?? 5
     this.maxConcurrentDispatches = Math.max(1, options.maxConcurrentDispatches ?? 3)
@@ -275,6 +291,14 @@ export class BrokerAutoUpdateController {
     return active
   }
 
+  private isDeferredByStaleSelfCache(candidateVersion: string): boolean {
+    const self = this.getSelfSummary()
+    return (
+      this.directReleases.isCacheBehindVersion(self.version, self.os, self.arch) &&
+      isStrictlyNewerSemver(self.version, candidateVersion)
+    )
+  }
+
   private isRemotePeerEligible(peer: DeviceSummary, enabled: boolean): boolean {
     if (!enabled) return false
     this.directReleases.clearSkippedIfReached(peer.deviceId, peer.version)
@@ -285,6 +309,7 @@ export class BrokerAutoUpdateController {
       this.peerConflictSince.delete(peer.deviceId)
       return false
     }
+    if (this.isDeferredByStaleSelfCache(available.version)) return false
     if (this.directReleases.isVersionSkipped(peer.deviceId, available.version)) return false
     if (this.directReleases.isRetryCoolingDown(peer.deviceId, available.version)) return false
     const nowMs = this.now().getTime()
@@ -321,6 +346,12 @@ export class BrokerAutoUpdateController {
       this.peerConflictSince.delete(peer.deviceId)
       return false
     }
+    if (this.isDeferredByStaleSelfCache(available.version)) {
+      this.logger.info(
+        `auto-update (${reason}): deferring peer ${peer.deviceId} -> ${available.version} while local release cache lags behind self version ${this.getSelfSummary().version}`,
+      )
+      return false
+    }
     if (this.directReleases.isVersionSkipped(peer.deviceId, available.version)) return false
     if (this.directReleases.isRetryCoolingDown(peer.deviceId, available.version)) return false
 
@@ -352,9 +383,30 @@ export class BrokerAutoUpdateController {
         ...resolved,
       })
       this.peerConflictSince.delete(peer.deviceId)
+      if (this.postDispatchCooldownMs > 0) {
+        this.peerCooldownUntil.set(peer.deviceId, this.now().getTime() + this.postDispatchCooldownMs)
+      }
       return true
     } catch (error) {
       const code = errorCodeOf(error)
+      const msg = errorMessageOf(error)
+      const guardReason = extractUpdateGuardReason(msg)
+      if (guardReason !== undefined) {
+        // 远端防降级/同版本/版本漂移/冷却/熔断守卫拒绝：静默丢弃重复记录、不写永久 skipped、进入短冷却。
+        this.directReleases.discardUpdate(record.updateId)
+        this.peerCooldownUntil.set(peer.deviceId, this.now().getTime() + this.conflictCooldownMs)
+        if (
+          guardReason === UPDATE_GUARD_REASON_PREFIXES.DOWNGRADE_REJECTED ||
+          guardReason === UPDATE_GUARD_REASON_PREFIXES.ALREADY_AT_VERSION ||
+          guardReason === UPDATE_GUARD_REASON_PREFIXES.VERSION_MISMATCH
+        ) {
+          void Promise.resolve(transport.refreshPeerInfo?.(peer.deviceId)).catch(() => undefined)
+        }
+        this.logger.info(
+          `auto-update (${reason}): peer ${peer.deviceId} rejected dispatch (${guardReason}); discarding record and cooling down`,
+        )
+        return false
+      }
       if (code === 'CONFLICT') {
         // 对端已自主启动更新：静默丢弃本次重复记录并进入短冷却，不标记失败也不加入跳过表；
         // 若连续 CONFLICT 超过阈值（默认 10 分钟），升级为 warn 告警以暴露旧版节点卡死。
@@ -375,16 +427,41 @@ export class BrokerAutoUpdateController {
         }
         return false
       }
-      const msg = errorMessageOf(error)
+      if (code === 'BROKER_DISCONNECTED' || code === 'TIMEOUT') {
+        // 远端派发临时断连/超时纳入持久化指数退避（2m → 10m → ...）；
+        // 连续 3 次仍断连则熔断跳过该候选版本；第 2 次及以上自动重试失败静默丢弃不向 UI 广播。
+        const retryEntry = this.directReleases.recordTransientFailure(
+          peer.deviceId,
+          resolved.version,
+          `dispatch:${code}`,
+        )
+        const attempts = retryEntry?.attempts ?? 1
+        if (attempts >= MAX_DISPATCH_TRANSIENT_ATTEMPTS) {
+          this.directReleases.markVersionSkipped(
+            peer.deviceId,
+            resolved.version,
+            `dispatch:${code}:circuit_open`,
+          )
+          this.logger.warn(
+            `auto-update (${reason}): peer ${peer.deviceId} -> ${resolved.version} hit ${attempts} consecutive ${code}; circuit opened`,
+          )
+        } else {
+          this.peerCooldownUntil.set(peer.deviceId, this.now().getTime() + this.disconnectCooldownMs)
+          this.logger.warn(
+            `auto-update (${reason}): failed to dispatch ${peer.deviceId} -> ${resolved.version} (attempt ${attempts}/${MAX_DISPATCH_TRANSIENT_ATTEMPTS}): ${msg}`,
+          )
+        }
+        if (attempts >= 2) {
+          this.directReleases.discardUpdate(record.updateId)
+        } else {
+          const failed = this.directReleases.updateRecordStatus(record.updateId, 'failed', msg)
+          if (failed !== undefined) transport.notifyUpdateStatus(failed)
+        }
+        return false
+      }
       const failed = this.directReleases.updateRecordStatus(record.updateId, 'failed', msg)
       if (failed !== undefined) transport.notifyUpdateStatus(failed)
-      // 仅对非临时断连错误记录防循环跳过，避免设备短暂离线后永久不再自动更新；
-      // 临时断连/超时则施加短冷却，防止瞬断重连期间持续刷出失败记录。
-      if (code !== 'BROKER_DISCONNECTED' && code !== 'TIMEOUT') {
-        this.directReleases.markVersionSkipped(peer.deviceId, resolved.version, `dispatch:${code ?? 'error'}`)
-      } else {
-        this.peerCooldownUntil.set(peer.deviceId, this.now().getTime() + this.disconnectCooldownMs)
-      }
+      this.directReleases.markVersionSkipped(peer.deviceId, resolved.version, `dispatch:${code ?? 'error'}`)
       this.logger.warn(
         `auto-update (${reason}): failed to dispatch ${peer.deviceId} -> ${resolved.version}: ${msg}`,
       )
@@ -450,6 +527,15 @@ export class BrokerAutoUpdateController {
     } catch (error) {
       this.directReleases.clearSelfAttempt(this.selfDeviceId)
       const code = errorCodeOf(error)
+      const msg = errorMessageOf(error)
+      const guardReason = extractUpdateGuardReason(msg)
+      if (guardReason !== undefined) {
+        this.directReleases.discardUpdate(record.updateId)
+        this.logger.info(
+          `auto-update (${reason}): self update -> ${resolved.version} blocked by guard (${guardReason}); discarding record`,
+        )
+        return false
+      }
       if (code === 'CONFLICT') {
         this.directReleases.discardUpdate(record.updateId)
         if (!this.updater.isUpdating()) {
@@ -457,7 +543,6 @@ export class BrokerAutoUpdateController {
         }
         return false
       }
-      const msg = errorMessageOf(error)
       const failed = this.directReleases.updateRecordStatus(record.updateId, 'failed', msg)
       if (failed !== undefined) transport?.notifyUpdateStatus(failed)
       this.directReleases.markVersionSkipped(this.selfDeviceId, resolved.version, `self:${code ?? 'error'}`)
@@ -469,42 +554,27 @@ export class BrokerAutoUpdateController {
   }
 
   private clearBusyRetryTimer(): void {
-    if (this.busyRetryTimer !== null) {
-      clearTimeout(this.busyRetryTimer)
-      this.busyRetryTimer = null
-    }
+    if (this.busyRetryTimer !== null) { clearTimeout(this.busyRetryTimer); this.busyRetryTimer = null }
   }
 
   private scheduleBusyRetry(): void {
     if (this.closing || this.busyRetryTimer !== null) return
-    this.busyRetryTimer = setTimeout(() => {
-      this.busyRetryTimer = null
-      this.scheduleEvaluate('post_busy')
-    }, this.busyRetryDelayMs)
+    this.busyRetryTimer = setTimeout(() => { this.busyRetryTimer = null; this.scheduleEvaluate('post_busy') }, this.busyRetryDelayMs)
     this.busyRetryTimer.unref?.()
   }
 
   private clearBatchRetryTimer(): void {
-    if (this.batchRetryTimer !== null) {
-      clearTimeout(this.batchRetryTimer)
-      this.batchRetryTimer = null
-    }
+    if (this.batchRetryTimer !== null) { clearTimeout(this.batchRetryTimer); this.batchRetryTimer = null }
   }
 
   private scheduleBatchRetry(): void {
     if (this.closing || this.batchRetryTimer !== null) return
-    this.batchRetryTimer = setTimeout(() => {
-      this.batchRetryTimer = null
-      this.scheduleEvaluate('batch_next')
-    }, this.batchRetryDelayMs)
+    this.batchRetryTimer = setTimeout(() => { this.batchRetryTimer = null; this.scheduleEvaluate('batch_next') }, this.batchRetryDelayMs)
     this.batchRetryTimer.unref?.()
   }
 
   private clearConfirmRetryTimer(): void {
-    if (this.confirmRetryTimer !== null) {
-      clearTimeout(this.confirmRetryTimer)
-      this.confirmRetryTimer = null
-    }
+    if (this.confirmRetryTimer !== null) { clearTimeout(this.confirmRetryTimer); this.confirmRetryTimer = null }
   }
 
   private scheduleConfirmRetry(reason: string): void {
@@ -519,18 +589,12 @@ export class BrokerAutoUpdateController {
     this.logger.info(
       `auto-update (${reason}): deferring self update while update transaction is confirming (retry ${this.confirmRetryCount}/${this.maxConfirmRetries})`,
     )
-    this.confirmRetryTimer = setTimeout(() => {
-      this.confirmRetryTimer = null
-      this.scheduleEvaluate('post_confirm')
-    }, this.confirmRetryDelayMs)
+    this.confirmRetryTimer = setTimeout(() => { this.confirmRetryTimer = null; this.scheduleEvaluate('post_confirm') }, this.confirmRetryDelayMs)
     this.confirmRetryTimer.unref?.()
   }
 
   private clearRetryBackoffTimer(): void {
-    if (this.retryBackoffTimer !== null) {
-      clearTimeout(this.retryBackoffTimer)
-      this.retryBackoffTimer = null
-    }
+    if (this.retryBackoffTimer !== null) { clearTimeout(this.retryBackoffTimer); this.retryBackoffTimer = null }
     this.retryBackoffAtMs = null
   }
 

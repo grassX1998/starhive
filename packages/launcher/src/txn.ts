@@ -571,3 +571,23 @@ export function notifyReady(gen: number): boolean {
     return false
   }
 }
+
+/**
+ * Send `{type:'exiting',gen,code,txnId?}` over the launcher IPC channel so the
+ * launcher can arm its exit grace watchdog immediately. Returns false when
+ * detached or IPC delivery fails (never throws).
+ */
+export function notifyExiting(gen: number, code: number, txnId?: string): boolean {
+  if (typeof process.send !== 'function' || !process.connected) return false
+  try {
+    process.send({
+      type: 'exiting',
+      gen,
+      code,
+      ...(txnId !== undefined ? { txnId } : {}),
+    })
+    return true
+  } catch {
+    return false
+  }
+}

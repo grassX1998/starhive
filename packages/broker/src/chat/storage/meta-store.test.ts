@@ -1,10 +1,11 @@
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { LinkedSubtaskRef } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { pruneEmptyChatDirs } from './archivedBackup.js'
 import { appendChatEvents } from './event-log.js'
 import { chatPaths, ensureChatDir, writeJsonAtomic, type ChatMeta } from './paths.js'
 import {
@@ -271,13 +272,50 @@ describe('meta-store 字段所有权与跨进程锁', () => {
     await removeChatFiles(root, initial.chatId)
     expect(await readChatMeta(root, initial.chatId)).toBeNull()
 
-    // 模拟退出中的 AgentHost 尝试落盘：不得重建已删除的 meta.json
+    // 模拟退出中的 AgentHost 尝试落盘：不得重建已删除的 meta.json，且空壳目录已被安全清理
     hostCached.closedAt = '2026-12-03T07:00:00.000Z'
     await persistHostChatMeta(root, hostCached)
     expect(await readChatMeta(root, initial.chatId)).toBeNull()
+    await expect(stat(chatPaths(root, initial.chatId).dir)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
 
-    const entries = await readdir(chatPaths(root, initial.chatId).dir)
-    expect(entries.filter(name => name.endsWith('.lock') || name.endsWith('.evict'))).toEqual([])
+  it('removeChatFiles 删除空目录但绝不误删非空目录，pruneEmptyChatDirs 仅清理过宽限期且非活跃的空目录', async () => {
+    const root = await makeRoot()
+    const nonEmptyChat = baseMeta({ chatId: 'nonempty0001' })
+    await writeChatMeta(root, nonEmptyChat)
+    const extraFile = join(chatPaths(root, nonEmptyChat.chatId).dir, 'custom.keep')
+    await writeFile(extraFile, 'keep\n', 'utf8')
+
+    await removeChatFiles(root, nonEmptyChat.chatId)
+    expect(await readChatMeta(root, nonEmptyChat.chatId)).toBeNull()
+    expect(await readdir(chatPaths(root, nonEmptyChat.chatId).dir)).toEqual(['custom.keep'])
+
+    // 构造 4 类目录测试 pruneEmptyChatDirs：超时空目录、宽限期内空目录、活跃空目录、含 meta.json 的正常目录
+    const nowMs = Date.now()
+    const staleEmpty = chatPaths(root, 'staleempty01').dir
+    const freshEmpty = chatPaths(root, 'freshempty01').dir
+    const activeEmpty = chatPaths(root, 'activeempty1').dir
+    await mkdir(staleEmpty, { recursive: true })
+    await mkdir(freshEmpty, { recursive: true })
+    await mkdir(activeEmpty, { recursive: true })
+    const oldDate = new Date(nowMs - 2 * 60 * 60 * 1000)
+    await utimes(staleEmpty, oldDate, oldDate)
+    await utimes(activeEmpty, oldDate, oldDate)
+
+    const validMeta = baseMeta({ chatId: 'validchat001' })
+    await writeChatMeta(root, validMeta)
+    await utimes(chatPaths(root, validMeta.chatId).dir, oldDate, oldDate)
+
+    const res = await pruneEmptyChatDirs(root, {
+      nowMs,
+      graceMs: 60 * 60 * 1000,
+      isActiveChat: id => id === 'activeempty1',
+    })
+    expect(res.pruned).toEqual(['staleempty01'])
+    await expect(stat(staleEmpty)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(stat(freshEmpty)).resolves.toBeDefined()
+    await expect(stat(activeEmpty)).resolves.toBeDefined()
+    await expect(stat(chatPaths(root, validMeta.chatId).dir)).resolves.toBeDefined()
   })
 
   it('Broker 回退 patchChatMeta 改名不被旧 hostMeta.title 覆写，titlePolicy 按策略生效', async () => {

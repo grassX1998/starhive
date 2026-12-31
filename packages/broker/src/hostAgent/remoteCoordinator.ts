@@ -152,9 +152,9 @@ export class HostRemoteCoordinator {
     this.tracker.ensureAttached()
   }
 
-  /** 返回所有已追踪远端任务的 chatId 集合，防止本地 TaskConfirmationStore 对账误清。 */
+  /** 返回所有由当前 Bot 主控（relation='owner'）的已追踪远端任务 chatId 集合，防止本地 TaskConfirmationStore 对账误清。 */
   trackedRemoteChatIds(): ReadonlySet<string> {
-    return new Set(this.tracker.list().map(item => item.chatId))
+    return new Set(this.tracker.list().filter(item => item.relation === 'owner').map(item => item.chatId))
   }
 
   /** 根据追踪表解析远端任务的 HostAgentTaskRef（含 deviceId / deviceHostname）。 */
@@ -306,6 +306,7 @@ export function createRemoteCoordinatorForManager(input: {
       void input.broadcastDeviceState().catch(() => undefined)
     },
     onRemoteArchived: (entry, info) => {
+      if (entry.relation !== 'owner') return
       const nowIso = input.now().toISOString()
       const hostLabel = entry.deviceHostname ?? entry.deviceId
       const abnormal = info?.abnormal === true
