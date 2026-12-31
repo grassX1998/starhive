@@ -7,11 +7,8 @@ import {
 
 import { safeSliceHead, safeSliceTail } from '../shared/textSlice.js'
 
-import {
-  readTranscriptHistory,
-  searchTranscriptHistorySnippets,
-  type HistorySearchHit,
-} from './historyRecall.js'
+import { evaluateCompressHistoryGuard } from './compressionPolicy.js'
+import { readTranscriptHistory } from './historyRecall.js'
 import {
   MIN_COMPRESSION_SUMMARY_CHARS,
   findCoveringSpan,
@@ -184,7 +181,7 @@ export function buildHostControlTools(
   scope: HostAgentScope,
   store: HostAgentStore,
   backend: HostToolsBackend,
-  options: { isRemoteDelegatedTurn?: boolean; includeFlowTools?: boolean } = {},
+  options: { isRemoteDelegatedTurn?: boolean; includeFlowTools?: boolean; now?: () => Date } = {},
 ): HostToolDefinition[] {
   const snapshotSections = ['tasks', 'pending_decisions', 'crons', 'overview']
   const tools: HostToolDefinition[] = [
@@ -350,6 +347,19 @@ export function buildHostControlTools(
             isError: true,
           }
         }
+        const guard = evaluateCompressHistoryGuard({
+          startSeq: start,
+          endSeq: end,
+          nowMs: (options.now?.() ?? new Date()).getTime(),
+          diagnostics:
+            typeof store.readCacheDiagnostics === 'function'
+              ? store.readCacheDiagnostics(ctx.hostId)
+              : null,
+          meta,
+        })
+        if (!guard.allowed) {
+          return { text: guard.reason ?? 'compress_history 被护栏拦截', isError: true }
+        }
         const existingSpans = store.readCompressions(ctx.hostId)
         const covering = findCoveringSpan(existingSpans, start, end)
         if (covering !== undefined) {
@@ -419,27 +429,15 @@ export function buildHostControlTools(
         const query = asString(input.query) ?? ''
         const projectPath = asString(input.projectPath)
         const limit = asNumber(input.limit) ?? 8
-        const all = store.readAllTranscript(ctx.hostId)
-        const hits = searchTranscriptHistorySnippets(all, query, limit, projectPath)
+        const hits = store.searchTranscriptSnippets(ctx.hostId, query, {
+          limit,
+          ...(projectPath !== undefined ? { projectPath } : {}),
+        })
         if (hits.length >= limit || ctx.hostId !== DEVICE_HOST_ID) {
           return { text: JSON.stringify(hits) }
         }
         const remaining = Math.max(0, limit - hits.length)
-        const legacyHits: Array<{ legacyProject?: string; hit: HistorySearchHit }> = []
-        for (const arch of store.readLegacyProjectTranscripts(projectPath)) {
-          if (legacyHits.length >= remaining) break
-          const found = searchTranscriptHistorySnippets(
-            arch.entries,
-            query,
-            remaining - legacyHits.length,
-          )
-          for (const hit of found) {
-            legacyHits.push({
-              ...(arch.projectPath !== undefined ? { legacyProject: arch.projectPath } : {}),
-              hit,
-            })
-          }
-        }
+        const legacyHits = store.searchLegacyProjectTranscriptSnippets(query, remaining, projectPath)
         if (legacyHits.length === 0) return { text: JSON.stringify(hits) }
         return { text: JSON.stringify({ hits, legacyArchiveHits: legacyHits }) }
       },

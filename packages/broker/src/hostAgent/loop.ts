@@ -10,10 +10,12 @@ import type { Logger } from '../log.js'
 import { retryWithBackoff, type RetryAttemptInfo } from '../shared/retry.js'
 import {
   computeContextBudgets,
+  estimateLlmMessageTokens,
   estimateTokens,
   estimateToolsTokens,
 } from './contextPruner.js'
 import { streamHostLlm, type HostLlmFetch } from './llmClient.js'
+import { deriveOpenAiPromptCacheKey } from './llmPayload.js'
 import {
   accumulateStepUsage,
   appendRemindersToLastResult,
@@ -166,6 +168,9 @@ export async function runHostAgentLoop(
   let hasExecutedMutation = false
   let durationSoftReminded = false
   let tokenSoftReminded = false
+  let calibrationSample: { rawEstimatedTokens: number; actualInputTokens: number } | undefined
+  let step1CacheReadTokens: number | undefined
+  const promptCacheKey = deriveOpenAiPromptCacheKey(options.hostId)
   const retry = options.retry
   const retryDelays = retry?.delaysMs ?? []
   const retrySignal =
@@ -206,6 +211,8 @@ export async function runHostAgentLoop(
       ...(stopDetail !== undefined && stopDetail.trim().length > 0 ? { stopDetail } : {}),
       hasExecutedMutation,
       ...(prunedToolResults > 0 ? { prunedToolResults } : {}),
+      ...(calibrationSample !== undefined ? { calibrationSample } : {}),
+      ...(step1CacheReadTokens !== undefined ? { step1CacheReadTokens } : {}),
       newMessages,
     }
   }
@@ -275,49 +282,24 @@ export async function runHostAgentLoop(
     stepTools: readonly LlmToolDefinition[],
     checkDegradation: boolean,
     toolChoiceNone = false,
-  ): Promise<{ aborted: true } | { aborted: false; response: LlmStreamResponse; stepReasoning: string }> => {
+  ): Promise<{ aborted: true } | { aborted: false; response: LlmStreamResponse; stepReasoning: string; rawEstimatedTokens: number }> => {
     steps += 1
-    let stepText = ''
-    let stepReasoning = ''
-    let forceFreshNext = false
-    let omitToolCacheNext = false
-    let stepRetryAttempt = 0
+    const rawEstimatedTokens = estimateTokens(options.systemPrefix) + estimateToolsTokens(stepTools) + workingMessages.reduce((sum, m) => sum + estimateLlmMessageTokens(m), 0)
+    let stepText = ''; let stepReasoning = ''; let forceFreshNext = false; let omitToolCacheNext = false; let stepRetryAttempt = 0
     const callOnce = async (): Promise<LlmStreamResponse> => {
-      stepText = ''
-      stepReasoning = ''
+      stepText = ''; stepReasoning = ''
       const clientRequestId = createClientRequestId()
       return await streamWithToolContractGuard({
-        route: options.route,
-        callStream,
-        parentSignal: options.signal,
-        origin: options.origin,
-        step: steps,
-        checkDegradation,
-        sentToolNames: toolSchemaNames,
-        hadPriorWarmCache,
-        ...(stepRetryAttempt > 0 ? { retryAttempt: stepRetryAttempt } : {}),
-        ...(options.logger !== undefined ? { logger: options.logger } : {}),
+        route: options.route, callStream, parentSignal: options.signal, origin: options.origin, step: steps, checkDegradation, sentToolNames: toolSchemaNames, hadPriorWarmCache,
+        ...(stepRetryAttempt > 0 ? { retryAttempt: stepRetryAttempt } : {}), ...(options.logger !== undefined ? { logger: options.logger } : {}),
         request: {
-          systemPrefix: options.systemPrefix,
-          messages: workingMessages,
-          tools: stepTools,
-          origin: options.origin,
-          clientRequestId,
-          ...(forceFreshNext ? { forceFreshConnection: true } : {}),
-          ...(omitToolCacheNext ? { omitToolCacheControl: true } : {}),
-          ...(toolChoiceNone ? { toolChoiceNone: true } : {}),
-          ...(options.logger !== undefined ? { logger: options.logger } : {}),
-          ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
-          ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-          onReasoningDelta: delta => {
-            stepReasoning += delta
-            options.hooks?.onReasoningDelta?.(delta)
-          },
+          systemPrefix: options.systemPrefix, messages: workingMessages, tools: stepTools, origin: options.origin, hostId: options.hostId, promptCacheKey, clientRequestId,
+          ...(forceFreshNext ? { forceFreshConnection: true } : {}), ...(omitToolCacheNext ? { omitToolCacheControl: true } : {}),
+          ...(toolChoiceNone ? { toolChoiceNone: true } : {}), ...(options.logger !== undefined ? { logger: options.logger } : {}),
+          ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}), ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+          onReasoningDelta: delta => { stepReasoning += delta; options.hooks?.onReasoningDelta?.(delta) },
         },
-        onTextDelta: delta => {
-          stepText += delta
-          options.hooks?.onTextDelta?.(delta)
-        },
+        onTextDelta: delta => { stepText += delta; options.hooks?.onTextDelta?.(delta) },
       })
     }
     try {
@@ -353,7 +335,7 @@ export async function runHostAgentLoop(
               },
               ...(retry.sleep !== undefined ? { sleep: retry.sleep } : {}),
             })
-      return { aborted: false, response, stepReasoning }
+      return { aborted: false, response, stepReasoning, rawEstimatedTokens }
     } catch (error) {
       if (options.signal.aborted) {
         if (stepText.trim().length > 0) finalTextParts.push(stepText.trim())
@@ -365,17 +347,21 @@ export async function runHostAgentLoop(
     }
   }
 
-  const recordStepOutput = (response: LlmStreamResponse, stepReasoning: string): void => {
+  const recordStepOutput = (response: LlmStreamResponse, stepReasoning: string, rawEstimatedTokens?: number): void => {
     accumulateStepUsage(totalUsage, response.usage, options.route.protocol)
-    if ((response.usage.cacheReadTokens ?? 0) > 0) hadPriorWarmCache = true
+    const stepCacheRead = response.usage.cacheReadTokens ?? 0
+    if (steps === 1) step1CacheReadTokens = stepCacheRead
+    if (stepCacheRead > 0) hadPriorWarmCache = true
+    if (rawEstimatedTokens !== undefined && rawEstimatedTokens > 0) {
+      const actualInputTokens = options.route.protocol === 'anthropic-messages'
+        ? response.usage.inputTokens + stepCacheRead + (response.usage.cacheWriteTokens ?? 0)
+        : response.usage.inputTokens
+      if (actualInputTokens > 0) calibrationSample = { rawEstimatedTokens, actualInputTokens }
+    }
     lastStopReason = response.stopReason
-    if (response.text.trim().length > 0) {
-      finalTextParts.push(response.text.trim())
-    }
+    if (response.text.trim().length > 0) finalTextParts.push(response.text.trim())
     const effectiveReasoning = response.reasoning?.trim() ?? stepReasoning.trim()
-    if (effectiveReasoning.length > 0) {
-      reasoningParts.push(effectiveReasoning)
-    }
+    if (effectiveReasoning.length > 0) reasoningParts.push(effectiveReasoning)
     emitSnapshot()
   }
 
@@ -396,7 +382,7 @@ export async function runHostAgentLoop(
       protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx, newMessages)
       const contInvoked = await invokeLlmStep(toolSchemas, false, true)
       if (contInvoked.aborted) return true
-      recordStepOutput(contInvoked.response, contInvoked.stepReasoning)
+      recordStepOutput(contInvoked.response, contInvoked.stepReasoning, contInvoked.rawEstimatedTokens)
       const contAssistant: LlmMessage = { role: 'assistant', text: contInvoked.response.text, toolCalls: [] }
       workingMessages.push(contAssistant)
       newMessages.push(contAssistant)
@@ -415,9 +401,9 @@ export async function runHostAgentLoop(
     }
     const invoked = await invokeLlmStep(toolSchemas, true)
     if (invoked.aborted) return buildResult(true, stopKind, stopDetail)
-    const { response, stepReasoning } = invoked
+    const { response, stepReasoning, rawEstimatedTokens } = invoked
 
-    recordStepOutput(response, stepReasoning)
+    recordStepOutput(response, stepReasoning, rawEstimatedTokens)
     logSuspiciousZeroToolColdCacheTurn(options.logger, {
       providerId: options.route.providerId,
       model: options.route.model,
@@ -568,9 +554,9 @@ export async function runHostAgentLoop(
     if (!needForcedSummary) {
       const graceInvoked = await invokeLlmStep(toolSchemas, true)
       if (graceInvoked.aborted) return buildResult(true, stopKind, stopDetail)
-      const { response, stepReasoning } = graceInvoked
+      const { response, stepReasoning, rawEstimatedTokens } = graceInvoked
       if (response.toolCalls.length === 0) {
-        recordStepOutput(response, stepReasoning)
+        recordStepOutput(response, stepReasoning, rawEstimatedTokens)
         const graceAssistant: LlmMessage = {
           role: 'assistant',
           text: response.text,
@@ -614,7 +600,7 @@ export async function runHostAgentLoop(
       protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx, newMessages)
       const finalInvoked = await invokeLlmStep(toolSchemas, false, true)
       if (finalInvoked.aborted) return buildResult(true, stopKind, stopDetail)
-      recordStepOutput(finalInvoked.response, finalInvoked.stepReasoning)
+      recordStepOutput(finalInvoked.response, finalInvoked.stepReasoning, finalInvoked.rawEstimatedTokens)
       const finalAssistant: LlmMessage = {
         role: 'assistant',
         text: finalInvoked.response.text,

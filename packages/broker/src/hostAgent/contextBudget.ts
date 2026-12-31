@@ -1,6 +1,7 @@
 import {
   DEFAULT_HARD_BUDGET_TOKENS,
   DEFAULT_SOFT_BUDGET_TOKENS,
+  clampTokenCalibrationFactor,
   safeSliceChars,
   type CompressionSpan,
 } from './storeHelpers.js'
@@ -8,10 +9,14 @@ import type { LlmMessage, LlmToolDefinition } from './types.js'
 
 export const IMAGE_TOKENS_ESTIMATE = 1_200
 export const DOCUMENT_TOKENS_ESTIMATE = 3_000
-export const MAX_DYNAMIC_HARD_BUDGET_TOKENS = 60_000
-export const MAX_DYNAMIC_SOFT_BUDGET_TOKENS = 36_000
+/** 校准后的动态控制面软/硬水位封顶（覆盖实测工具 Schema 与固定前缀开销，避免热缓存期假超限）。 */
+export const MAX_DYNAMIC_HARD_BUDGET_TOKENS = 80_000
+export const MAX_DYNAMIC_SOFT_BUDGET_TOKENS = 48_000
 const MIN_DYNAMIC_HARD_BUDGET_TOKENS = 2_000
 const MIN_DYNAMIC_SOFT_BUDGET_TOKENS = 1_200
+/** 工具 Schema 协议包装权重（对齐 Anthropic/OpenAI 实测 tool_use 框架固定引导与每工具结构头）。 */
+export const TOOL_LIST_PROTOCOL_OVERHEAD_TOKENS = 120
+export const TOOL_SCHEMA_PER_TOOL_OVERHEAD_TOKENS = 28
 
 /** 活跃压缩摘要双水位常量（锯齿式批次归档，兼顾稳态控制与 Prompt Cache 命中率）。 */
 export const MAX_ACTIVE_COMPRESSED_TOKENS = 5_000
@@ -106,16 +111,69 @@ export function estimateLlmMessageTokens(msg: LlmMessage): number {
   return estimateTokens(msg.text) + toolTokens
 }
 
-/** 估算工具定义 Schema 占用的上下文 Token。 */
+function isJsonStructuralChar(code: number): boolean {
+  return (
+    code === 0x7b || // {
+    code === 0x7d || // }
+    code === 0x5b || // [
+    code === 0x5d || // ]
+    code === 0x3a || // :
+    code === 0x2c || // ,
+    code === 0x22    // "
+  )
+}
+
+/**
+ * 专门校准 JSON Schema 的 Token 估算器：
+ * - JSON 结构符（{}[]:,"）在主流 BPE Tokenizer 中通常独立切分，按 0.55 tok/char 计权；
+ * - 普通 ASCII 键名/值按 0.34 tok/char，CJK 1.6 tok/char，其他非 ASCII 1.2 tok/char。
+ */
+export function estimateJsonSchemaTokens(jsonText: string): number {
+  if (jsonText.length === 0) return 0
+  let cjkCount = 0
+  let otherNonAsciiCount = 0
+  let jsonPunctCount = 0
+  for (let i = 0; i < jsonText.length; i += 1) {
+    const code = jsonText.charCodeAt(i)
+    if (code <= 0x7f) {
+      if (isJsonStructuralChar(code)) jsonPunctCount += 1
+      continue
+    }
+    if (isCjkOrFullwidthCode(code)) cjkCount += 1
+    else otherNonAsciiCount += 1
+  }
+  const plainAsciiCount = jsonText.length - cjkCount - otherNonAsciiCount - jsonPunctCount
+  return (
+    Math.ceil(
+      cjkCount * 1.6 +
+        otherNonAsciiCount * 1.2 +
+        jsonPunctCount * 0.55 +
+        plainAsciiCount * 0.34,
+    ) + 6
+  )
+}
+
+/** 按实测 EMA 校准系数修正原始估算 Token 数（clamp 在 [0.5, 2.5]，确保单调非负）。 */
+export function applyTokenCalibration(rawTokens: number, calibrationFactor?: number): number {
+  if (!Number.isFinite(rawTokens) || rawTokens <= 0) return 0
+  if (calibrationFactor === undefined || !Number.isFinite(calibrationFactor)) {
+    return Math.round(rawTokens)
+  }
+  const factor = clampTokenCalibrationFactor(calibrationFactor)
+  if (Math.abs(factor - 1) < 1e-4) return Math.round(rawTokens)
+  return Math.max(1, Math.round(rawTokens * factor))
+}
+
+/** 估算工具定义 Schema 占用的上下文 Token（含 JSON 结构符计权与协议封装头开销）。 */
 export function estimateToolsTokens(tools?: readonly LlmToolDefinition[]): number {
   if (tools === undefined || tools.length === 0) return 0
-  let total = 0
+  let total = TOOL_LIST_PROTOCOL_OVERHEAD_TOKENS
   for (const tool of tools) {
     total +=
       estimateTokens(tool.name) +
       estimateTokens(tool.description) +
-      estimateTokens(JSON.stringify(tool.inputSchema)) +
-      16
+      estimateJsonSchemaTokens(JSON.stringify(tool.inputSchema)) +
+      TOOL_SCHEMA_PER_TOOL_OVERHEAD_TOKENS
   }
   return total
 }

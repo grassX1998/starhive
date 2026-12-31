@@ -156,6 +156,10 @@ export interface LlmStreamRequest {
   omitToolCacheControl?: boolean
   /** 为 true 时保留 tools 声明以稳住 Prompt Cache 前缀，同时显式禁调工具（Anthropic `{ type: 'none' }` / OpenAI `'none'`）。 */
   toolChoiceNone?: boolean
+  /** 可选：OpenAI 路由缓存亲和键（脱敏哈希，零主机名/路径泄露）；缺省但提供 hostId 时由 payload 层派生。 */
+  promptCacheKey?: string
+  /** 可选：Host 标识（供 OpenAI 路由按 hostId 派生稳定脱敏 prompt_cache_key）。 */
+  hostId?: string
   /** 可选调用来源与日志器，用于异常路径输出结构化工具契约诊断日志。 */
   origin?: HostTurnOrigin
   logger?: Logger
@@ -261,5 +265,9 @@ export interface HostAgentLoopResult {
   hasExecutedMutation: boolean
   /** 本轮写入前确定性剪枝（Ingestion-time DCP）命中的工具结果/大入参裁剪次数。 */
   prunedToolResults?: number
+  /** 本轮末次带完整 tools 的主步原始估算与上游实测输入 Token 配对样本（供 EMA 校准闭环）。 */
+  calibrationSample?: { rawEstimatedTokens: number; actualInputTokens: number }
+  /** 本轮 Step-1 上游返回的 cacheReadTokens（供短间隔 <=5min 热窗命中率统计）。 */
+  step1CacheReadTokens?: number
   newMessages: LlmMessage[]
 }

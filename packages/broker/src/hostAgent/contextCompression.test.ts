@@ -567,7 +567,7 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
       scope,
       origin: 'user' as const,
       signal: new AbortController().signal,
-      currentSeq: 4,
+      currentSeq: 8,
     }
 
     const readTool = tools.find(t => t.name === 'read_history')!
@@ -585,7 +585,7 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
     const firstOk = await compressTool.execute(
       {
         startSeq: 1,
-        endSeq: 2,
+        endSeq: 4,
         summary: '已完成数据库连接池耗尽排查并创建诊断任务 task-pool-7。',
       },
       ctx,
@@ -596,7 +596,7 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
     const dupErr = await compressTool.execute(
       {
         startSeq: 1,
-        endSeq: 2,
+        endSeq: 4,
         summary: '重复压缩同一区间，应该被拒绝并返回明确提示。',
       },
       ctx,
@@ -607,8 +607,8 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
     // 部分重叠 -> 返回明确重叠提示
     const overlapRes = await compressTool.execute(
       {
-        startSeq: 2,
-        endSeq: 3,
+        startSeq: 3,
+        endSeq: 6,
         summary: '包含连接池诊断任务 task-pool-7 与前端打包排查需求。',
       },
       ctx,

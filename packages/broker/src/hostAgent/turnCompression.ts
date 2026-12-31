@@ -16,6 +16,14 @@ import type {
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import type { Logger } from '../log.js'
 import {
+  extractManualCompressedRanges,
+  hasManualCompressionCoveredRange,
+  resolveCompressionLlmRoute,
+  selectManualCompressTargetEndSeq,
+  type LlmRouteResolver,
+} from './compressionPolicy.js'
+export { selectManualCompressTargetEndSeq } from './compressionPolicy.js'
+import {
   buildPrunedLlmMessages,
   computeContextBudgets,
   computeNextActiveSpanStartSeq,
@@ -23,9 +31,12 @@ import {
 } from './contextPruner.js'
 import type { HostLlmFetch } from './llmClient.js'
 import {
+  pruneStaleShadowSummaries,
+  summarizeRangePreferShadow,
+} from './shadowSummary.js'
+import {
   findUncoveredSeqRanges,
   mergeCompressionSpan,
-  summarizeSpanWithLlm,
 } from './spanSummarizer.js'
 import type { HierarchicalMemoryStore } from '../memory/index.js'
 import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBridge.js'
@@ -44,8 +55,11 @@ import {
   DEVICE_HOST_SCOPE,
   HOST_ZERO_CACHE_ALERT_MIN_TURNS,
   computeContiguousCompressedEndSeq,
+  deriveCalibrationModelKey,
   resolveAdaptiveSoftBudgetTokens,
+  resolveEffectiveTokenCalibrationFactor,
   type HostCacheDiagnostics,
+  type TokenCalibrationSample,
 } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { LlmStreamRequest, LlmStreamResponse, LlmToolDefinition } from './types.js'
@@ -61,10 +75,14 @@ export interface FinalizeTurnCompressionInput {
   listCrons: (scope: HostAgentScope) => CronJob[]
   latestBoard: HostAgentStateBoard
   route: ResolvedHostLlmRoute
+  /** 可选：低成本摘要路由（优先来自 resolveDreamLlmRoute，未提供时回退主 route）。 */
+  summaryRoute?: ResolvedHostLlmRoute
   pruned: PruneContextOutput
   exposedToolSchemas: readonly LlmToolDefinition[]
   softBudgetTokens: number
   hardBudgetTokens: number
+  /** 可选：实测 Token 估算校准系数（默认按 cache-diagnostics.json 推导）。 */
+  tokenCalibrationFactor?: number
   priorMemory: string
   priorLastCompressedAt?: string
   loopToolCalls: readonly HostAgentToolCallInfo[]
@@ -74,40 +92,23 @@ export interface FinalizeTurnCompressionInput {
   proxyEnv?: Readonly<Record<string, string | undefined>>
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
+  logger?: Logger
 }
 
 /**
  * 单轮收尾压缩闭环：
- * - 若同轮已成功调用 compress_history 或目标区间已被覆盖，跳过重复自动压缩；
- * - 否则仅对未覆盖子区间优先调用 LLM 语义摘要（失败/超时降级到确定性摘要）；
- * - 若发生压缩或记忆更新，基于最新状态与 tools Schema 重算 estimatedTokens。
+ * - 即使同轮调用过小跨度 compress_history，只要建议区间仍有未覆盖溢出区仍继续自动压缩剩余子区间（不误短路）；
+ * - 优先原子消费已匹配的 Shadow Pre-Summary（0ms 切换），未命中时优先走低成本摘要模型（不可用自动回退主模型）；
+ * - 基于最新状态、tools Schema 与实测校准系数重算 estimatedTokens。
  */
 export async function finalizeTurnCompression(
   input: FinalizeTurnCompressionInput,
 ): Promise<HostAgentCompressionStats> {
   const {
-    hostId,
-    scope,
-    store,
-    memoryStore,
-    now,
-    listManagedProjects,
-    listCrons,
-    latestBoard,
-    route,
-    pruned,
-    exposedToolSchemas,
-    softBudgetTokens,
-    hardBudgetTokens,
-    priorMemory,
-    priorLastCompressedAt,
-    loopToolCalls,
-    aborted,
-    signal,
-    botContext,
-    proxyEnv,
-    fetchImpl,
-    streamImpl,
+    hostId, scope, store, memoryStore, now, listManagedProjects, latestBoard, route,
+    summaryRoute, pruned, exposedToolSchemas, softBudgetTokens, hardBudgetTokens,
+    priorLastCompressedAt, loopToolCalls, aborted, signal, botContext, proxyEnv,
+    fetchImpl, streamImpl, logger,
   } = input
 
   const manualCompressed = loopToolCalls.some(
@@ -122,7 +123,6 @@ export async function finalizeTurnCompression(
     signal.aborted || (store.readMeta(hostId)?.contextStartSeq ?? 0) !== contextStartSeq
 
   if (
-    !manualCompressed &&
     !aborted &&
     pruned.shouldAutoCompress &&
     pruned.suggestedCompressRange !== undefined
@@ -135,32 +135,35 @@ export async function finalizeTurnCompression(
     if (uncovered.length > 0) {
       const newlyGenerated: CompressionSpan[] = []
       const compressedAt = now().toISOString()
+      const nowMs = now().getTime()
+      const existingShadows = store.readShadowSummaries(hostId)
+      let shadowHits = 0
+      const effectiveSummaryRoute = summaryRoute ?? route
       for (const range of uncovered) {
         if (isContextStale()) break
-        const res = await summarizeSpanWithLlm({
-          entries: rangeEntries,
-          startSeq: range.startSeq,
-          endSeq: range.endSeq,
-          route,
-          signal,
+        const res = await summarizeRangePreferShadow({
+          entries: rangeEntries, startSeq: range.startSeq, endSeq: range.endSeq, contextStartSeq,
+          existingShadows, nowIso: compressedAt, nowMs, route: effectiveSummaryRoute, signal,
           ...(proxyEnv !== undefined ? { proxyEnv } : {}),
           ...(fetchImpl !== undefined ? { fetchImpl } : {}),
           ...(streamImpl !== undefined ? { streamImpl } : {}),
         })
-        if (isContextStale() || res.fallbackReason === 'aborted') break
-        newlyGenerated.push({
-          startSeq: range.startSeq,
-          endSeq: range.endSeq,
-          summary: res.summary,
-          createdAt: compressedAt,
-          source: res.source,
-          ...(res.fallbackReason !== undefined ? { fallbackReason: res.fallbackReason } : {}),
-        })
+        if (isContextStale() || res.aborted === true) break
+        if (res.fromShadow) shadowHits += 1
+        newlyGenerated.push(res.span)
       }
       if (newlyGenerated.length > 0 && !isContextStale()) {
         let merged = store.readCompressions(hostId).filter(s => s.startSeq > contextStartSeq)
         for (const span of newlyGenerated) merged = mergeCompressionSpan(merged, span)
         store.writeCompressions(hostId, merged)
+        store.writeShadowSummaries(
+          hostId,
+          pruneStaleShadowSummaries(existingShadows, { contextStartSeq, existingSpans: merged, nowMs }),
+        )
+        if (shadowHits > 0) {
+          store.recordShadowSummaryHit(hostId, compressedAt, shadowHits)
+          logger?.info?.('hostAgent.shadow_summary_applied', { phase: 'turn_auto', shadowHits })
+        }
         lastCompressedAt = compressedAt
       }
     }
@@ -210,6 +213,10 @@ export async function finalizeTurnCompression(
     latestWireTurns.length === 0
       ? renderCompactLiveBoardBaseline(extractCompactLiveBoardSnapshot(latestBoard))
       : ''
+  const modelKey = deriveCalibrationModelKey(route.providerId, route.model, route.protocol)
+  const effectiveCalFactor =
+    input.tokenCalibrationFactor ??
+    resolveEffectiveTokenCalibrationFactor(store.readCacheDiagnostics(hostId), modelKey)
   const recomputed = buildPrunedLlmMessages({
     systemPrefix: latestSystemPrefix,
     transcript: latestTranscript,
@@ -219,6 +226,7 @@ export async function finalizeTurnCompression(
     liveTailMessage: latestBoardText,
     tools: exposedToolSchemas,
     skipEphemeralPrune: true,
+    tokenCalibrationFactor: effectiveCalFactor,
     softBudgetTokens,
     hardBudgetTokens,
     archiveDigestCount: latestDigests.length,
@@ -236,9 +244,8 @@ export interface CompressDeviceHostDeps {
   ensureMeta: () => HostAgentMetaRecord
   listManagedProjects: () => string[]
   listCrons: () => CronJob[]
-  resolveLlmRoute: (
-    sel?: HostAgentMetaRecord['modelSelection'],
-  ) => { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
+  resolveLlmRoute: LlmRouteResolver
+  resolveDreamLlmRoute?: LlmRouteResolver
   listToolSchemas?: () => readonly LlmToolDefinition[]
   botContext?: HostAgentBotContext
   now: () => Date
@@ -251,73 +258,6 @@ export interface CompressDeviceHostDeps {
   getProxyEnv?: () => Promise<Record<string, string>>
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
-}
-
-/**
- * 按完整轮次（wireTurn 或 user/system_event -> assistant 边界）选取手动压缩截止 seq：
- * - 先合并重叠 wireTurn，绝不在并发重叠或单轮对话中间拦腰截断；
- * - 未覆盖轮次 >= 3 时保留最近 2 轮，恰好 2 轮时保留最近 1 轮，<= 1 轮时返回 undefined。
- */
-export function selectManualCompressTargetEndSeq(
-  entries: readonly HostAgentTranscriptEntry[],
-  existingSpans: readonly CompressionSpan[],
-  wireTurns?: readonly HostWireTurnRecord[],
-): number | undefined {
-  if (entries.length === 0) return undefined
-  const sortedSpans = [...existingSpans].sort((a, b) => a.startSeq - b.startSeq || a.endSeq - b.endSeq)
-  const isCovered = (seq: number): boolean =>
-    sortedSpans.some(s => seq >= s.startSeq && seq <= s.endSeq)
-
-  const mergedWire: Array<{ startSeq: number; endSeq: number }> = []
-  for (const wt of [...(wireTurns ?? [])].sort((a, b) => a.turnSeq - b.turnSeq || a.endSeq - b.endSeq)) {
-    const prev = mergedWire[mergedWire.length - 1]
-    if (prev !== undefined && wt.turnSeq <= prev.endSeq) {
-      prev.endSeq = Math.max(prev.endSeq, wt.endSeq)
-    } else {
-      mergedWire.push({ startSeq: wt.turnSeq, endSeq: wt.endSeq })
-    }
-  }
-
-  const turns: Array<{ startSeq: number; endSeq: number; hasUncovered: boolean }> = []
-  let wireIdx = 0
-  let i = 0
-  while (i < entries.length) {
-    const entry = entries[i]!
-    while (wireIdx < mergedWire.length && mergedWire[wireIdx]!.endSeq < entry.seq) wireIdx += 1
-    const wt = mergedWire[wireIdx]
-    if (wt !== undefined && entry.seq >= wt.startSeq && entry.seq <= wt.endSeq) {
-      let hasUncovered = false
-      let maxSeq = entry.seq
-      while (i < entries.length && entries[i]!.seq <= wt.endSeq) {
-        if (!isCovered(entries[i]!.seq)) hasUncovered = true
-        maxSeq = entries[i]!.seq
-        i += 1
-      }
-      turns.push({ startSeq: entry.seq, endSeq: maxSeq, hasUncovered })
-      continue
-    }
-    const startSeq = entry.seq
-    let endSeq = entry.seq
-    let hasUncovered = !isCovered(entry.seq)
-    i += 1
-    if (entry.kind === 'user' || entry.kind === 'system_event') {
-      while (i < entries.length) {
-        const next = entries[i]!
-        if (next.kind === 'user' || next.kind === 'system_event') break
-        const nextWt = mergedWire[wireIdx]
-        if (nextWt !== undefined && next.seq >= nextWt.startSeq && next.seq <= nextWt.endSeq) break
-        if (!isCovered(next.seq)) hasUncovered = true
-        endSeq = next.seq
-        i += 1
-      }
-    }
-    turns.push({ startSeq, endSeq, hasUncovered })
-  }
-
-  const uncoveredTurns = turns.filter(t => t.hasUncovered)
-  if (uncoveredTurns.length < 2) return undefined
-  const keepTailTurns = uncoveredTurns.length >= 3 ? 2 : 1
-  return uncoveredTurns[uncoveredTurns.length - keepTailTurns - 1]?.endSeq
 }
 
 /**
@@ -337,9 +277,20 @@ export async function compressDeviceHostContextImpl(
   const activeWireRecords = deps.store
     .readWireJournal(DEVICE_HOST_ID)
     .filter(t => t.endSeq > skipCompressedSeq && t.endSeq > contextStartSeq)
-  const routeRes = deps.resolveLlmRoute(meta.modelSelection)
-  const route = routeRes.ok ? routeRes.route : undefined
+  const mainRouteRes = deps.resolveLlmRoute(meta.modelSelection)
+  const route = mainRouteRes.ok ? mainRouteRes.route : undefined
+  const summaryRouteRes = resolveCompressionLlmRoute(
+    {
+      resolveLlmRoute: deps.resolveLlmRoute,
+      ...(deps.resolveDreamLlmRoute !== undefined
+        ? { resolveDreamLlmRoute: deps.resolveDreamLlmRoute }
+        : {}),
+    },
+    meta.modelSelection,
+  )
+  const summaryRoute = summaryRouteRes.ok ? summaryRouteRes.route : route
   const nowIso = deps.now().toISOString()
+  const nowMs = deps.now().getTime()
 
   let lastCompressedAt = meta.compression.lastCompressedAt
   let newlyCompressedCount = 0
@@ -360,28 +311,28 @@ export async function compressDeviceHostContextImpl(
         shellProxy !== undefined && Object.keys(shellProxy).length > 0
           ? { ...shellProxy, ...process.env }
           : undefined
+      const existingShadows = deps.store.readShadowSummaries(DEVICE_HOST_ID)
+      let shadowHits = 0
       let merged = existingSpans
       for (const range of uncovered) {
-        const res = await summarizeSpanWithLlm({
-          entries,
-          startSeq: range.startSeq,
-          endSeq: range.endSeq,
-          ...(route !== undefined ? { route } : {}),
+        const res = await summarizeRangePreferShadow({
+          entries, startSeq: range.startSeq, endSeq: range.endSeq, contextStartSeq,
+          existingShadows, nowIso, nowMs,
+          ...(summaryRoute !== undefined ? { route: summaryRoute } : {}),
           ...(proxyEnv !== undefined ? { proxyEnv } : {}),
           ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
           ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
         })
-        merged = mergeCompressionSpan(merged, {
-          startSeq: range.startSeq,
-          endSeq: range.endSeq,
-          summary: res.summary,
-          createdAt: nowIso,
-          source: res.source,
-          ...(res.fallbackReason !== undefined ? { fallbackReason: res.fallbackReason } : {}),
-        })
+        if (res.fromShadow) shadowHits += 1
+        merged = mergeCompressionSpan(merged, res.span)
         newlyCompressedCount += 1
       }
       deps.store.writeCompressions(DEVICE_HOST_ID, merged)
+      deps.store.writeShadowSummaries(
+        DEVICE_HOST_ID,
+        pruneStaleShadowSummaries(existingShadows, { contextStartSeq, existingSpans: merged, nowMs }),
+      )
+      if (shadowHits > 0) deps.store.recordShadowSummaryHit(DEVICE_HOST_ID, nowIso, shadowHits)
       lastCompressedAt = nowIso
     }
   }
@@ -398,11 +349,17 @@ export async function compressDeviceHostContextImpl(
   const toolSchemas = deps.listToolSchemas?.()
   const baseBudgets = computeContextBudgets(route?.contextWindow)
   const hardBudgetTokens = baseBudgets.hardBudgetTokens
+  const diagnostics = deps.store.readCacheDiagnostics(DEVICE_HOST_ID)
   const softBudgetTokens = resolveAdaptiveSoftBudgetTokens(
     baseBudgets.softBudgetTokens,
     hardBudgetTokens,
-    deps.store.readCacheDiagnostics(DEVICE_HOST_ID),
+    diagnostics,
   )
+  const modelKey =
+    route !== undefined
+      ? deriveCalibrationModelKey(route.providerId, route.model, route.protocol)
+      : undefined
+  const tokenCalibrationFactor = resolveEffectiveTokenCalibrationFactor(diagnostics, modelKey)
   const latestSpans = deps.store
     .readCompressions(DEVICE_HOST_ID)
     .filter(s => s.startSeq > contextStartSeq)
@@ -439,6 +396,7 @@ export async function compressDeviceHostContextImpl(
         : '',
     ...(toolSchemas !== undefined ? { tools: toolSchemas } : {}),
     skipEphemeralPrune: true,
+    tokenCalibrationFactor,
     softBudgetTokens,
     hardBudgetTokens,
     archiveDigestCount: digests.length,
@@ -486,6 +444,7 @@ export async function clearDeviceHostContextImpl(
   const contextStartSeq = current.lastSeq
 
   deps.store.writeCompressions(DEVICE_HOST_ID, [])
+  deps.store.clearShadowSummaries(DEVICE_HOST_ID)
   deps.store.clearWireJournal(DEVICE_HOST_ID)
   deps.store.resetCacheDiagnosticsZeroStreak(DEVICE_HOST_ID, nowIso)
 
@@ -538,6 +497,8 @@ export function recordHostCacheUsageAndAlert(input: {
   usage: HostAgentUsage
   routeProtocol: ModelProtocol
   at: string
+  calibrationSample?: TokenCalibrationSample
+  step1CacheReadTokens?: number
   emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
 }): { diagnostics: HostCacheDiagnostics; alerted: boolean } {
   const prevAlerts = input.store.readCacheDiagnostics(input.hostId)?.zeroCacheAlertCount ?? 0
@@ -545,6 +506,10 @@ export function recordHostCacheUsageAndAlert(input: {
     ...input.usage,
     routeProtocol: input.routeProtocol,
     at: input.at,
+    ...(input.calibrationSample !== undefined ? { calibrationSample: input.calibrationSample } : {}),
+    ...(input.step1CacheReadTokens !== undefined
+      ? { step1CacheReadTokens: input.step1CacheReadTokens }
+      : {}),
   })
   const alerted = diagnostics.zeroCacheAlertCount > prevAlerts
   if (alerted) {
@@ -572,14 +537,15 @@ export interface PostTurnCompressionTask {
   logger?: Logger
 }
 
-/** 判定本轮是否会触发耗时的 LLM 自动压缩（须移出 turnLocks 临界区异步执行）。 */
+/** 判定本轮是否会触发耗时的 LLM 自动压缩（小跨度 compress_history 未覆盖完整建议区间时仍放行剩余溢出区）。 */
 export function needsAsyncTurnAutoCompression(
   params: Pick<FinalizeTurnCompressionInput, 'pruned' | 'loopToolCalls' | 'aborted'>,
 ): boolean {
   if (params.aborted || !params.pruned.shouldAutoCompress || params.pruned.suggestedCompressRange === undefined) {
     return false
   }
-  return !params.loopToolCalls.some(call => call.name === 'compress_history' && !call.isError)
+  const manualRanges = extractManualCompressedRanges(params.loopToolCalls)
+  return !hasManualCompressionCoveredRange(params.pruned.suggestedCompressRange, manualRanges)
 }
 
 /** 锁外可取消的轮后异步压缩控制器：新轮次/清空/手动压缩/停机到来时立即中止在途摘要，避免阻塞用户追问。 */
