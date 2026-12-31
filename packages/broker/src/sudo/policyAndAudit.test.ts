@@ -89,13 +89,62 @@ describe('evaluateSudoPolicy default-deny, structured remote whitelist & bypass 
     ['free -h', ['free', '-h']],
     ['df -h /', ['df', '-h', '/']],
     ['ss -tulnp', ['ss', '-tulnp']],
+    ['ip addr', ['ip', 'addr']],
+    ['ip link', ['ip', 'link']],
+    ['ip route', ['ip', 'route']],
     ['ip -br addr show', ['ip', '-br', 'addr', 'show']],
+    ['ip -br addr show dev eth0', ['ip', '-br', 'addr', 'show', 'dev', 'eth0']],
+    ['ip -4 -o addr show dev eth0 scope global up', ['ip', '-4', '-o', 'addr', 'show', 'dev', 'eth0', 'scope', 'global', 'up']],
+    ['ip addr show eth0', ['ip', 'addr', 'show', 'eth0']],
+    ['ip -j route list', ['ip', '-j', 'route', 'list']],
+    ['ip route show table 52 dev tailscale0', ['ip', 'route', 'show', 'table', '52', 'dev', 'tailscale0']],
+    ['ip route show default', ['ip', 'route', 'show', 'default']],
+    ['ip route list to 10.0.0.0/8 proto kernel', ['ip', 'route', 'list', 'to', '10.0.0.0/8', 'proto', 'kernel']],
+    ['ip link show tailscale0', ['ip', 'link', 'show', 'tailscale0']],
+    ['ip link show tailscale0 up', ['ip', 'link', 'show', 'tailscale0', 'up']],
+    ['ip -s link show dev tailscale0', ['ip', '-s', 'link', 'show', 'dev', 'tailscale0']],
+    ['ip -d link list type bridge up', ['ip', '-d', 'link', 'list', 'type', 'bridge', 'up']],
     ['ps aux', ['ps', 'aux']],
   ])('readonly-diag allows safe diagnostic command: %s', (_label, argv) => {
     const root = makeTempRoot()
     const res = evaluateSudoPolicy(readonlyDiagPolicy, { argv }, true, root)
     expect(res.allowed).toBe(true)
     expect(res.matchedRule).toMatch(/^readonly-diag:/)
+  })
+
+  it.each<readonly [string, string[]]>([
+    ['ip link set down', ['ip', 'link', 'set', 'tailscale0', 'down']],
+    ['ip link se prefix abbrev', ['ip', 'link', 'se', 'tailscale0', 'down']],
+    ['ip link del', ['ip', 'link', 'del', 'tailscale0']],
+    ['ip link delete', ['ip', 'link', 'delete', 'wg0']],
+    ['ip link add', ['ip', 'link', 'add', 'dummy0', 'type', 'dummy']],
+    ['ip addr flush', ['ip', 'addr', 'flush', 'dev', 'eth0']],
+    ['ip addr f prefix abbrev', ['ip', 'addr', 'f', 'dev', 'eth0']],
+    ['ip addr add without slash', ['ip', 'addr', 'add', '10.0.0.1', 'dev', 'eth0']],
+    ['ip addr del without slash', ['ip', 'addr', 'del', '10.0.0.1', 'dev', 'eth0']],
+    ['ip route del default', ['ip', 'route', 'del', 'default']],
+    ['ip route replace default', ['ip', 'route', 'replace', 'default', 'via', '192.0.2.1']],
+    ['ip route add default', ['ip', 'route', 'add', 'default', 'via', '192.0.2.1']],
+    ['ip route flush table main', ['ip', 'route', 'flush', 'table', 'main']],
+    ['ip short link alias set', ['ip', '-4', 'l', 'set', 'tailscale0', 'down']],
+    ['ip short addr alias flush', ['ip', '-j', 'a', 'flush', 'dev', 'eth0']],
+    ['ip short route alias del', ['ip', '-6', 'r', 'del', 'default']],
+    ['ip addr bare dev without action', ['ip', 'addr', 'dev', 'eth0']],
+    ['ip addr show missing dev value', ['ip', 'addr', 'show', 'dev']],
+    ['ip addr show duplicate dev', ['ip', 'addr', 'show', 'dev', 'eth0', 'dev', 'eth1']],
+    ['ip link show extra positional', ['ip', 'link', 'show', 'eth0', 'extra']],
+    ['ip link show dev with extra positional', ['ip', 'link', 'show', 'dev', 'eth0', 'extra']],
+    ['ip link show reserved verb as dev', ['ip', 'link', 'show', 'set']],
+    ['ip route list unknown positional', ['ip', 'route', 'list', 'unknown']],
+    ['ip link show trailing flag', ['ip', 'link', 'show', '-netns', 'foo']],
+    ['ip batch flag', ['ip', '-b', '/tmp/batch']],
+  ])('readonly-diag and service-ops block mutating or malformed ip command: %s', (_label, argv) => {
+    const root = makeTempRoot()
+    for (const policy of [readonlyDiagPolicy, serviceOpsPolicy]) {
+      const res = evaluateSudoPolicy(policy, { argv }, true, root)
+      expect(res.allowed).toBe(false)
+      expect(res.denialCode).toBe('REMOTE_RULE_NO_MATCH')
+    }
   })
 
   it.each<readonly [string, SudoExecRequest, string]>([

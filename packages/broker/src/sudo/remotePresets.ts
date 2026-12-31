@@ -13,6 +13,63 @@ const SAFE_PS_VALUE_RE = /^[A-Za-z0-9_,%:+=-]{1,128}$/
 const SAFE_JOURNAL_TIME_RE = /^[A-Za-z0-9:._+\-\s]{1,64}$/
 const SAFE_MOUNT_PATH_RE = /^\/(?:[A-Za-z0-9._/-]{0,128})?$/
 const SAFE_LAUNCHD_TARGET_RE = /^(?:(?:system|gui\/\d+)\/)?[A-Za-z0-9._-]{1,128}$/
+const SAFE_IP_IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,63}$/
+const SAFE_IP_PREFIX_RE =
+  /^(?:default|(?:(?:\d{1,3}\.){3}\d{1,3}|[0-9A-Fa-f:]{2,39})(?:\/(?:\d{1,2}|1[01]\d|12[0-8]))?)$/
+
+type IpObjectKind = 'addr' | 'link' | 'route'
+
+interface IpReadonlyFilterSpec {
+  readonly boolFilters: ReadonlySet<string>
+  readonly identValueFilters: ReadonlySet<string>
+  readonly prefixValueFilters: ReadonlySet<string>
+  readonly allowBareDev: boolean
+}
+
+const IP_LEADING_BOOL_FLAGS = new Set([
+  '-4', '-6', '-br', '-brief', '-j', '-json', '-o', '-oneline', '-s', '-stats', '-d', '-details',
+])
+const IP_OBJECT_KINDS = new Map<string, IpObjectKind>([
+  ['addr', 'addr'],
+  ['address', 'addr'],
+  ['a', 'addr'],
+  ['link', 'link'],
+  ['l', 'link'],
+  ['route', 'route'],
+  ['r', 'route'],
+])
+const IP_READ_ACTIONS = new Set(['show', 'list', 'ls'])
+const IP_RESERVED_ACTIONS = new Set([
+  'set', 'add', 'del', 'delete', 'flush', 'replace', 'change', 'append', 'restore', 'save',
+  'property', 'show', 'list', 'ls',
+])
+const IP_READONLY_FILTERS: Readonly<Record<IpObjectKind, IpReadonlyFilterSpec>> = {
+  addr: {
+    boolFilters: new Set([
+      'up', 'nomaster', 'permanent', 'dynamic', 'primary', 'secondary', 'tentative', 'deprecated',
+      'dadfailed', 'temporary', 'home', 'nodad', 'mngtmpaddr', 'noprefixroute', 'autojoin',
+    ]),
+    identValueFilters: new Set(['dev', 'scope', 'master', 'type', 'label', 'vrf']),
+    prefixValueFilters: new Set(['to']),
+    allowBareDev: true,
+  },
+  link: {
+    boolFilters: new Set(['up', 'nomaster']),
+    identValueFilters: new Set(['dev', 'group', 'master', 'vrf', 'type']),
+    prefixValueFilters: new Set(),
+    allowBareDev: true,
+  },
+  route: {
+    boolFilters: new Set(['default']),
+    identValueFilters: new Set(['dev', 'oif', 'table', 'vrf', 'proto', 'type', 'scope']),
+    prefixValueFilters: new Set(['to', 'root', 'match', 'exact', 'via', 'src']),
+    allowBareDev: false,
+  },
+}
+
+function isSafeIpIdent(val: string): boolean {
+  return SAFE_IP_IDENT_RE.test(val) && !val.includes('..')
+}
 
 export interface BuiltinRemoteMatch {
   matched: boolean
@@ -141,31 +198,53 @@ function matchLaunchctlReadonly(args: readonly string[]): BuiltinRemoteMatch {
 }
 
 function matchIpReadonly(args: readonly string[]): BuiltinRemoteMatch {
-  const boolFlags = new Set([
-    '-4', '-6', '-br', '-brief', '-j', '-json', '-o', '-oneline', '-s', '-stats', '-d', '-details',
-  ])
-  const objects = new Set(['addr', 'address', 'a', 'route', 'r', 'link', 'l'])
-  const readActions = new Set(['show', 'list', 'ls'])
-
   let idx = 0
   while (idx < args.length && args[idx]!.startsWith('-')) {
-    if (!boolFlags.has(args[idx]!)) return { matched: false }
+    if (!IP_LEADING_BOOL_FLAGS.has(args[idx]!)) return { matched: false }
     idx += 1
   }
   const obj = args[idx]
-  if (obj === undefined || !objects.has(obj)) return { matched: false }
+  const objKind = obj !== undefined ? IP_OBJECT_KINDS.get(obj) : undefined
+  if (obj === undefined || objKind === undefined) return { matched: false }
   idx += 1
-  if (idx < args.length && readActions.has(args[idx]!)) idx += 1
+
+  if (idx === args.length) {
+    return { matched: true, ruleId: `readonly-diag:ip:${obj}` }
+  }
+  if (!IP_READ_ACTIONS.has(args[idx]!)) return { matched: false }
+  idx += 1
+
+  const spec = IP_READONLY_FILTERS[objKind]
+  let hasDev = false
   while (idx < args.length) {
     const tok = args[idx]!
-    if (tok === 'dev') {
-      const iface = args[++idx]
-      if (iface === undefined || !/^[A-Za-z0-9._:@-]{1,64}$/.test(iface)) return { matched: false }
+    if (tok.startsWith('-')) return { matched: false }
+    if (spec.boolFilters.has(tok)) {
       idx += 1
       continue
     }
-    if (!/^[A-Za-z0-9._:@-]{1,64}$/.test(tok) || tok.includes('..')) return { matched: false }
-    idx += 1
+    if (spec.identValueFilters.has(tok)) {
+      if (tok === 'dev') {
+        if (hasDev) return { matched: false }
+        hasDev = true
+      }
+      const val = args[idx + 1]
+      if (val === undefined || !isSafeIpIdent(val)) return { matched: false }
+      idx += 2
+      continue
+    }
+    if (spec.prefixValueFilters.has(tok)) {
+      const val = args[idx + 1]
+      if (val === undefined || !SAFE_IP_PREFIX_RE.test(val)) return { matched: false }
+      idx += 2
+      continue
+    }
+    if (spec.allowBareDev && !hasDev && !IP_RESERVED_ACTIONS.has(tok) && isSafeIpIdent(tok)) {
+      hasDev = true
+      idx += 1
+      continue
+    }
+    return { matched: false }
   }
   return { matched: true, ruleId: `readonly-diag:ip:${obj}` }
 }
