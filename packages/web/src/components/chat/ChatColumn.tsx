@@ -5,7 +5,6 @@ import {
   type ChatEngine,
   type ChatSummary,
   type DeviceSummary,
-  type MissionGetResponse,
   type Project,
 } from '@starhive/protocol'
 import {
@@ -34,9 +33,8 @@ import { ChatColumnHeader } from './ChatColumnHeader'
 import { ChatSession, type ChatSessionHandle } from './ChatSession'
 import type { PlanDecision } from './PlanCard'
 import {
-  computeDualFaceState,
   PlanMissionDualFaceBar,
-  type PlanMissionFace,
+  usePlanMissionDualFace,
 } from './PlanMissionDualFaceBar'
 import { collectActiveChatIds, MissionBoard } from './MissionBoard'
 import { TaskContextBar } from './TaskContextBar'
@@ -134,11 +132,8 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     const [sheet, setSheet] = useState<CatalogSheetKind | null>(null)
     const [prefill, setPrefill] = useState<{ seq: number; text: string } | null>(null)
     const [draftOpen, setDraftOpen] = useState(() => (props.draftRequest?.seq ?? 0) > 0)
-    const [dualFace, setDualFace] = useState<PlanMissionFace>('plan')
-    const [liveMissionData, setLiveMissionData] = useState<MissionGetResponse | null>(null)
     const lastDraftSeq = useRef(props.draftRequest?.seq ?? 0)
     const prevActiveChatId = useRef<string | null>(props.activeChatId)
-    const syncedDualFaceChatIdRef = useRef<string | null>(null)
     const prefillSeq = useRef(0)
     const pendingActive = useRef<string | null>(null)
     const syncActiveRef = useRef<{ chatId: string; startedAtVersion: number } | null>(null)
@@ -198,18 +193,23 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       }
     }, [props.draftRequest])
 
+    const { dualFace, setManualDualFace, setLiveMissionData, computed: dualFaceState } = usePlanMissionDualFace({
+      activeChatId: props.activeChatId,
+      active,
+      chats,
+      ...(props.knownChats !== undefined ? { knownChats: props.knownChats } : {}),
+      ...(props.allProjectChats !== undefined ? { allProjectChats: props.allProjectChats } : {}),
+      ...(props.allDeviceChats !== undefined ? { allDeviceChats: props.allDeviceChats } : {}),
+      activeChatIds: activeMissionChatIds,
+      loaded,
+    })
+
     useEffect(() => {
       if (prevActiveChatId.current !== props.activeChatId) {
         prevActiveChatId.current = props.activeChatId
-        syncedDualFaceChatIdRef.current = null
         setDraftOpen(false)
-        setLiveMissionData(null)
       }
-      if (props.activeChatId !== null && active?.chatId === props.activeChatId && syncedDualFaceChatIdRef.current !== props.activeChatId) {
-        syncedDualFaceChatIdRef.current = props.activeChatId
-        setDualFace(active.taskKind === 'orchestrator' || active.missionProgress !== undefined ? 'mission' : 'plan')
-      }
-    }, [props.activeChatId, active])
+    }, [props.activeChatId])
 
     useEffect(() => {
       if (active !== undefined) {
@@ -406,17 +406,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, targetChatId)
         else props.onPatch({ activeChatId: targetChatId })
       }
-      const df = computeDualFaceState({
-        active,
-        chats,
-        ...(props.knownChats !== undefined ? { knownChats: props.knownChats } : {}),
-        ...(props.allProjectChats !== undefined ? { allProjectChats: props.allProjectChats } : {}),
-        ...(props.allDeviceChats !== undefined ? { allDeviceChats: props.allDeviceChats } : {}),
-        activeChatIds: activeMissionChatIds,
-        loaded,
-        dualFace,
-        liveMissionData,
-      })
+      const df = dualFaceState!
       const missionDeviceId = df.effectiveMissionDeviceId ?? props.deviceId
       const missionDeviceOnline =
         missionDeviceId === props.deviceId
@@ -440,7 +430,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               missionArchived={df.pair.isMissionArchived}
               onMissionDataChange={setLiveMissionData}
               onOpenMission={missionChatId => {
-                if (df.pair.paired && df.pair.missionChatId === missionChatId) setDualFace('mission')
+                if (df.pair.paired && df.pair.missionChatId === missionChatId) setManualDualFace('mission')
                 else openChatById(missionChatId)
               }}
               onProposeMission={prompt => {
@@ -460,7 +450,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           ) : null}
           {df.pair.paired ? (
             <PlanMissionDualFaceBar
-              face={dualFace} onChangeFace={setDualFace}
+              face={dualFace} onChangeFace={setManualDualFace}
               {...(df.missionPhase !== undefined ? { missionPhase: df.missionPhase } : {})}
               doneStages={df.doneStages} totalStages={df.totalStages}
               planAttention={(df.effectivePlanChat.pendingApprovals ?? 0) > 0}
@@ -518,7 +508,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                 else props.onPatch({ activeChatId: target.chatId })
               }}
               onOpenOwnerPlan={target => {
-                if (df.pair.paired && df.pair.planChat?.chatId === target.chatId) setDualFace('plan')
+                if (df.pair.paired && df.pair.planChat?.chatId === target.chatId) setManualDualFace('plan')
                 else openChatById(target.chatId, target.projectPath, df.pair.planDeviceId)
               }}
               onMissionChanged={() => {

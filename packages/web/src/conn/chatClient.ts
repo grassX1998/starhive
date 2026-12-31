@@ -303,6 +303,7 @@ export class ChatRpcClient {
       forceSubtasks?: boolean
       archiveChildren?: boolean
       forceChildren?: boolean
+      archiveOwnerPlan?: boolean
       keepBranch?: boolean
       rollbackChanges?: boolean
       dismissFindingPermanently?: boolean
@@ -321,6 +322,9 @@ export class ChatRpcClient {
         ? {}
         : { archiveChildren: options.archiveChildren }),
       ...(options?.forceChildren === undefined ? {} : { forceChildren: options.forceChildren }),
+      ...(options?.archiveOwnerPlan === undefined
+        ? {}
+        : { archiveOwnerPlan: options.archiveOwnerPlan }),
       ...(options?.keepBranch === undefined ? {} : { keepBranch: options.keepBranch }),
       ...(options?.rollbackChanges === undefined
         ? {}

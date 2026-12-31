@@ -228,7 +228,30 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         void session.runAction(async () => {
           const res = await connection.archiveTask(effectiveDeviceId, chatId, false)
           if (res.archived === false) onToast(res.blocked?.reason ?? '归档被门禁拦截')
-          else onToast('已安全归档任务（保留工作区目录）')
+          else {
+            const entries: ArchivedChatEntry[] = [
+              {
+                nodeId: effectiveDeviceId,
+                projectKey: keyForProject({ deviceId: effectiveDeviceId, path: projectPath }),
+                chatId,
+              },
+            ]
+            if (res.archivedOwnerPlanChatId !== undefined && res.archivedOwnerPlanChatId !== chatId) {
+              const ownerPlan = props.chatsByDevice?.[effectiveDeviceId]?.find(
+                c => c.chatId === res.archivedOwnerPlanChatId,
+              )
+              entries.push({
+                nodeId: effectiveDeviceId,
+                projectKey: keyForProject({
+                  deviceId: effectiveDeviceId,
+                  path: ownerPlan?.projectPath ?? ownerPlan?.cwd ?? projectPath,
+                }),
+                chatId: res.archivedOwnerPlanChatId,
+              })
+            }
+            props.onTasksArchived?.(entries)
+            onToast('已安全归档任务（保留工作区目录）')
+          }
         })
         return
       }

@@ -373,6 +373,7 @@ export class UiRpcFacade {
       forceSubtasks?: boolean
       archiveChildren?: boolean
       forceChildren?: boolean
+      archiveOwnerPlan?: boolean
       keepBranch?: boolean
       rollbackChanges?: boolean
       dismissFindingPermanently?: boolean

@@ -1,4 +1,10 @@
-import { isSubtaskSummary, type ChatSummary, type DeviceSummary } from '@starhive/protocol'
+import {
+  foldPlanMissionTasks,
+  isMissionTaskLike,
+  isSubtaskSummary,
+  type ChatSummary,
+  type DeviceSummary,
+} from '@starhive/protocol'
 import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 
 import { CHAT_UI, KIND_LABEL, TASK_CI_UI, TASK_UI, basename } from '../../copy'
@@ -53,7 +59,11 @@ export function SidebarProjectItem({
 }: SidebarProjectItemProps): ReactNode {
   const name = basename(item.path)
   const parent = basename(item.path.slice(0, item.path.lastIndexOf('/')))
-  const totalSessions = chats.length
+  const rawTaskChats = chats.filter(chat => chat.kind === 'task' && !isSubtaskSummary(chat))
+  const foldedTasks = foldPlanMissionTasks(rawTaskChats, { skipArchived: true })
+  const subtaskChats = chats.filter(chat => isSubtaskSummary(chat))
+  const sessionChats = chats.filter(chat => chat.kind !== 'task')
+  const totalSessions = foldedTasks.items.length + sessionChats.length + subtaskChats.length
   const hasSessions = totalSessions > 0
   const canExpand = hasSessions
   const expandedProject = canExpand && expanded
@@ -134,45 +144,19 @@ export function SidebarProjectItem({
         <div className="prj-sessions" role="group" aria-label={`${name} 会话`}>
           {(() => {
             const isCompletedMissionChat = (c: ChatSummary): boolean =>
-              c.taskKind === 'orchestrator' && c.missionProgress?.phase === 'completed'
-            const rawTaskChats = chats.filter(chat => chat.kind === 'task' && !isSubtaskSummary(chat))
-            const rawById = new Map(rawTaskChats.map(c => [c.chatId, c]))
-            const boundMissionByPlanId = new Map<string, ChatSummary>()
-            const mergedMissionIds = new Set<string>()
-            for (const c of rawTaskChats) {
-              if (c.managedMissionId !== undefined && c.managedMissionId !== c.chatId) {
-                const m = rawById.get(c.managedMissionId)
-                if (m !== undefined) {
-                  boundMissionByPlanId.set(c.chatId, m)
-                  mergedMissionIds.add(m.chatId)
-                }
-              }
-            }
+              isMissionTaskLike(c) && c.missionProgress?.phase === 'completed'
+            const boundMissionByPlanId = foldedTasks.boundMissionByPlanId
             const missionIdsInProject = new Set(
-              rawTaskChats
-                .filter(c => c.taskKind === 'orchestrator' || c.missionProgress !== undefined)
-                .map(c => c.chatId),
+              rawTaskChats.filter(c => isMissionTaskLike(c)).map(c => c.chatId),
             )
-            const missionChildrenById = new Map<string, ChatSummary[]>()
-            const taskChats: ChatSummary[] = []
-            for (const c of rawTaskChats) {
-              if (mergedMissionIds.has(c.chatId)) continue
-              const pId = c.orchestrator?.parentTaskId
-              if (pId !== undefined && pId !== c.chatId && missionIdsInProject.has(pId)) {
-                const list = missionChildrenById.get(pId)
-                if (list !== undefined) list.push(c)
-                else missionChildrenById.set(pId, [c])
-              } else {
-                taskChats.push(c)
-              }
-            }
-            taskChats.sort(
-              (a, b) =>
-                Number(isCompletedMissionChat(boundMissionByPlanId.get(b.chatId) ?? b)) -
-                Number(isCompletedMissionChat(boundMissionByPlanId.get(a.chatId) ?? a)),
-            )
-            const subtaskChats = chats.filter(chat => isSubtaskSummary(chat))
-            const sessionChats = chats.filter(chat => chat.kind !== 'task')
+            const missionChildrenById = foldedTasks.childrenByMissionId
+            const taskChats = foldedTasks.items
+              .map(entry => entry.primary)
+              .sort(
+                (a, b) =>
+                  Number(isCompletedMissionChat(boundMissionByPlanId.get(b.chatId) ?? b)) -
+                  Number(isCompletedMissionChat(boundMissionByPlanId.get(a.chatId) ?? a)),
+              )
             const renderChatRow = (chat: ChatSummary): ReactNode => {
               const boundMission = boundMissionByPlanId.get(chat.chatId)
               const chatLabel = chat.title ?? KIND_LABEL[chat.engine]

@@ -1,4 +1,9 @@
-import type { ChatSummary, DeviceSummary } from '@starhive/protocol'
+import {
+  foldPlanMissionTasks,
+  isSubtaskSummary,
+  type ChatSummary,
+  type DeviceSummary,
+} from '@starhive/protocol'
 
 import { basename } from '../../copy'
 import type { DeviceGroups } from '../../state/workspaceState'
@@ -59,8 +64,13 @@ export function selectSidebarDevicesList(options: {
     const projects: DeviceListProjectItem[] = group.groups
       .map(proj => {
         const name = basename(proj.path)
-        const chats = projectChats?.[proj.key] ?? []
-        const activeTasksCount = chats.filter(c => c.archived !== true).length
+        const chats = (projectChats?.[proj.key] ?? []).filter(
+          c => c.archived !== true && !isSubtaskSummary(c),
+        )
+        const activeTasksCount = foldPlanMissionTasks(chats, {
+          skipArchived: true,
+          getDeviceId: () => device.deviceId,
+        }).items.length
         return {
           key: proj.key,
           path: proj.path,
