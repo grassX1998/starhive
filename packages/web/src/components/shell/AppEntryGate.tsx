@@ -49,6 +49,7 @@ export interface AppEntryGateProps {
   bots?: readonly BotDefinition[]
   botSummaries?: Readonly<Record<string, HostAgentSummary>>
   offlineBotIds?: ReadonlySet<string>
+  onActiveBotChange?: (botId: string | null) => void
   unifiedAttention?: readonly UnifiedAttentionItem[]
   chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
   enabledEnginesByDevice?: Readonly<Record<string, ReadonlySet<ChatEngine>>>
@@ -161,6 +162,7 @@ export function renderAppEntryGate(props: AppEntryGateProps): ReactNode | null {
             {...(props.bots !== undefined ? { bots: props.bots } : {})}
             {...(props.botSummaries !== undefined ? { botSummaries: props.botSummaries } : {})}
             {...(props.offlineBotIds !== undefined ? { offlineBotIds: props.offlineBotIds } : {})}
+            {...(props.onActiveBotChange !== undefined ? { onActiveBotChange: props.onActiveBotChange } : {})}
             {...(props.unifiedAttention !== undefined ? { unifiedAttention: props.unifiedAttention } : {})}
             {...(props.chatApprovalPreviews !== undefined ? { chatApprovalPreviews: props.chatApprovalPreviews } : {})}
             {...(props.enabledEnginesByDevice !== undefined ? { enabledEnginesByDevice: props.enabledEnginesByDevice } : {})}

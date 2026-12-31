@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * `remoteMessaging` Foreground Service maintaining a single lightweight native OkHttp
- * `/ws/ui?features=bot.v1,chat.v2&mode=bg` connection (no WebView) driven by [NotificationSyncStateMachine]
+ * `/ws/ui?features=chat.v2,chat.v3,tasks.v1,hostAgent.v1,bot.v1&mode=bg` connection (no WebView) driven by [NotificationSyncStateMachine]
  * (`bot.listSummaries`, `state_board`, `device.status`, `chats.changed`, and `/api/workspace/status`)
  * to deliver high-priority notifications while backgrounded and auto-cancel resolved items.
  */
@@ -84,7 +84,8 @@ class NotificationSyncService : Service() {
             return L1KeepAliveOutcome.BLOCKED_IN_BACKGROUND
         }
 
-        internal fun buildWsPathWithFeatures(): String = "/ws/ui?features=bot.v1,chat.v2&mode=bg"
+        internal fun buildWsPathWithFeatures(): String =
+            "/ws/ui?features=chat.v2,chat.v3,tasks.v1,hostAgent.v1,bot.v1&mode=bg"
 
         internal fun evaluateConnectPrecondition(
             isStopped: Boolean,

@@ -647,6 +647,21 @@ describe('HostAgentManager integration (Round 3)', () => {
     expect(summary?.lastAssistantReply!.preview.length).toBeLessThanOrEqual(240)
     expect(summary?.lastAssistantReply?.preview).toContain('通知修复完成')
 
+    // 即使后续连续追加超过 8 条非 assistant 事件，lastAssistantReply 也不得被 limit=8 截断丢失
+    const meta = (manager as unknown as { ensureDeviceMeta: () => Parameters<HostAgentManager['getAgent']>[0] }).ensureDeviceMeta()
+    const store = (manager as unknown as { store: { appendTranscriptEntry: (m: unknown, e: unknown) => void } }).store
+    for (let i = 0; i < 12; i += 1) {
+      store.appendTranscriptEntry(meta, {
+        at: '2026-12-31T01:00:00.000Z',
+        kind: 'system_event',
+        source: 'task.auto_archived',
+        summary: `后台归档事件 #${i}`,
+      })
+    }
+    const afterBurst = await manager.listAgents()
+    expect(afterBurst.agents[0]?.lastAssistantReply?.seq).toBe(summary?.lastAssistantReply?.seq)
+    expect(afterBurst.agents[0]?.lastAssistantReply?.preview).toContain('通知修复完成')
+
     // 清空上下文后 contextStartSeq 推进，不再暴露历史 lastAssistantReply
     await manager.dispatch('hostAgent.clear', { scope: { kind: 'device' } })
     const afterClear = await manager.listAgents()

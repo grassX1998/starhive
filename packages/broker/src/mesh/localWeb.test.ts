@@ -617,4 +617,149 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
       }),
     ])
   })
+
+  it('forwards remote peer bot.event (turn_end & state_board) through MtlsPeerPool to FcmWakeupSender', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-localweb-remote-fcm-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const peerIdentity = generateDeviceIdentity('dev_remote_fcm')
+    const peerTls = ensureWorkspaceSelfSignedTls({
+      stateDir: join(root, 'peer-tls'),
+      identity: peerIdentity,
+      persistKey: false,
+    })
+
+    let remoteWs: import('ws').WebSocket | null = null
+    const peerServer = createHttpsServer({
+      cert: peerTls.certPem,
+      key: peerTls.keyPem,
+      requestCert: true,
+      rejectUnauthorized: false,
+    })
+    peerServer.on('request', (req, res) => {
+      if (req.url === '/peer/info') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            device: {
+              deviceId: peerIdentity.deviceId,
+              hostname: 'remote-bot-host',
+              os: 'linux',
+              arch: 'x64',
+              version: '0.198.10',
+              status: 'online',
+              lastSeenAt: new Date().toISOString(),
+              caps: ['fs', 'chat'],
+              features: ['mesh.v1', 'workspace.v1', 'chat.v3', 'tasks.v1', 'hostAgent.v1', 'bot.v1'],
+            },
+          }),
+        )
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    const wss = new WebSocketServer({ noServer: true })
+    peerServer.on('upgrade', (req, socket, head) => {
+      wss.handleUpgrade(req, socket, head, ws => {
+        remoteWs = ws
+      })
+    })
+    await new Promise<void>(r => peerServer.listen(0, '127.0.0.1', r))
+    const peerPort = (peerServer.address() as { port: number }).port
+    cleanups.push(async () => {
+      for (const c of wss.clients) c.terminate()
+      await new Promise<void>(r => wss.close(() => r()))
+      await new Promise<void>(r => peerServer.close(() => r()))
+    })
+
+    const { svc, ws } = makeService({
+      root,
+      resolvePeerEndpoint: entry =>
+        entry.deviceId === peerIdentity.deviceId ? { host: '127.0.0.1', port: peerPort } : null,
+    })
+    await ws.approveDevice({
+      deviceId: peerIdentity.deviceId,
+      signPubKey: peerIdentity.sign.pubKey,
+      boxPubKey: peerIdentity.box.pubKey,
+      role: 'member',
+      label: 'remote-bot-host',
+    })
+    svc.onDirectoryUpdated({
+      ...ws.toPeerDirectoryDocument(),
+      devices: [
+        {
+          deviceId: peerIdentity.deviceId,
+          hostname: 'remote-bot-host',
+          os: 'linux',
+          arch: 'x64',
+          version: '0.198.10',
+          peerPort,
+          webEnabled: false,
+          features: ['mesh.v1', 'workspace.v1'],
+          caps: ['fs', 'chat'],
+          lastSeenAt: new Date().toISOString(),
+        },
+      ],
+    })
+    svc.peerPool.setActive(true)
+    expect(await svc.peerPool.ensureConnected(peerIdentity.deviceId, 3_000)).toBe(true)
+    expect(remoteWs).not.toBeNull()
+
+    const sender = (
+      svc as unknown as { fcmWakeupSender: { notifyHighPriorityAttention: () => Promise<unknown> } | null }
+    ).fcmWakeupSender
+    expect(sender).not.toBeNull()
+    const notifySpy = vi.spyOn(sender!, 'notifyHighPriorityAttention')
+
+    // 1. 远端节点发来无 replyPreview 的静默 turn_end 与普通 text_delta -> 不触发 FCM 唤醒
+    remoteWs!.send(JSON.stringify({ t: 'evt', op: 'bot.event', body: { botId: 'bot:remote', event: { type: 'text_delta', delta: 'hi' } } }))
+    remoteWs!.send(JSON.stringify({ t: 'evt', op: 'bot.event', body: { botId: 'bot:remote', event: { type: 'turn_end' } } }))
+    await new Promise(r => setTimeout(r, 40))
+    expect(notifySpy).not.toHaveBeenCalled()
+
+    // 2. 远端节点发来带有效 replyPreview 的 turn_end -> 立即触发入口节点 FcmWakeupSender
+    remoteWs!.send(
+      JSON.stringify({
+        t: 'evt',
+        op: 'bot.event',
+        body: {
+          botId: 'bot:remote',
+          event: { type: 'turn_end', replyPreview: { seq: 9, origin: 'user', text: '远端 Bot 已回复' } },
+        },
+      }),
+    )
+    await vi.waitFor(() => expect(notifySpy).toHaveBeenCalledTimes(1), { timeout: 2_000 })
+
+    // 3. 远端节点发来带 pendingDecisions 的 state_board -> 同样触发 FcmWakeupSender
+    remoteWs!.send(
+      JSON.stringify({
+        t: 'evt',
+        op: 'bot.event',
+        body: {
+          botId: 'bot:remote',
+          event: {
+            type: 'state_board',
+            board: {
+              generatedAt: new Date().toISOString(),
+              scope: { kind: 'device' },
+              activeTasks: [],
+              pendingDecisions: [
+                {
+                  kind: 'question',
+                  chatId: 'c-remote-1',
+                  requestId: 'q-1',
+                  projectPath: '/repo',
+                  taskTitle: 'Remote Task',
+                  summary: '需要确认',
+                  createdAt: new Date().toISOString(),
+                },
+              ],
+              enabledCronsCount: 0,
+            },
+          },
+        },
+      }),
+    )
+    await vi.waitFor(() => expect(notifySpy).toHaveBeenCalledTimes(2), { timeout: 2_000 })
+  })
 })

@@ -1,6 +1,9 @@
 import { createHash, createSign } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
+import http from 'node:http'
+import https from 'node:https'
 import { join } from 'node:path'
+import { connect as tlsConnect } from 'node:tls'
 
 import {
   isHighPriorityTaskConfirmation,
@@ -9,9 +12,18 @@ import {
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
+import {
+  connectViaProxy,
+  formatProxyLabelForDisplay,
+  isNoProxyMatch,
+  isSupportedProxyProtocol,
+  readEnvValue,
+} from '../shared/httpProxy.js'
 
 /** FCM Service Account 凭据固定路径（严格隔离于 `<root>/state/` 禁区，绝不入库、绝不经文件 API 暴露）。 */
 export const FCM_SERVICE_ACCOUNT_REL_PATH = join('state', 'push', 'fcm-service-account.json')
+/** 专用于 FCM 唤醒出站流量的代理环境变量（优先级高于通用代理变量，避免污染整进程内网/Tailnet 流量）。 */
+export const FCM_PROXY_ENV_KEY = 'STARHIVE_FCM_PROXY'
 export const DEFAULT_FCM_COOLDOWN_MS = 15_000
 const DEFAULT_OAUTH_TOKEN_URI = 'https://oauth2.googleapis.com/token'
 const FCM_MESSAGING_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging'
@@ -100,6 +112,7 @@ export interface FcmWakeupSenderOptions {
   cooldownMs?: number
   now?: () => number
   fetchImpl?: FcmFetchLike
+  proxyEnv?: Readonly<Record<string, string | undefined>>
   logger?: Logger
 }
 
@@ -170,17 +183,191 @@ export function signGoogleOAuthJwt(
 }
 
 /**
- * 判断一条 `bot.event` 是否包含需要唤醒后台 Android 设备的高优待办
- *（pending 高优任务确认或 pending 决策/审批请求）。
+ * 解析 FCM 请求代理：
+ * 1. 优先读取专属环境变量 `STARHIVE_FCM_PROXY`（支持 http/https/socks5/socks5h，仅影响 FCM OAuth2/send 流量）；
+ * 2. 未设置时回退标准环境变量（HTTPS_PROXY / HTTP_PROXY / ALL_PROXY，并遵守 NO_PROXY）；
+ * 3. 非法 URL 或不支持的协议一律安全降级为直连（返回 undefined）。
+ */
+export function resolveFcmProxyUrl(
+  targetUrl: string,
+  proxyEnv: Readonly<Record<string, string | undefined>> | undefined = process.env,
+): string | undefined {
+  let parsed: URL
+  try {
+    parsed = new URL(targetUrl)
+  } catch {
+    return undefined
+  }
+  const dedicated = readEnvValue(proxyEnv, FCM_PROXY_ENV_KEY)
+  if (dedicated !== undefined) {
+    try {
+      const parsedProxy = new URL(dedicated)
+      return isSupportedProxyProtocol(parsedProxy.protocol) && parsedProxy.hostname !== ''
+        ? dedicated
+        : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const noProxy = readEnvValue(proxyEnv, 'no_proxy', 'NO_PROXY')
+  if (isNoProxyMatch(parsed.hostname, noProxy)) return undefined
+  const candidate =
+    parsed.protocol === 'https:'
+      ? readEnvValue(
+          proxyEnv,
+          'https_proxy',
+          'HTTPS_PROXY',
+          'all_proxy',
+          'ALL_PROXY',
+          'http_proxy',
+          'HTTP_PROXY',
+        )
+      : readEnvValue(proxyEnv, 'http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY')
+  if (candidate === undefined) return undefined
+  try {
+    const parsedProxy = new URL(candidate)
+    return isSupportedProxyProtocol(parsedProxy.protocol) && parsedProxy.hostname !== ''
+      ? candidate
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function postViaProxy(
+  proxyUrl: string,
+  url: string,
+  init: {
+    method: 'POST'
+    headers: Record<string, string>
+    body: string
+    signal?: AbortSignal
+  },
+): Promise<{ ok: boolean; status: number; text(): Promise<string> }> {
+  if (init.signal?.aborted) {
+    throw init.signal.reason instanceof Error ? init.signal.reason : new Error('aborted')
+  }
+  const parsed = new URL(url)
+  const isHttps = parsed.protocol === 'https:'
+  const targetPort = parsed.port !== '' ? Number(parsed.port) : isHttps ? 443 : 80
+  const rawSocket = await connectViaProxy(proxyUrl, parsed.hostname, targetPort, DEFAULT_HTTP_TIMEOUT_MS)
+  if (init.signal?.aborted) {
+    rawSocket.destroy()
+    throw init.signal.reason instanceof Error ? init.signal.reason : new Error('aborted')
+  }
+  const transportSocket = isHttps
+    ? tlsConnect({ socket: rawSocket, servername: parsed.hostname })
+    : rawSocket
+  const bodyBuf = Buffer.from(init.body, 'utf8')
+  const headers: Record<string, string> = {
+    ...init.headers,
+    'Content-Length': String(bodyBuf.byteLength),
+  }
+  const mod = isHttps ? https : http
+
+  return new Promise((resolvePromise, rejectPromise) => {
+    let settled = false
+    let cleanupAbort = (): void => undefined
+    const destroySockets = (): void => {
+      if (!transportSocket.destroyed) transportSocket.destroy()
+      if (transportSocket !== rawSocket && !rawSocket.destroyed) rawSocket.destroy()
+    }
+    const fail = (err: Error): void => {
+      if (settled) return
+      settled = true
+      cleanupAbort()
+      destroySockets()
+      rejectPromise(err)
+    }
+    const succeed = (status: number, textBody: string): void => {
+      if (settled) return
+      settled = true
+      cleanupAbort()
+      destroySockets()
+      resolvePromise({
+        ok: status >= 200 && status < 300,
+        status,
+        text: async () => textBody,
+      })
+    }
+
+    const req = mod.request(
+      {
+        hostname: parsed.hostname,
+        port: targetPort,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: init.method,
+        headers,
+        createConnection: () => transportSocket,
+        agent: false,
+      },
+      res => {
+        const chunks: Buffer[] = []
+        let total = 0
+        res.on('data', (chunk: Buffer) => {
+          if (settled) return
+          total += chunk.byteLength
+          if (total > 256 * 1024) {
+            fail(new Error('fcm_response_too_large'))
+            return
+          }
+          chunks.push(chunk)
+        })
+        res.on('end', () => succeed(res.statusCode ?? 0, Buffer.concat(chunks).toString('utf8')))
+        res.on('error', err => fail(err instanceof Error ? err : new Error(String(err))))
+      },
+    )
+    req.on('error', err => fail(err instanceof Error ? err : new Error(String(err))))
+    transportSocket.on('error', err => fail(err instanceof Error ? err : new Error(String(err))))
+    if (transportSocket !== rawSocket) {
+      rawSocket.on('error', err => fail(err instanceof Error ? err : new Error(String(err))))
+    }
+    if (init.signal !== undefined) {
+      const onAbort = (): void => {
+        const err =
+          init.signal?.reason instanceof Error ? init.signal.reason : new Error('aborted')
+        req.destroy(err)
+        fail(err)
+      }
+      cleanupAbort = () => init.signal?.removeEventListener('abort', onAbort)
+      init.signal.addEventListener('abort', onAbort, { once: true })
+    }
+    req.write(bodyBuf)
+    req.end()
+  })
+}
+
+function createDefaultFcmFetch(
+  proxyEnv: Readonly<Record<string, string | undefined>> | undefined,
+): FcmFetchLike {
+  return async (url, init) => {
+    const proxyUrl = resolveFcmProxyUrl(url, proxyEnv)
+    if (proxyUrl !== undefined) {
+      return postViaProxy(proxyUrl, url, init)
+    }
+    return fetch(url, init)
+  }
+}
+
+/**
+ * 判断一条 `bot.event` 是否包含需要唤醒后台 Android 设备的高优待办或 Bot 回复完成事件
+ *（pending 高优任务确认、pending 决策/审批请求、或非中止且带非空 replyPreview 的 `turn_end`）。
  */
 export function isHighPriorityBotEventForWakeup(event: HostAgentStreamEvent): boolean {
-  if (event.type !== 'state_board') return false
-  const board = event.board
-  if (board.pendingDecisions.length > 0) return true
-  const confirmations = board.pendingTaskConfirmations ?? []
-  return confirmations.some(
-    item => item.state === 'pending' && isHighPriorityTaskConfirmation(item),
-  )
+  if (event.type === 'state_board') {
+    const board = event.board
+    if (board.pendingDecisions.length > 0) return true
+    const confirmations = board.pendingTaskConfirmations ?? []
+    return confirmations.some(
+      item => item.state === 'pending' && isHighPriorityTaskConfirmation(item),
+    )
+  }
+  if (event.type === 'turn_end') {
+    if (event.aborted === true) return false
+    const preview = event.replyPreview
+    return preview !== undefined && preview.seq > 0 && preview.text.trim().length > 0
+  }
+  return false
 }
 
 /**
@@ -211,9 +398,36 @@ export class FcmWakeupSender {
     this.isDeviceActiveOnUi = options.isDeviceActiveOnUi
     this.cooldownMs = options.cooldownMs ?? DEFAULT_FCM_COOLDOWN_MS
     this.now = options.now ?? (() => Date.now())
-    this.fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init))
+    const effectiveProxyEnv = options.proxyEnv ?? process.env
+    this.fetchImpl = options.fetchImpl ?? createDefaultFcmFetch(effectiveProxyEnv)
     this.logger = options.logger ?? silentLogger
     this.serviceAccount = this.loadServiceAccountOnce()
+    if (this.serviceAccount !== null) {
+      this.logProxyConfig(effectiveProxyEnv)
+    }
+  }
+
+  private logProxyConfig(proxyEnv: Readonly<Record<string, string | undefined>>): void {
+    const dedicated = readEnvValue(proxyEnv, FCM_PROXY_ENV_KEY)
+    if (dedicated !== undefined) {
+      const valid = resolveFcmProxyUrl(DEFAULT_OAUTH_TOKEN_URI, proxyEnv)
+      if (valid !== undefined) {
+        this.logger.info(
+          `FCM wakeup proxy enabled via ${FCM_PROXY_ENV_KEY} (${formatProxyLabelForDisplay(valid)})`,
+        )
+      } else {
+        this.logger.warn(
+          `FCM wakeup ignoring invalid ${FCM_PROXY_ENV_KEY} value; falling back to direct connection`,
+        )
+      }
+      return
+    }
+    const envFallback = resolveFcmProxyUrl(DEFAULT_OAUTH_TOKEN_URI, proxyEnv)
+    if (envFallback !== undefined) {
+      this.logger.info(
+        `FCM wakeup proxy enabled via environment (${formatProxyLabelForDisplay(envFallback)})`,
+      )
+    }
   }
 
   get enabled(): boolean {

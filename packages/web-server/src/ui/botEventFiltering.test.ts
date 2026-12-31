@@ -365,4 +365,46 @@ describe('MeshUiHub / UiSubscriptionManager: bot.event 分级订阅过滤', () =
     hub.close()
     offlineHub.close()
   })
+
+  it('Android 后台 mode=bg 携带完整 bot.v1 依赖链时正常放行 bot.listSummaries 与广播事件，缺链时拒绝', async () => {
+    const bots = [makeBot('bot:starhive')]
+    const router = makeRouter({
+      request: vi.fn(async (_deviceId: string, op: string) => {
+        if (op === 'bot.summaries') return { summaries: { 'bot:starhive': makeSummary('bot:starhive', 4) } }
+        return {}
+      }) as PeerRouter['request'],
+    })
+    const hub = new MeshUiHub({
+      router,
+      resolveBot: id => bots.find(b => b.id === id),
+      listBots: () => bots,
+      logger: silentLogger,
+      pingIntervalMs: 0,
+    })
+
+    const wsValidBg = new FakeWebSocket()
+    const wsBrokenBg = new FakeWebSocket()
+    hub.attach(
+      wsValidBg as unknown as WebSocket,
+      ['chat.v2', 'chat.v3', 'tasks.v1', 'hostAgent.v1', 'bot.v1'],
+      { mode: 'bg' },
+    )
+    hub.attach(wsBrokenBg as unknown as WebSocket, ['bot.v1', 'chat.v2'], { mode: 'bg' })
+
+    const req = JSON.stringify({ t: 'req', id: 'sum-1', op: 'bot.listSummaries', body: {} })
+    wsValidBg.emit('message', req, false)
+    wsBrokenBg.emit('message', req, false)
+    await flushAsync()
+
+    expect(wsValidBg.sent.find(m => m.id === 'sum-1')?.ok).toBe(true)
+    expect(wsBrokenBg.sent.find(m => m.id === 'sum-1')?.ok).toBe(false)
+
+    hub.botEvent('dev-1', {
+      botId: 'bot:starhive',
+      event: { type: 'turn_end', replyPreview: { seq: 5, origin: 'user', text: '后台直达回复' } },
+    })
+    expect(botEventsOn(wsValidBg)).toHaveLength(1)
+    expect(botEventsOn(wsBrokenBg)).toHaveLength(0)
+    hub.close()
+  })
 })

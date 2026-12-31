@@ -131,6 +131,28 @@ export function readTranscriptEntryBySeqFromFile(
   return found
 }
 
+/** 尾部逆向查找 seq > minAfterSeq 的最新一条 assistant 回复（命中立即停止读盘，避免仅读尾页 8 条截断）。 */
+export function readLatestAssistantTranscriptEntry(
+  filePath: string,
+  minAfterSeq = 0,
+  chunkBytes = TRANSCRIPT_TAIL_CHUNK_BYTES,
+): Extract<HostAgentTranscriptEntry, { kind: 'assistant' }> | null {
+  let found: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }> | null = null
+  scanTranscriptReverse(
+    filePath,
+    entry => {
+      if (entry.seq <= minAfterSeq) return true
+      if (entry.kind === 'assistant') {
+        found = entry
+        return true
+      }
+      return false
+    },
+    chunkBytes,
+  )
+  return found
+}
+
 /** 尾部逆向读取所有 seq > afterSeq 的记录（遇到 seq <= afterSeq 立即停止读盘）。 */
 export function readTranscriptSinceSeqFromFile(
   filePath: string,

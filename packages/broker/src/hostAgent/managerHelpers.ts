@@ -82,18 +82,14 @@ export async function buildDeviceHostSummary(
   const contextStartSeq = meta.contextStartSeq ?? 0
   const tailEntries = deps.store.readTranscriptPage(meta.hostId, { limit: 8, minAfterSeq: contextStartSeq }).entries
   const tailEntry = tailEntries[tailEntries.length - 1]
-  let lastAssistantReply: HostAgentLastAssistantReply | undefined
-  for (let i = tailEntries.length - 1; i >= 0; i -= 1) {
-    const entry = tailEntries[i]
-    if (entry?.kind === 'assistant') {
-      lastAssistantReply = {
-        seq: entry.seq,
-        origin: entry.origin,
-        preview: buildHostReplyPreviewText(entry.text),
-      }
-      break
-    }
+  let latestAssistant = tailEntries.findLast(entry => entry.kind === 'assistant')
+  if (latestAssistant === undefined && typeof deps.store.readLatestAssistantEntry === 'function') {
+    latestAssistant = deps.store.readLatestAssistantEntry(meta.hostId, contextStartSeq) ?? undefined
   }
+  const lastAssistantReply: HostAgentLastAssistantReply | undefined =
+    latestAssistant !== undefined
+      ? { seq: latestAssistant.seq, origin: latestAssistant.origin, preview: buildHostReplyPreviewText(latestAssistant.text) }
+      : undefined
   const previewText = buildHostPreviewText(board, tailEntry)
   const cacheDiagnostics = summarizeHostCacheDiagnostics(
     deps.store.readCacheDiagnostics(meta.hostId),
