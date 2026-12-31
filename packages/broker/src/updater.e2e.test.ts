@@ -1,17 +1,22 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { readTxn } from '@starhive/launcher/txn'
-import { normalizePlatform } from '@starhive/protocol'
 import {
-  generateSigningKey,
-  type SigningKeyInfo,
-} from '@starhive/release'
+  normalizePlatform,
+  type BrokerEvtBody,
+  type BrokerReqBody,
+  type BrokerReqOp,
+  type BrokerResBody,
+} from '@starhive/protocol'
+import { generateSigningKey, type SigningKeyInfo } from '@starhive/release'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { enrollDevice } from './enroll.js'
-import { FakeConnection, FakeGateway, type FakeArtifact } from './fake-gateway.js'
+import { silentLogger } from './log.js'
+import { MtlsPeerPool } from './mesh/peerPool.js'
+import { createNoopPeerPoolCallbacks } from './mesh/subtaskTransport.js'
 import {
   disposeTmuxServer,
   isProcessGroupAlive,
@@ -19,62 +24,57 @@ import {
   waitFor,
 } from './test-helpers.js'
 import { addTrustKey } from './trust.js'
+import { loadPendingUpdateReceipt } from './update-receipt.js'
 import {
+  DirectReleaseServer,
   buildArtifact,
   cleanupRootProcesses,
   currentRef,
   ensureUpdateBuild,
   findLingeringRootPids,
+  hangingReleaseMain,
   makeRoot,
   normalReleaseMain,
   readReleases,
+  reserveFreePort,
   setCurrent,
   startLauncher,
   unsafeArtifact,
   writeRelease,
+  type DirectReleaseArtifact,
   type LauncherHandle,
 } from './updater-test-helpers.js'
+import { generateDeviceIdentity } from './workspace/crypto.js'
+import { WorkspaceRuntime } from './workspace/runtime.js'
 
-interface ProgressBody {
-  updateId: string
-  phase: string
-  detail?: string
+const TARGET_DEVICE_ID = 'dev-upd-target'
+const CONTROLLER_DEVICE_ID = 'dev-upd-ctrl'
+
+type TrackedEvent =
+  | { op: 'update.progress'; body: BrokerEvtBody<'update.progress'> }
+  | { op: 'update.failed'; body: BrokerEvtBody<'update.failed'> }
+  | { op: 'exec.output'; body: BrokerEvtBody<'exec.output'> }
+  | { op: 'exec.exit'; body: BrokerEvtBody<'exec.exit'> }
+
+interface PeerController {
+  readonly pool: MtlsPeerPool
+  readonly events: TrackedEvent[]
+  readonly refreshed: Array<{ version: string; gen: number }>
+  request<K extends BrokerReqOp>(op: K, body: BrokerReqBody<K>, timeoutMs?: number): Promise<BrokerResBody<K>>
+  waitForEvent<Op extends TrackedEvent['op']>(
+    op: Op,
+    predicate: (event: Extract<TrackedEvent, { op: Op }>) => boolean,
+    timeoutMs?: number,
+  ): Promise<Extract<TrackedEvent, { op: Op }>>
+  waitForVersion(version: string, minGen?: number, timeoutMs?: number): Promise<number>
+  currentGen(): number
+  disconnectAndReconnect(): void
+  close(): void
 }
 
-interface FailedBody extends ProgressBody {}
-
-function updateProgressPhases(connection: FakeConnection, updateId: string): string[] {
-  return connection.events.flatMap(event =>
-    event.op === 'update.progress' && (event.body as ProgressBody).updateId === updateId
-      ? [(event.body as ProgressBody).phase]
-      : [],
-  )
-}
-
-function waitForHello(
-  gateway: FakeGateway,
-  predicate: (hello: { version: string; update?: { updateId: string; phase: string; result: string } }) => boolean,
-  label: string,
-  timeoutMs = 25_000,
-): Promise<FakeConnection> {
-  return waitFor(
-    () => gateway.connections.find(connection => connection.helloBodies.some(hello => predicate(hello))),
-    timeoutMs,
-    label,
-  )
-}
-
-function waitForReceipt(
-  gateway: FakeGateway,
-  version: string,
-  result: string,
-  timeoutMs = 25_000,
-): Promise<FakeConnection> {
-  return waitForHello(
-    gateway,
-    hello => hello.version === version && hello.update?.result === result,
-    `hello ${version} with update.result=${result}`,
-    timeoutMs,
+function updateProgressPhases(ctrl: PeerController, updateId: string): string[] {
+  return ctrl.events.flatMap(event =>
+    event.op === 'update.progress' && event.body.updateId === updateId ? [event.body.phase] : [],
   )
 }
 
@@ -94,58 +94,189 @@ function sendKeys(socket: string, session: string, text: string): void {
   )
 }
 
-let root: string
-let tmuxSocket: string
-let gateway: FakeGateway
+let root: string | undefined
+let controllerRoot: string | undefined
+let tmuxSocket: string | undefined
+let peerPort: number
+let releaseServer: DirectReleaseServer | null
 let launcher: LauncherHandle | null
+let controller: PeerController | null
 let signingKey: SigningKeyInfo
 let privateKeyPem: string
-let v1Ref: string
-let drainMsForV1: number | undefined
 
-async function setup(options: { drainMs?: number; confirmMs?: number } = {}): Promise<FakeConnection> {
+async function teardownCase(): Promise<void> {
+  controller?.close()
+  controller = null
+  await launcher?.stop()
+  launcher = null
+  if (tmuxSocket !== undefined) {
+    await disposeTmuxServer(tmuxSocket)
+    tmuxSocket = undefined
+  }
+  if (releaseServer !== null) {
+    await releaseServer.stop()
+    releaseServer = null
+  }
+  let lingering: number[] = []
+  if (root !== undefined) {
+    await cleanupRootProcesses(root)
+    lingering = findLingeringRootPids(root)
+    rmSync(root, { recursive: true, force: true })
+    root = undefined
+  }
+  if (controllerRoot !== undefined) {
+    rmSync(controllerRoot, { recursive: true, force: true })
+    controllerRoot = undefined
+  }
+  expect(lingering).toEqual([])
+}
+
+async function setup(options: { drainMs?: number; confirmMs?: number } = {}): Promise<PeerController> {
   const handle = makeRoot()
   root = handle.root
   tmuxSocket = handle.tmuxSocket
-  drainMsForV1 = options.drainMs
-  gateway = new FakeGateway()
-  await gateway.start()
-  await enrollDevice({ gatewayUrl: gateway.url, token: gateway.token, root })
+  controllerRoot = mkdtempSync(join(tmpdir(), 'starhive-broker-update-ctrl-'))
+  peerPort = await reserveFreePort()
+
+  releaseServer = new DirectReleaseServer()
+  await releaseServer.start()
+
+  const { runtime: targetWs } = WorkspaceRuntime.initRoot({
+    root,
+    label: 'updater-target',
+    webPassphrase: 'passphrase-strong-1234',
+    deviceId: TARGET_DEVICE_ID,
+    logger: silentLogger,
+  })
+  const ctrlIdentity = generateDeviceIdentity(CONTROLLER_DEVICE_ID)
+  const { snapshot } = await targetWs.approveDevice({
+    deviceId: ctrlIdentity.deviceId,
+    signPubKey: ctrlIdentity.sign.pubKey,
+    boxPubKey: ctrlIdentity.box.pubKey,
+    role: 'member',
+    label: 'updater-controller',
+  })
+  targetWs.close()
+
+  const ctrlWs = WorkspaceRuntime.importSnapshot({
+    root: controllerRoot,
+    identity: ctrlIdentity,
+    snapshot,
+    logger: silentLogger,
+  })
+  ctrlWs.ensureTlsMaterial()
 
   signingKey = await generateSigningKey(join(root, 'state', 'test-signing.key'))
   privateKeyPem = readFileSync(signingKey.keyPath, 'utf8')
   await addTrustKey(root, signingKey.publicKeyPem)
 
-  v1Ref = writeRelease(
+  const v1Ref = writeRelease(
     root,
     'releases/1.0.0',
-    normalReleaseMain({ version: '1.0.0', tmuxSocket, ...(drainMsForV1 !== undefined ? { drainMs: drainMsForV1 } : {}) }),
+    normalReleaseMain({
+      version: '1.0.0',
+      tmuxSocket,
+      peerPort,
+      ...(options.drainMs !== undefined ? { drainMs: options.drainMs } : {}),
+    }),
   )
   setCurrent(root, v1Ref)
   launcher = startLauncher(root, { confirmMs: options.confirmMs ?? 8_000 })
 
-  const connection = await gateway.waitForConnection(0, 15_000)
-  const hello = await connection.waitForHello(15_000)
-  expect(hello.version).toBe('1.0.0')
-  expect(hello.update).toBeUndefined()
-  return connection
+  const events: TrackedEvent[] = []
+  const refreshed: Array<{ version: string; gen: number }> = []
+  const callbacks = createNoopPeerPoolCallbacks()
+  callbacks.onUpdateProgress = (_deviceId, body) => {
+    events.push({ op: 'update.progress', body })
+  }
+  callbacks.onUpdateFailed = (_deviceId, body) => {
+    events.push({ op: 'update.failed', body })
+  }
+  callbacks.onExecOutput = (_deviceId, body) => {
+    events.push({ op: 'exec.output', body })
+  }
+  callbacks.onExecExit = (_deviceId, body) => {
+    events.push({ op: 'exec.exit', body })
+  }
+  callbacks.onPeerInfoRefreshed = summary => {
+    refreshed.push({ version: summary.version, gen: pool.currentGen(TARGET_DEVICE_ID) ?? 0 })
+  }
+
+  const pool = new MtlsPeerPool({
+    selfDeviceId: CONTROLLER_DEVICE_ID,
+    getTls: () => ctrlWs.tlsMaterial,
+    isRevoked: id => ctrlWs.isRevoked(id),
+    verifyServerCert: (expectedDeviceId, cert) =>
+      ctrlWs.verifyPeerCert(cert, expectedDeviceId) !== undefined,
+    resolveEndpoint: () => ({ host: '127.0.0.1', port: peerPort }),
+    reconnectMinMs: 80,
+    reconnectMaxMs: 250,
+    peerInfoRetryDelaysMs: [100, 200, 400],
+    callbacks,
+    logger: silentLogger,
+  })
+  pool.syncDirectory(ctrlWs.toPeerDirectoryDocument())
+  pool.setActive(true)
+
+  const ctrl: PeerController = {
+    pool,
+    events,
+    refreshed,
+    request: (op, body, timeoutMs = 10_000) => pool.request(TARGET_DEVICE_ID, op, body, timeoutMs),
+    waitForEvent: (op, predicate, timeoutMs = 12_000) =>
+      waitFor(
+        () =>
+          events.find(
+            (event): event is Extract<TrackedEvent, { op: typeof op }> =>
+              event.op === op && predicate(event as Extract<TrackedEvent, { op: typeof op }>),
+          ),
+        timeoutMs,
+        `peer event ${op}`,
+      ),
+    waitForVersion: (version, minGen = 0, timeoutMs = 25_000) =>
+      waitFor(
+        () => {
+          const hit = refreshed.find(item => item.version === version && item.gen > minGen)
+          return hit !== undefined && pool.isOnline(TARGET_DEVICE_ID) ? hit.gen : undefined
+        },
+        timeoutMs,
+        `peer version ${version} (gen > ${minGen})`,
+      ),
+    currentGen: () => pool.currentGen(TARGET_DEVICE_ID) ?? 0,
+    disconnectAndReconnect: () => {
+      pool.disconnectPeer(TARGET_DEVICE_ID)
+      pool.nudgeReconnect()
+    },
+    close: () => {
+      pool.close()
+      ctrlWs.close()
+    },
+  }
+  controller = ctrl
+
+  await ctrl.waitForVersion('1.0.0', 0, 15_000)
+  return ctrl
 }
 
-function installV2(artifact: FakeArtifact): void {
+function installV2(artifact: DirectReleaseArtifact): void {
   // 只登记制品；releases/2.0.0 必须由 updater 校验后解压产生。
-  gateway.setArtifact('2.0.0', artifact)
+  releaseServer!.setArtifact('2.0.0', artifact)
 }
 
-async function buildV2(version = '2.0.0'): Promise<FakeArtifact> {
+async function buildV2(version = '2.0.0', mainSource?: string): Promise<DirectReleaseArtifact> {
   return buildArtifact({
     version,
-    mainSource: normalReleaseMain({ version, tmuxSocket }),
+    mainSource: mainSource ?? normalReleaseMain({ version, tmuxSocket: tmuxSocket!, peerPort }),
     privateKeyPem,
   })
 }
 
-function sendUpdate(connection: FakeConnection, updateId: string, version = '2.0.0'): Promise<unknown> {
-  return connection.request('broker.update', { updateId, version })
+function sendDirectUpdate(ctrl: PeerController, updateId: string, version = '2.0.0'): Promise<unknown> {
+  return ctrl.request('broker.directUpdate', {
+    updateId,
+    version,
+    ...releaseServer!.urlsFor(version),
+  })
 }
 
 beforeAll(() => {
@@ -154,79 +285,74 @@ beforeAll(() => {
 
 beforeEach(() => {
   launcher = null
+  releaseServer = null
+  controller = null
+  root = undefined
+  controllerRoot = undefined
+  tmuxSocket = undefined
 })
 
 afterEach(async () => {
-  await launcher?.stop()
-  launcher = null
-  if (tmuxSocket !== undefined) await disposeTmuxServer(tmuxSocket)
-  if (gateway !== undefined) await gateway.stop()
-  let lingering: number[] = []
-  if (root !== undefined) {
-    await cleanupRootProcesses(root)
-    lingering = findLingeringRootPids(root)
-    rmSync(root, { recursive: true, force: true })
-  }
-  expect(lingering).toEqual([])
+  await teardownCase()
 })
 
 afterAll(() => {
   // 每个用例独立 root/socket；没有共享资源需要额外清理。
 })
 
-describe('broker updater (real launcher + real broker processes)', () => {
+describe('broker updater (real launcher + real Zero-Hub broker + Direct Release)', () => {
   it(
-    'v1→v2：progress 序列、exit75、v2 对账 succeeded、tmux 会话与 pid 不变',
+    'v1→v2：progress 序列、exit75、v2 对账 committed、tmux 会话与 pid 不变',
     async () => {
-      const connection = await setup()
+      const ctrl = await setup()
+      const v1Gen = ctrl.currentGen()
 
-      const created = await connection.request('session.create', {
+      const created = await ctrl.request('session.create', {
         kind: 'shell',
-        cwd: root,
+        cwd: root!,
         name: 'keep',
       })
       const sessionPid = created.session.pid
       expect(sessionPid).toBeGreaterThan(0)
 
       const marker = `MARKER-${Date.now()}`
-      sendKeys(tmuxSocket, 'keep', `echo ${marker}`)
-      await waitFor(() => capturePane(tmuxSocket, 'keep').includes(marker), 3_000, 'shell marker')
+      sendKeys(tmuxSocket!, 'keep', `echo ${marker}`)
+      await waitFor(() => capturePane(tmuxSocket!, 'keep').includes(marker), 3_000, 'shell marker')
 
       installV2(await buildV2())
 
       const updateId = 'upd-normal-1'
-      await sendUpdate(connection, updateId)
-      const switching = await connection.waitForEvent(
+      await sendDirectUpdate(ctrl, updateId)
+      const switching = await ctrl.waitForEvent(
         'update.progress',
-        event => (event.body as ProgressBody).phase === 'switching',
+        event => event.body.phase === 'switching',
         12_000,
       )
-      expect((switching.body as ProgressBody).updateId).toBe(updateId)
+      expect(switching.body.updateId).toBe(updateId)
 
-      const v2Connection = await waitForReceipt(gateway, '2.0.0', 'succeeded')
-      const phases = updateProgressPhases(connection, updateId)
+      await ctrl.waitForVersion('2.0.0', v1Gen)
+      const phases = updateProgressPhases(ctrl, updateId)
       expect(phases).toEqual(['downloading', 'verifying', 'draining', 'switching'])
 
-      const receipt = v2Connection.helloBodies.find(hello => hello.version === '2.0.0')?.update
-      expect(receipt?.updateId).toBe(updateId)
-      expect(receipt?.result).toBe('succeeded')
+      // Direct Release 顺序拉取 manifest → sig → tgz。
+      expect(releaseServer!.requests.map(r => r.path)).toEqual([
+        '/releases/2.0.0/manifest.json',
+        '/releases/2.0.0/manifest.sig',
+        '/releases/2.0.0/broker.tgz',
+      ])
 
-      // 先取 manifest 定版本；三个下载都带本机平台。
-      const localPlatform = normalizePlatform(process.platform, process.arch)
-      expect(localPlatform).toBeDefined()
-      expect(gateway.artifactRequests[0]?.path).toMatch(/\/manifest$/)
-      expect(gateway.artifactRequests.every(request => request.platform === localPlatform)).toBe(
-        true,
-      )
-      expect(gateway.artifactRequests.every(request => request.authorized)).toBe(true)
-
-      const sessions = await v2Connection.request('session.list', {})
+      const sessions = await ctrl.request('session.list', {})
       const kept = sessions.sessions.find(session => session.name === 'keep')
       expect(kept?.pid).toBe(sessionPid)
-      expect(capturePane(tmuxSocket, 'keep')).toContain(marker)
+      expect(capturePane(tmuxSocket!, 'keep')).toContain(marker)
 
-      await waitFor(() => readTxn(root)?.phase === 'committed', 5_000, 'txn committed')
-      expect(currentRef(root)).toBe('releases/2.0.0')
+      await waitFor(() => readTxn(root!)?.phase === 'committed', 5_000, 'txn committed')
+      expect(currentRef(root!)).toBe('releases/2.0.0')
+      expect(loadPendingUpdateReceipt(root!)?.receipt).toEqual({
+        updateId,
+        phase: 'committed',
+        result: 'succeeded',
+      })
     },
     40_000,
   )
@@ -234,46 +360,35 @@ describe('broker updater (real launcher + real broker processes)', () => {
   it(
     'drain：等待进行中 exec 结束，期间新 exec 返回 BROKER_UPDATING',
     async () => {
-      const connection = await setup({ drainMs: 5_000 })
+      const ctrl = await setup({ drainMs: 5_000 })
+      const v1Gen = ctrl.currentGen()
       installV2(await buildV2())
 
-      await connection.request('exec.start', { execId: 'work', cmd: 'sleep 1.2' })
+      await ctrl.request('exec.start', { execId: 'work', cmd: 'sleep 1.2' })
       const updateId = 'upd-drain-wait'
-      await sendUpdate(connection, updateId)
+      await sendDirectUpdate(ctrl, updateId)
 
-      await connection.waitForEvent(
-        'update.progress',
-        event => (event.body as ProgressBody).phase === 'draining',
-        12_000,
-      )
+      await ctrl.waitForEvent('update.progress', event => event.body.phase === 'draining', 12_000)
 
       await expect(
-        connection.request('exec.start', { execId: 'blocked', cmd: 'echo nope' }),
-      ).rejects.toThrow(/BROKER_UPDATING/)
+        ctrl.request('exec.start', { execId: 'blocked', cmd: 'echo nope' }),
+      ).rejects.toMatchObject({ code: 'BROKER_UPDATING' })
 
-      const exit = await connection.waitForEvent(
-        'exec.exit',
-        event => (event.body as { execId: string }).execId === 'work',
-        12_000,
-      )
-      expect((exit.body as { reason: string }).reason).toBe('exited')
+      const exit = await ctrl.waitForEvent('exec.exit', event => event.body.execId === 'work', 12_000)
+      expect(exit.body.reason).toBe('exited')
 
-      await connection.waitForEvent(
-        'update.progress',
-        event => (event.body as ProgressBody).phase === 'switching',
-        12_000,
-      )
-      await waitForReceipt(gateway, '2.0.0', 'succeeded')
+      await ctrl.waitForEvent('update.progress', event => event.body.phase === 'switching', 12_000)
+      await ctrl.waitForVersion('2.0.0', v1Gen)
+      await waitFor(() => readTxn(root!)?.phase === 'committed', 5_000, 'txn committed')
 
-      const events = connection.events
-      const exitIndex = events.findIndex(
-        event => event.op === 'exec.exit' && (event.body as { execId: string }).execId === 'work',
+      const exitIndex = ctrl.events.findIndex(
+        event => event.op === 'exec.exit' && event.body.execId === 'work',
       )
-      const switchIndex = events.findIndex(
+      const switchIndex = ctrl.events.findIndex(
         event =>
           event.op === 'update.progress' &&
-          (event.body as ProgressBody).phase === 'switching' &&
-          (event.body as ProgressBody).updateId === updateId,
+          event.body.phase === 'switching' &&
+          event.body.updateId === updateId,
       )
       expect(exitIndex).toBeGreaterThanOrEqual(0)
       expect(switchIndex).toBeGreaterThan(exitIndex)
@@ -284,11 +399,12 @@ describe('broker updater (real launcher + real broker processes)', () => {
   it(
     'drain 超时：进行中 exec 被杀后才切换',
     async () => {
-      const connection = await setup({ drainMs: 200 })
+      const ctrl = await setup({ drainMs: 200 })
+      const v1Gen = ctrl.currentGen()
       installV2(await buildV2())
 
-      const pgidFile = join(root, 'exec.pgid')
-      await connection.request('exec.start', {
+      const pgidFile = join(root!, 'exec.pgid')
+      await ctrl.request('exec.start', {
         execId: 'long',
         cmd: `echo $$ > ${shellQuote(pgidFile)}; exec sleep 30`,
       })
@@ -306,35 +422,29 @@ describe('broker updater (real launcher + real broker processes)', () => {
       )
 
       const startedAt = Date.now()
-      await sendUpdate(connection, 'upd-drain-timeout')
-      const exit = await connection.waitForEvent(
-        'exec.exit',
-        event => (event.body as { execId: string }).execId === 'long',
-        12_000,
-      )
-      expect((exit.body as { reason: string }).reason).toBe('killed')
+      await sendDirectUpdate(ctrl, 'upd-drain-timeout')
+      const exit = await ctrl.waitForEvent('exec.exit', event => event.body.execId === 'long', 12_000)
+      expect(exit.body.reason).toBe('killed')
       await waitFor(() => !isProcessGroupAlive(pgid), 3_000, 'killed exec group gone')
 
-      await connection.waitForEvent(
-        'update.progress',
-        event => (event.body as ProgressBody).phase === 'switching',
-        15_000,
-      )
+      await ctrl.waitForEvent('update.progress', event => event.body.phase === 'switching', 15_000)
       // exec sleep 30 应因 200ms drain 超时被杀后迅速切换，而非等到 30s 结束；放宽上限以抗 CI 2 核抖动。
       expect(Date.now() - startedAt).toBeLessThan(15_000)
-      await waitForReceipt(gateway, '2.0.0', 'succeeded')
+      await ctrl.waitForVersion('2.0.0', v1Gen)
+      await waitFor(() => readTxn(root!)?.phase === 'committed', 5_000, 'txn committed')
     },
     60_000,
   )
 
   it(
-    'drain 中断线：exec 立即被杀，升级继续完成，v2 hello 对账 succeeded',
+    'drain 中断线：exec 立即被杀，升级继续完成，v2 上线并 committed',
     async () => {
-      const connection = await setup({ drainMs: 10_000 })
+      const ctrl = await setup({ drainMs: 10_000 })
+      const v1Gen = ctrl.currentGen()
       installV2(await buildV2())
 
-      const pgidFile = join(root, 'exec.pgid')
-      await connection.request('exec.start', {
+      const pgidFile = join(root!, 'exec.pgid')
+      await ctrl.request('exec.start', {
         execId: 'disconnect',
         cmd: `echo $$ > ${shellQuote(pgidFile)}; exec sleep 30`,
       })
@@ -351,20 +461,15 @@ describe('broker updater (real launcher + real broker processes)', () => {
         'exec pgid',
       )
 
-      await sendUpdate(connection, 'upd-disconnect')
-      await connection.waitForEvent(
-        'update.progress',
-        event => (event.body as ProgressBody).phase === 'draining',
-        12_000,
-      )
+      await sendDirectUpdate(ctrl, 'upd-disconnect')
+      await ctrl.waitForEvent('update.progress', event => event.body.phase === 'draining', 12_000)
 
-      connection.terminate()
+      ctrl.disconnectAndReconnect()
       await waitFor(() => !isProcessGroupAlive(pgid), 3_000, 'exec killed on disconnect')
 
-      const v2Connection = await waitForReceipt(gateway, '2.0.0', 'succeeded', 25_000)
-      expect(v2Connection.helloBodies.find(hello => hello.version === '2.0.0')?.update?.updateId).toBe(
-        'upd-disconnect',
-      )
+      await ctrl.waitForVersion('2.0.0', v1Gen, 25_000)
+      await waitFor(() => readTxn(root!)?.phase === 'committed', 5_000, 'txn committed')
+      expect(loadPendingUpdateReceipt(root!)?.receipt?.updateId).toBe('upd-disconnect')
     },
     40_000,
   )
@@ -372,21 +477,19 @@ describe('broker updater (real launcher + real broker processes)', () => {
   it(
     '幂等/并发：同 updateId 重复 ack，不同 updateId 返回 CONFLICT',
     async () => {
-      const connection = await setup({ drainMs: 5_000 })
+      const ctrl = await setup({ drainMs: 5_000 })
+      const v1Gen = ctrl.currentGen()
       installV2(await buildV2())
 
-      await connection.request('exec.start', { execId: 'hold', cmd: 'sleep 1.5' })
-      await sendUpdate(connection, 'upd-idem')
-      await connection.waitForEvent(
-        'update.progress',
-        event => (event.body as ProgressBody).phase === 'draining',
-        12_000,
-      )
+      await ctrl.request('exec.start', { execId: 'hold', cmd: 'sleep 1.5' })
+      await sendDirectUpdate(ctrl, 'upd-idem')
+      await ctrl.waitForEvent('update.progress', event => event.body.phase === 'draining', 12_000)
 
-      await expect(sendUpdate(connection, 'upd-idem')).resolves.toEqual({})
-      await expect(sendUpdate(connection, 'upd-other')).rejects.toThrow(/CONFLICT/)
+      await expect(sendDirectUpdate(ctrl, 'upd-idem')).resolves.toEqual({})
+      await expect(sendDirectUpdate(ctrl, 'upd-other')).rejects.toMatchObject({ code: 'CONFLICT' })
 
-      await waitForReceipt(gateway, '2.0.0', 'succeeded')
+      await ctrl.waitForVersion('2.0.0', v1Gen)
+      await waitFor(() => readTxn(root!)?.phase === 'committed', 5_000, 'txn committed')
     },
     40_000,
   )
@@ -394,20 +497,22 @@ describe('broker updater (real launcher + real broker processes)', () => {
   it(
     '失败：签名错/摘要不符/含 ../x 的制品都被拒，releases 无残留、current 未变、broker 继续服务',
     async () => {
+      const localPlatform = normalizePlatform(process.platform, process.arch) ?? 'linux-x64'
+      const wrongPlatform = localPlatform === 'darwin-arm64' ? 'linux-x64' : 'darwin-arm64'
       const cases: Array<{
         name: string
         detail: RegExp
-        artifact: () => FakeArtifact | Promise<FakeArtifact>
+        artifact: () => DirectReleaseArtifact | Promise<DirectReleaseArtifact>
       }> = [
         {
           name: 'bad signature',
           detail: /BAD_SIGNATURE/,
           artifact: async () => {
-            const other = await generateSigningKey(join(root, 'state', 'other-signing.key'))
+            const other = await generateSigningKey(join(root!, 'state', 'other-signing.key'))
             const otherPem = readFileSync(other.keyPath, 'utf8')
             return buildArtifact({
               version: '2.0.0',
-              mainSource: normalReleaseMain({ version: '2.0.0', tmuxSocket }),
+              mainSource: normalReleaseMain({ version: '2.0.0', tmuxSocket: tmuxSocket!, peerPort }),
               privateKeyPem: otherPem,
             })
           },
@@ -418,7 +523,7 @@ describe('broker updater (real launcher + real broker processes)', () => {
           artifact: () =>
             buildArtifact({
               version: '2.0.0',
-              mainSource: normalReleaseMain({ version: '2.0.0', tmuxSocket }),
+              mainSource: normalReleaseMain({ version: '2.0.0', tmuxSocket: tmuxSocket!, peerPort }),
               privateKeyPem,
               manifestSha256: '0'.repeat(64),
             }),
@@ -430,13 +535,13 @@ describe('broker updater (real launcher + real broker processes)', () => {
         },
         {
           name: 'platform mismatch',
-          detail: /platform darwin-arm64 does not match local platform/,
+          detail: new RegExp(`platform ${wrongPlatform} does not match local platform`),
           artifact: () =>
             buildArtifact({
               version: '2.0.0',
-              mainSource: normalReleaseMain({ version: '2.0.0', tmuxSocket }),
+              mainSource: normalReleaseMain({ version: '2.0.0', tmuxSocket: tmuxSocket!, peerPort }),
               privateKeyPem,
-              platform: 'darwin-arm64',
+              platform: wrongPlatform,
             }),
         },
         {
@@ -445,7 +550,7 @@ describe('broker updater (real launcher + real broker processes)', () => {
           artifact: () =>
             buildArtifact({
               version: '2.0.0',
-              mainSource: normalReleaseMain({ version: '2.0.0', tmuxSocket }),
+              mainSource: normalReleaseMain({ version: '2.0.0', tmuxSocket: tmuxSocket!, peerPort }),
               privateKeyPem,
               name: '@starhive/gateway',
             }),
@@ -453,77 +558,62 @@ describe('broker updater (real launcher + real broker processes)', () => {
       ]
 
       for (const testCase of cases) {
-        const connection = await setup()
+        const ctrl = await setup()
         installV2(await testCase.artifact())
 
         const updateId = `upd-fail-${testCase.name.replace(/\s+/g, '-')}`
-        await sendUpdate(connection, updateId)
-        const failed = await connection.waitForEvent(
+        await sendDirectUpdate(ctrl, updateId)
+        const failed = await ctrl.waitForEvent(
           'update.failed',
-          event => (event.body as FailedBody).updateId === updateId,
+          event => event.body.updateId === updateId,
           12_000,
         )
-        const body = failed.body as FailedBody
-        expect(body.phase).toBe('verifying')
-        expect(body.detail).toMatch(testCase.detail)
+        expect(failed.body.phase).toBe('verifying')
+        expect(failed.body.detail).toMatch(testCase.detail)
 
-        expect(readReleases(root)).toEqual(['1.0.0'])
-        expect(currentRef(root)).toBe('releases/1.0.0')
-        expect(readTxn(root)).toBeNull()
+        expect(readReleases(root!)).toEqual(['1.0.0'])
+        expect(currentRef(root!)).toBe('releases/1.0.0')
+        expect(readTxn(root!)).toBeNull()
 
         // 失败后恢复服务：新 exec 正常执行。
-        await connection.request('exec.start', { execId: 'alive', cmd: 'echo still-alive' })
-        await connection.waitForEvent(
+        await ctrl.request('exec.start', { execId: 'alive', cmd: 'echo still-alive' })
+        await ctrl.waitForEvent(
           'exec.output',
-          event =>
-            (event.body as { execId: string }).execId === 'alive' &&
-            (event.body as { data: string }).data.includes('still-alive'),
+          event => event.body.execId === 'alive' && event.body.data.includes('still-alive'),
           5_000,
         )
 
-        await launcher?.stop()
-        launcher = null
-        await disposeTmuxServer(tmuxSocket)
-        await gateway.stop()
-        await cleanupRootProcesses(root)
-        expect(findLingeringRootPids(root)).toEqual([])
-        rmSync(root, { recursive: true, force: true })
+        await teardownCase()
       }
     },
     60_000,
   )
 
   it(
-    '回滚：v2 收到 PROTOCOL_UNSUPPORTED 不 ready，launcher 回滚，v1 hello 对账 rolled_back',
+    '回滚：v2 启动后未上报 ready，launcher 超时回滚，v1 重新上线且对账 rolled_back',
     async () => {
-      const connection = await setup()
-      gateway.helloHandler = (hello, attempt) =>
-        hello.version === '2.0.0'
-          ? { ok: false, error: { code: 'PROTOCOL_UNSUPPORTED', message: 'protocol out of range' } }
-          : { ok: true, response: { connGen: attempt, config: gateway.helloConfig } }
+      const ctrl = await setup({ confirmMs: 1_500 })
+      const v1Gen = ctrl.currentGen()
 
-      installV2(await buildV2())
+      installV2(await buildV2('2.0.0', hangingReleaseMain()))
       const updateId = 'upd-rollback'
-      await sendUpdate(connection, updateId)
-
-      const v2Connection = await waitForHello(
-        gateway,
-        hello => hello.version === '2.0.0',
-        '2.0.0 hello attempt',
-      )
-      expect(v2Connection.helloBodies[0]?.version).toBe('2.0.0')
-
-      const rolledBack = await waitForReceipt(gateway, '1.0.0', 'rolled_back', 25_000)
-      const receipt = rolledBack.helloBodies.find(hello => hello.update?.result === 'rolled_back')
-        ?.update
-      expect(receipt).toEqual({ updateId, phase: 'rolled_back', result: 'rolled_back' })
+      await sendDirectUpdate(ctrl, updateId)
+      await ctrl.waitForEvent('update.progress', event => event.body.phase === 'switching', 12_000)
 
       await waitFor(
-        () => readTxn(root)?.phase === 'rolled_back',
-        5_000,
+        () => readTxn(root!)?.phase === 'rolled_back',
+        12_000,
         'launcher wrote rolled_back',
       )
-      expect(currentRef(root)).toBe('releases/1.0.0')
+      expect(currentRef(root!)).toBe('releases/1.0.0')
+      expect(loadPendingUpdateReceipt(root!)?.receipt).toEqual({
+        updateId,
+        phase: 'rolled_back',
+        result: 'rolled_back',
+      })
+
+      await ctrl.waitForVersion('1.0.0', v1Gen, 15_000)
+      await expect(ctrl.request('session.list', {})).resolves.toMatchObject({ sessions: [] })
     },
     60_000,
   )

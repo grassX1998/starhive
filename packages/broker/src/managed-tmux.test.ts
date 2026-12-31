@@ -5,11 +5,9 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { enrollDevice } from './enroll.js'
-import { FakeGateway } from './fake-gateway.js'
-import { createBroker, type Broker } from './index.js'
 import { silentLogger, type Logger } from './log.js'
 import { parseCliArgs } from './main.js'
+import { createZeroHubTestNode, type ZeroHubTestNode } from './test/zeroHubTestHarness.js'
 import {
   disposeTmuxServer,
   startExternalTmuxServer,
@@ -22,37 +20,31 @@ import {
 import { createTmuxManager } from './tmux.js'
 
 interface Context {
-  gateway: FakeGateway
   root: string
   socket: string
   workDir: string
   confPath: string
 }
 
-const gateways: FakeGateway[] = []
 const roots: string[] = []
 const sockets: string[] = []
-const brokers: Broker[] = []
+const nodes: ZeroHubTestNode[] = []
 
 async function setup(): Promise<Context> {
-  const gateway = new FakeGateway()
-  gateways.push(gateway)
-  const url = await gateway.start()
   const root = await mkdtemp(join(tmpdir(), 'starhive-broker-managed-'))
   roots.push(root)
   const socket = uniqueTmuxSocket('sh2managed')
   sockets.push(socket)
-  await enrollDevice({ gatewayUrl: url, token: gateway.token, root })
   const workDir = await mkdtemp(join(tmpdir(), 'starhive-broker-managed-cwd-'))
   roots.push(workDir)
   const confPath = join(workDir, 'tmux.conf')
   await writeManagedTmuxConf(confPath)
-  return { gateway, root, socket, workDir, confPath }
+  return { root, socket, workDir, confPath }
 }
 
-function track(broker: Broker): Broker {
-  brokers.push(broker)
-  return broker
+function track(node: ZeroHubTestNode): ZeroHubTestNode {
+  nodes.push(node)
+  return node
 }
 
 function recordingLogger(messages: string[]): Logger {
@@ -68,9 +60,8 @@ function recordingLogger(messages: string[]): Logger {
 }
 
 afterEach(async () => {
-  for (const broker of brokers.splice(0)) await broker.stop().catch(() => undefined)
+  for (const node of nodes.splice(0)) await node.stop().catch(() => undefined)
   for (const socket of sockets.splice(0)) await disposeTmuxServer(socket)
-  for (const gateway of gateways.splice(0)) await gateway.stop().catch(() => undefined)
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 
@@ -118,28 +109,25 @@ describe('tmux 托管模式（-N）', () => {
   })
 
   it('外部 server 恢复后可创建会话；重启 broker 后会话与 server pid 不变', async () => {
-    const context = await setup()
-    const { gateway, root, socket, workDir, confPath } = context
+    const { root, socket, workDir, confPath } = await setup()
     const messages: string[] = []
 
     const baseOptions = {
       root,
+      home: workDir,
       tmuxSocket: socket,
       tmuxManaged: true,
-      toolsDetector: async () => ({ codex: false }),
       timeouts: {
-        reconnectMinMs: 50,
-        reconnectMaxMs: 200,
         requestTimeoutMs: 2_000,
         tmuxProbeMinMs: 50,
         tmuxProbeMaxMs: 200,
       },
     } as const
 
-    const broker = track(createBroker({ ...baseOptions, logger: recordingLogger(messages) }))
-    await broker.start()
-    const connection = await gateway.waitForConnection(0, 5_000)
-    await connection.waitForHello(5_000)
+    const node = track(
+      await createZeroHubTestNode({ ...baseOptions, logger: recordingLogger(messages) }),
+    )
+    const connection = node.peer
 
     // server 不在：list 空、create/term.open 都是 BAD_REQUEST 人话错误。
     expect(await connection.request('session.list', {})).toEqual({ sessions: [] })
@@ -175,13 +163,10 @@ describe('tmux 托管模式（-N）', () => {
     const serverPid = await tmuxServerPid(socket)
 
     // 模拟 broker 进程重启：停掉客户端，再起一个连同一 root/socket。
-    await broker.stop()
-    const broker2 = track(createBroker({ ...baseOptions, logger: silentLogger }))
-    await broker2.start()
-    const connection2 = await gateway.waitForConnection(1, 5_000)
-    await connection2.waitForHello(5_000)
+    await node.stop()
+    const node2 = track(await createZeroHubTestNode({ ...baseOptions, logger: silentLogger }))
 
-    const listed = await connection2.request('session.list', {})
+    const listed = await node2.peer.request('session.list', {})
     const persisted = listed.sessions.find(session => session.name === 'persist')
     expect(persisted).toBeDefined()
     expect(persisted?.pid).toBe(sessionPid)

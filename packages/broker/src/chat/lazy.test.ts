@@ -8,12 +8,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { BROKER_FEATURES, type ChatStreamEvent } from '@starhive/protocol'
 
-import { enrollDevice } from '../enroll.js'
-import { FakeGateway } from '../fake-gateway.js'
 import { gatewayRequest } from '../http.js'
-import { createBroker, type Broker } from '../index.js'
 import { silentLogger } from '../log.js'
-import { delay, disposeTmuxServer, uniqueTmuxSocket, waitFor } from '../test-helpers.js'
+import { createZeroHubTestNode, type ZeroHubTestNode } from '../test/zeroHubTestHarness.js'
+import { delay, waitFor } from '../test-helpers.js'
 import { startAgentHost, type AgentHostHandle } from './agent-host.js'
 import { AsyncQueue } from './async-queue.js'
 import type {
@@ -199,9 +197,7 @@ class RichLazyAdapter implements EngineAdapter {
 
 const dirs: string[] = []
 const managers: ChatManager[] = []
-const brokers: Broker[] = []
-const gateways: FakeGateway[] = []
-const tmuxSockets: string[] = []
+const nodes: ZeroHubTestNode[] = []
 const launchers: LazyStubLauncher[] = []
 
 async function tempRoot(prefix = 'starhive-lazy-'): Promise<string> {
@@ -215,10 +211,8 @@ afterEach(async () => {
     for (const host of l.hosts.values()) host.hardStop()
     l.hosts.clear()
   }
-  for (const b of brokers.splice(0)) await b.stop().catch(() => undefined)
+  for (const n of nodes.splice(0)) await n.dispose()
   for (const m of managers.splice(0)) await m.stop().catch(() => undefined)
-  for (const g of gateways.splice(0)) await g.stop().catch(() => undefined)
-  for (const s of tmuxSockets.splice(0)) disposeTmuxServer(s)
   for (const d of dirs.splice(0)) {
     await rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
@@ -457,37 +451,23 @@ describe('chat.lazy.v1 host buffering, blob offloading & history compaction', ()
     expect(BROKER_FEATURES).toContain('chat.lazy.v1')
   })
 
-  it('negotiates chat.lazy.v1 with gateway and delivers reasoning_start and blob refs without unsupported_event gap', async () => {
-    const gw = new FakeGateway({ features: [...BROKER_FEATURES] })
-    gateways.push(gw)
-    const gwUrl = await gw.start()
-    const root = await tempRoot('starhive-lazy-on-root-')
-    const home = await tempRoot('starhive-lazy-on-home-')
-    const tmux = uniqueTmuxSocket('sh2lazyon')
-    tmuxSockets.push(tmux)
-    await enrollDevice({ gatewayUrl: gwUrl, token: gw.token, root })
+  it('negotiates chat.lazy.v1 in Zero-Hub and delivers reasoning_start and blob refs without unsupported_event gap', async () => {
     const launcher = new LazyStubLauncher(() => new RichLazyAdapter())
     launchers.push(launcher)
-    const broker = createBroker({
-      root,
-      home,
-      tmuxSocket: tmux,
-      logger: silentLogger,
-      toolsDetector: async () => ({ codex: false, opencode: false }),
-      tailnetDetector: async () => null,
+    const node = await createZeroHubTestNode({
+      prefix: 'starhive-lazy-on-',
       chatSupported: true,
       chat: { runtimeProvider, launcher },
     })
-    brokers.push(broker)
-    await broker.start()
-    const conn = await waitFor(() => gw.connections[0], 3000, 'fake gateway connection')
-    await waitFor(() => (conn.helloBodies.length > 0 ? true : undefined), 3000, 'broker hello')
-    expect(gw.featureRequests[0]).toContain('chat.lazy.v1')
+    nodes.push(node)
+    expect(node.client.negotiatedFeatures).toContain('chat.lazy.v1')
+    const conn = node.peer
 
     const created = (await conn.request('chat.create', {
       engine: 'dsh',
-      cwd: home,
+      cwd: node.home,
     })) as { chatId: string }
+    await conn.request('chat.subscribe', { chatId: created.chatId, fromSeq: 0 })
     await conn.request('chat.send', { chatId: created.chatId, text: 'hello' })
     await waitFor(
       () =>
@@ -498,7 +478,7 @@ describe('chat.lazy.v1 host buffering, blob offloading & history compaction', ()
             (ev.body as any)?.event?.state === 'idle',
         ) || undefined,
       3000,
-      'lazy gateway turn idle',
+      'lazy peer turn idle',
     )
     const chatEvents = conn.events
       .filter(ev => ev.op === 'chat.event')
