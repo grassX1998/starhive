@@ -8,6 +8,8 @@ import type {
 } from '@starhive/protocol'
 import type { HostControlEvent } from './eventBus.js'
 
+const MAX_REPORTED_DECISION_KEYS = 32
+
 export interface TrackedRemoteTask {
   deviceId: string
   deviceHostname?: string
@@ -24,6 +26,63 @@ export interface TrackedRemoteTask {
   lastTurnState?: string
   lastError?: string
   lastRemoteSignature?: string
+  /** 已上报过 task.decision_needed 的未决决策去重键（`${kind}:${requestId}`），跨重连/热重启防重复唤醒。 */
+  reportedDecisionKeys?: string[]
+}
+
+export function decisionKey(kind: 'question' | 'approval', requestId: string): string {
+  return `${kind}:${requestId}`
+}
+
+function normalizeReportedDecisionKeys(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (typeof item === 'string' && item.length > 0 && item.length <= 256) seen.add(item)
+  }
+  const list = [...seen]
+  return list.length === 0 ? undefined : list.slice(-MAX_REPORTED_DECISION_KEYS)
+}
+
+export function markDecisionReported(entry: TrackedRemoteTask, key: string): boolean {
+  const list = entry.reportedDecisionKeys ?? []
+  if (list.includes(key)) return false
+  entry.reportedDecisionKeys = [...list, key].slice(-MAX_REPORTED_DECISION_KEYS)
+  return true
+}
+
+export function clearDecisionReported(entry: TrackedRemoteTask, key: string): boolean {
+  const list = entry.reportedDecisionKeys
+  if (list === undefined || !list.includes(key)) return false
+  const next = list.filter(k => k !== key)
+  if (next.length === 0) delete entry.reportedDecisionKeys
+  else entry.reportedDecisionKeys = next
+  return true
+}
+
+export function pruneReportedDecisions(
+  entry: TrackedRemoteTask,
+  activeKeys: ReadonlySet<string> | undefined,
+): boolean {
+  const list = entry.reportedDecisionKeys
+  if (list === undefined || list.length === 0) return false
+  const next = activeKeys === undefined ? [] : list.filter(k => activeKeys.has(k))
+  if (next.length === list.length) return false
+  if (next.length === 0) delete entry.reportedDecisionKeys
+  else entry.reportedDecisionKeys = next
+  return true
+}
+
+export function buildActiveDecisionKeysByChat(
+  decisions: readonly HostAgentPendingDecision[],
+): Map<string, Set<string>> {
+  const map = new Map<string, Set<string>>()
+  for (const dec of decisions) {
+    const set = map.get(dec.chatId) ?? new Set<string>()
+    set.add(decisionKey(dec.kind, dec.requestId))
+    map.set(dec.chatId, set)
+  }
+  return map
 }
 
 function asNonEmptyString(val: unknown): string | undefined {
@@ -50,6 +109,7 @@ export function parseTrackedRemoteTask(raw: unknown, nowIso: string): TrackedRem
   const taskKind = asTaskKind(rec.taskKind)
   const managedMissionId = asNonEmptyString(rec.managedMissionId)
   const ownerPlanChatId = asNonEmptyString(rec.ownerPlanChatId)
+  const reportedDecisionKeys = normalizeReportedDecisionKeys(rec.reportedDecisionKeys)
   return {
     deviceId: rec.deviceId,
     ...(typeof rec.deviceHostname === 'string' ? { deviceHostname: rec.deviceHostname } : {}),
@@ -66,6 +126,7 @@ export function parseTrackedRemoteTask(raw: unknown, nowIso: string): TrackedRem
     ...(typeof rec.lastTurnState === 'string' ? { lastTurnState: rec.lastTurnState } : {}),
     ...(typeof rec.lastError === 'string' ? { lastError: rec.lastError } : {}),
     ...(typeof rec.lastRemoteSignature === 'string' ? { lastRemoteSignature: rec.lastRemoteSignature } : {}),
+    ...(reportedDecisionKeys !== undefined ? { reportedDecisionKeys } : {}),
   }
 }
 
@@ -218,6 +279,14 @@ export function translateRemoteChatControlEvent(
   at: string,
 ): { event?: HostControlEvent; shouldSave: boolean; invalidateOwnerBoard?: boolean } {
   const ev = body.event
+  if (ev.type === 'question_res' || ev.type === 'approval_res') {
+    const key = decisionKey(ev.type === 'approval_res' ? 'approval' : 'question', ev.requestId)
+    if (clearDecisionReported(entry, key)) {
+      entry.updatedAt = at
+      return { shouldSave: true }
+    }
+    return { shouldSave: false }
+  }
   if (ev.type !== 'turn_state' && ev.type !== 'error' && ev.type !== 'question_req' && ev.type !== 'approval_req') {
     return { shouldSave: false }
   }
@@ -241,9 +310,12 @@ export function translateRemoteChatControlEvent(
     at,
   }
   if (ev.type === 'question_req') {
+    if (!markDecisionReported(entry, decisionKey('question', ev.requestId))) {
+      return { shouldSave: false }
+    }
     const qText = ev.questions[0]?.question ?? '子任务提出了一个问题'
     return {
-      shouldSave: false,
+      shouldSave: true,
       event: {
         ...base,
         source: 'task.decision_needed',
@@ -254,8 +326,11 @@ export function translateRemoteChatControlEvent(
     }
   }
   if (ev.type === 'approval_req') {
+    if (!markDecisionReported(entry, decisionKey('approval', ev.requestId))) {
+      return { shouldSave: false }
+    }
     return {
-      shouldSave: false,
+      shouldSave: true,
       event: {
         ...base,
         source: 'task.decision_needed',

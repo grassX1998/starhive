@@ -148,6 +148,26 @@ export function compactDeviceOverviewForTool(
   }
 }
 
+/** 将集群节点概览投影为 overview 快照专用紧凑视图（复用 compactDeviceOverviewForTool 去重 metrics 明细，并省略可经 list_devices 按需拉取的 os/arch/tailnet/engines）。 */
+export function compactDeviceForOverviewSnapshot(
+  device: HostAgentDeviceOverview,
+): Record<string, unknown> {
+  const compact = compactDeviceOverviewForTool(device, false)
+  return {
+    deviceId: compact.deviceId,
+    hostname: compact.hostname,
+    ...(compact.isSelf === true ? { isSelf: true } : {}),
+    online: compact.online,
+    role: compact.role,
+    canDispatch: compact.canDispatch,
+    ...(compact.supportsRemoteHost === false ? { supportsRemoteHost: false } : {}),
+    managedProjectsCount: compact.managedProjectsCount,
+    activeTasksCount: compact.activeTasksCount,
+    blockedDecisionsCount: compact.blockedDecisionsCount,
+    ...(compact.metricsSummary !== undefined ? { metricsSummary: compact.metricsSummary } : {}),
+  }
+}
+
 /** 将 get_state_snapshot 载荷序列化为紧凑 JSON 并收敛至 <= 6,000 字符。 */
 export function serializeStateSnapshotCompact(payload: unknown): string {
   const full = JSON.stringify(payload)
@@ -218,10 +238,10 @@ export function buildHostControlTools(
           return {
             text: serializeStateSnapshotCompact({
               generatedAt: board.generatedAt,
-              projectOverviews: board.projectOverviews ?? [],
-              clusterDevices: board.clusterDevices ?? [],
               activeTasksCount: board.activeTasks.length,
               pendingDecisionsCount: board.pendingDecisions.length,
+              projectOverviews: board.projectOverviews ?? [],
+              clusterDevices: (board.clusterDevices ?? []).map(compactDeviceForOverviewSnapshot),
               pendingTaskConfirmations: board.pendingTaskConfirmations ?? [],
               recentAutoArchived: board.recentAutoArchived ?? [],
               archiveDigests,

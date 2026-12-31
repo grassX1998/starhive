@@ -17,12 +17,16 @@ import { buildRemoteStalledControlEvent, type HostControlEvent } from './eventBu
 import type { HostRemoteCluster, HostRemotePeerPool } from './remoteCluster.js'
 import {
   applyReconcileDigestTransition,
+  buildActiveDecisionKeysByChat,
   buildMissedArchivedControlEvent,
   buildOfflineFallbackDigest,
   buildReconcileDecisionControlEvent,
   collectLinkedOwnerRemoteIds,
   createTrackedEntryFromDigest,
+  decisionKey,
+  markDecisionReported,
   parseTrackedRemoteTask,
+  pruneReportedDecisions,
   syncTrackedEntryFromDigest,
   translateRemoteChatControlEvent,
   translateRemoteStatusControlEvent,
@@ -423,13 +427,23 @@ export class RemoteTaskTracker {
       if (linked.dirty) dirty = true
       allDecisions.push(...linked.extraDecisions)
 
+      const activeDecisionKeysByChat = buildActiveDecisionKeysByChat(allDecisions)
+      for (const entry of peerEntries) {
+        const current = this.tracked.get(trackKey(deviceId, entry.chatId))
+        if (current !== undefined && pruneReportedDecisions(current, activeDecisionKeysByChat.get(current.chatId))) {
+          dirty = true
+        }
+      }
+
       const seenDec = new Set<string>()
       for (const dec of allDecisions) {
         const entry = this.tracked.get(trackKey(deviceId, dec.chatId))
         if (entry === undefined) continue
-        const decKey = `${dec.chatId}\u0000${dec.requestId}`
+        const decKey = `${dec.chatId}\u0000${dec.kind}\u0000${dec.requestId}`
         if (seenDec.has(decKey)) continue
         seenDec.add(decKey)
+        if (!markDecisionReported(entry, decisionKey(dec.kind, dec.requestId))) continue
+        dirty = true
         this.emitEntryControlEvent(entry, buildReconcileDecisionControlEvent(deviceId, hostLabel, dec, nowIso))
       }
 
@@ -539,13 +553,8 @@ export class RemoteTaskTracker {
               entry.lastTurnState = task.turnState
               dirty = true
               this.deps.onControlEvent({
-                scope: { kind: 'device' },
-                projectPath: entry.projectPath,
-                chatId: entry.chatId,
-                taskTitle: entry.title,
-                deviceId,
-                deviceHostname: hostname,
-                source: 'task.completed',
+                scope: { kind: 'device' }, projectPath: entry.projectPath, chatId: entry.chatId, taskTitle: entry.title,
+                deviceId, deviceHostname: hostname, source: 'task.completed',
                 summary: `[${hostname}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 已进入 ${task.turnState}（状态板对账发现）`,
                 dedupeKey: `rem-board-end:${deviceId}:${entry.chatId}:${task.updatedAt}`,
                 at: nowIso,
@@ -554,12 +563,7 @@ export class RemoteTaskTracker {
               entry.lastTurnState = 'running'
               dirty = true
             }
-            activeTasks.push({
-              ...task,
-              deviceId,
-              deviceHostname: hostname,
-              isRemote: true,
-            })
+            activeTasks.push({ ...task, deviceId, deviceHostname: hostname, isRemote: true })
           }
 
           // 自动双向发现已追踪 owner 任务在远端新孵化/绑定的 Mission 或来源 Plan，同批纳入追踪与板面
@@ -585,11 +589,19 @@ export class RemoteTaskTracker {
           }
           deviceDecisions.push(...linked.extraDecisions)
 
+          const activeDecisionKeysByChat = buildActiveDecisionKeysByChat(deviceDecisions)
+          for (const chatId of activeIds) {
+            const entry = this.tracked.get(trackKey(deviceId, chatId))
+            if (entry !== undefined && pruneReportedDecisions(entry, activeDecisionKeysByChat.get(chatId))) {
+              dirty = true
+            }
+          }
+
           const seenDecisionKey = new Set<string>()
           for (const dec of deviceDecisions) {
             const entry = this.tracked.get(trackKey(deviceId, dec.chatId))
             if (entry === undefined || entry.relation !== 'owner') continue
-            const decKey = `${dec.chatId}\u0000${dec.requestId}`
+            const decKey = `${dec.chatId}\u0000${dec.kind}\u0000${dec.requestId}`
             if (seenDecisionKey.has(decKey)) continue
             seenDecisionKey.add(decKey)
             pendingDecisions.push({
