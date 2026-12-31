@@ -365,7 +365,7 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
         const terminalPhase = cancelling ? 'cancelled' : 'failed'
         setErrorMsg(message)
         setProgress(current =>
-          buildFailedTaskSetupProgress(current, opId, terminalPhase, fetchRemote, message),
+          buildFailedTaskSetupProgress(current, deviceId, opId, terminalPhase, fetchRemote, message),
         )
       }
     } finally {

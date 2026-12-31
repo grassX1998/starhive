@@ -45,6 +45,37 @@ export type AuthPrincipal = z.infer<typeof authPrincipalSchema>
 export const clientModeSchema = z.enum(['paired', 'unpaired', 'attached'])
 export type ClientMode = z.infer<typeof clientModeSchema>
 
+/** gateway 启用 TLS 时下发的证书信息（GET /api/gateway）。 */
+export const gatewayTlsInfoSchema = z.object({
+  caFingerprint: nonEmptyStringSchema,
+  serverPin: nonEmptyStringSchema,
+  caUrl: nonEmptyStringSchema,
+})
+
+export type GatewayTlsInfo = z.infer<typeof gatewayTlsInfoSchema>
+
+export const gatewayTailnetEntrySchema = z.object({
+  name: nonEmptyStringSchema,
+  label: nonEmptyStringSchema,
+})
+
+export type GatewayTailnetEntry = z.infer<typeof gatewayTailnetEntrySchema>
+
+export const gatewayTailnetInfoSchema = z.object({
+  entries: z.array(gatewayTailnetEntrySchema),
+})
+
+export type GatewayTailnetInfo = z.infer<typeof gatewayTailnetInfoSchema>
+
+export const gatewayWorkspaceInfoSchema = z.object({
+  workspaceId: workspaceIdSchema,
+  deviceId: nonEmptyStringSchema,
+  role: workspaceRoleSchema,
+  canWrite: z.boolean(),
+})
+
+export type GatewayWorkspaceInfo = z.infer<typeof gatewayWorkspaceInfoSchema>
+
 /** GET /api/gateway：gateway 当前运行版本与可用更新（管理员）。 */
 export const gatewayInfoResponseSchema = z.object({
   version: nonEmptyStringSchema,
@@ -52,33 +83,11 @@ export const gatewayInfoResponseSchema = z.object({
   startedAt: timestampSchema,
   updateAvailable: updateAvailableSchema.optional(),
   /** 启用 TLS 时：CA 证书 sha256 指纹（DER，hex）与服务器公钥钉扎值（curl --pinnedpubkey 格式 sha256//base64）。 */
-  tls: z
-    .object({
-      caFingerprint: nonEmptyStringSchema,
-      serverPin: nonEmptyStringSchema,
-      caUrl: nonEmptyStringSchema,
-    })
-    .optional(),
+  tls: gatewayTlsInfoSchema.optional(),
   /** 配置 tailnet 时下发的可用入口列表（供 Web「添加设备」切换入口）。 */
-  tailnet: z
-    .object({
-      entries: z.array(
-        z.object({
-          name: nonEmptyStringSchema,
-          label: nonEmptyStringSchema,
-        }),
-      ),
-    })
-    .optional(),
+  tailnet: gatewayTailnetInfoSchema.optional(),
   /** Zero-Hub Workspace 运行时身份与管理权限（用于前端区分管理角色与普通工作节点）。 */
-  workspace: z
-    .object({
-      workspaceId: workspaceIdSchema,
-      deviceId: nonEmptyStringSchema,
-      role: workspaceRoleSchema,
-      canWrite: z.boolean(),
-    })
-    .optional(),
+  workspace: gatewayWorkspaceInfoSchema.optional(),
   /** 当前会话认证主体（Phase 0 抽象）。 */
   principal: authPrincipalSchema.optional(),
   /** 桌面/移动宿主客户端配对状态（普通浏览器访问时省略）。 */

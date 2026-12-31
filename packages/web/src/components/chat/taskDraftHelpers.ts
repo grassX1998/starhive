@@ -26,6 +26,7 @@ export function buildTaskDeliveryOverride(
 
 export function buildFailedTaskSetupProgress(
   current: TaskSetupProgress | null,
+  deviceId: string,
   opId: string,
   terminalPhase: 'failed' | 'cancelled',
   fetchRemote: boolean,
@@ -45,6 +46,7 @@ export function buildFailedTaskSetupProgress(
     }
   }
   return {
+    deviceId,
     opId,
     phase: terminalPhase,
     stages: [

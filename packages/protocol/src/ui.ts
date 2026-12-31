@@ -173,7 +173,7 @@ export type UiFrame = UiRequestFrame | UiResponseFrame | UiEventFrame
  * req/evt 严格按 op 校验 body，res 只能校验信封（body 用 parseUiResponse 校验）。
  */
 export function parseUiFrame(text: string): ParseResult<UiFrame> {
-  return parseChannelFrame<UiFrame>('ui', uiOps as unknown as Record<string, UiOpDef>, text)
+  return parseChannelFrame<UiFrame>('ui', uiOps, text)
 }
 
 /** 调用方按 id 关联出请求 op 后，用它校验 res body。 */

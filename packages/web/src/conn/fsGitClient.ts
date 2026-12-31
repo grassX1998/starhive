@@ -451,7 +451,12 @@ export class FsGitClient {
     oldName: string,
     newName: string,
   ): Promise<void> {
-    await this.host.request('git.branchRename', { deviceId, root, oldName, newName })
+    await this.host.request('git.branchRename', {
+      deviceId,
+      root,
+      oldBranch: oldName,
+      newBranch: newName,
+    })
   }
 
   async gitBranchDelete(

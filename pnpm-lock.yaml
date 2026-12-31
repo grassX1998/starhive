@@ -199,6 +199,9 @@ importers:
         specifier: ^6.6.2
         version: 6.8.11(supports-color@7.2.0)
     devDependencies:
+      '@starhive/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
       electron:
         specifier: ^39.8.10
         version: 39.8.10(supports-color@7.2.0)

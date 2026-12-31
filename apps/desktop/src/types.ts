@@ -4,6 +4,24 @@
  * - 与 `packages/broker/src/desktopHostEntry.ts` 的 IPC 协议完全对齐，但不运行时导入 `@starhive/broker`。
  */
 
+import type {
+  AutoUpdatePolicy,
+  DesktopAttentionNotificationPayload,
+  DesktopClientMode,
+  DesktopNotificationChannel,
+  DesktopNotificationTarget,
+  DesktopUpdateState,
+} from '@starhive/protocol'
+
+export type {
+  AutoUpdatePolicy,
+  DesktopAttentionNotificationPayload,
+  DesktopClientMode,
+  DesktopNotificationChannel,
+  DesktopNotificationTarget,
+  DesktopUpdateState,
+}
+
 export interface DesktopDeviceIdentity {
   deviceId: string
   sign: {
@@ -15,8 +33,6 @@ export interface DesktopDeviceIdentity {
     privKey: string
   }
 }
-
-export type DesktopClientMode = 'unpaired' | 'paired' | 'attached'
 
 export type DesktopHostInbound =
   | {
@@ -73,33 +89,6 @@ export interface DesktopBackendTarget {
   serverPin?: string
   workspaceId?: string
   deviceId?: string
-}
-
-export interface DesktopUpdateState {
-  status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'error'
-  version?: string
-  progress?: number
-  error?: string
-  /** 更新方式：`hot` 为免重装纯 JS 热更新，`shell` 为整包客户端安装更新。 */
-  mode?: 'hot' | 'shell'
-}
-
-export type DesktopNotificationTarget =
-  | { kind: 'chat'; projectKey: string; chatId: string }
-  | { kind: 'host'; deviceId: string; projectKey?: string }
-  | { kind: 'bot'; botId: string }
-  | { kind: 'workspace-settings' }
-
-export interface DesktopAttentionNotificationPayload {
-  id: string
-  title: string
-  body: string
-  target?: DesktopNotificationTarget
-}
-
-export interface DesktopNotifyAttentionPayload extends DesktopAttentionNotificationPayload {
-  /** 可选同步更新 Dock / App / Tray 角标计数。 */
-  badgeCount?: number
 }
 
 export interface DesktopWindowBounds {

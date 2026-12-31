@@ -8,7 +8,7 @@ import {
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 
-import { getClientBridge } from '../../../lib/clientBridge'
+import { detectHostKind, getClientBridge } from '../../../lib/clientBridge'
 import styles from './BotProxyEmbedView.module.css'
 
 export interface BotProxyEmbedViewProps {
@@ -46,7 +46,7 @@ function writeStoredTargetId(botId: string, pageId: string, targetId: string): v
  */
 export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
   const { botId, page, hidden = false, onBackToOverview } = props
-  const isDesktop = typeof window !== 'undefined' && window.__STARHIVE_DESKTOP__ !== undefined
+  const isDesktop = detectHostKind() === 'desktop'
   const [desktopProxyOrigin, setDesktopProxyOrigin] = useState<string | null>(null)
   const [loadingProxyOrigin, setLoadingProxyOrigin] = useState(isDesktop)
   const [serverTargets, setServerTargets] = useState<WebProxyPublicTarget[]>([])
@@ -66,17 +66,15 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
   const iframeLoadCountRef = useRef(0)
 
   const fetchDesktopProxyOrigin = useCallback(async () => {
-    const desktop = typeof window !== 'undefined' ? window.__STARHIVE_DESKTOP__ : undefined
-    if (desktop === undefined) {
+    const bridge = getClientBridge()
+    if (bridge.kind !== 'desktop') {
       setDesktopProxyOrigin(null)
       setLoadingProxyOrigin(false)
       return
     }
     setLoadingProxyOrigin(true)
     try {
-      const info = await desktop.getBackendInfo()
-      const origin = info.proxyOrigin?.trim()
-      setDesktopProxyOrigin(origin && origin.length > 0 ? origin.replace(/\/$/, '') : null)
+      setDesktopProxyOrigin(await bridge.resolveProxyOrigin())
     } catch {
       setDesktopProxyOrigin(null)
     } finally {

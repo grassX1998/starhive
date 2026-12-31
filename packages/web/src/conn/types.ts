@@ -12,6 +12,7 @@ import {
   type GitRemoteEntry,
   type GitRemoteInfoResponse,
   type GitPushResponse,
+  type GitWorktreeInfo,
   type Project,
   type ProjectScmConfig,
   type ProtocolError,
@@ -48,7 +49,6 @@ export type FsStat = UiResBody<'fs.stat'>
 export type GitChange = UiResBody<'git.status'>['changes'][number]
 export type GitStatusResult = UiResBody<'git.status'>
 export type GitBranch = UiResBody<'git.branches'>['branches'][number]
-export type GitWorktreeInfo = UiResBody<'git.worktreeList'>['worktrees'][number]
 export type GitWorktreeCreateResult = UiResBody<'git.worktreeCreate'>
 export type GitDiffBranchResult = UiResBody<'git.diffBranch'>
 export type GitMergeCheckResult = UiResBody<'git.mergeCheck'>
@@ -60,6 +60,7 @@ export type {
   GitPushResponse,
   GitRemoteEntry,
   GitRemoteInfoResponse,
+  GitWorktreeInfo,
   ProjectScmConfig,
   ScmAccountPutBody,
   ScmAccountSummary,

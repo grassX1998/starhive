@@ -1,6 +1,6 @@
 /**
  * 统一宿主桥接层：屏蔽 Electron 桌面壳（`window.__STARHIVE_DESKTOP__`）、
- * Android Capacitor 原生层（`window.__STARHIVE_ANDROID__`）与普通浏览器的运行差异。
+ * Android 原生壳（`window.__STARHIVE_ANDROID__`）与普通浏览器的运行差异。
  */
 import type {
   AndroidNotificationChannel,
