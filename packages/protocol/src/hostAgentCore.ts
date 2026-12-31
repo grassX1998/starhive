@@ -289,6 +289,12 @@ export const hostAgentCacheDiagnosticsSummarySchema = z
     consecutiveZeroCacheTurns: z.number().int().nonnegative(),
     zeroCacheDegraded: z.boolean(),
     zeroCacheAlertCount: z.number().int().nonnegative(),
+    /** 实测 Token 估算校准系数（usage.lastInputTokens / rawEstimatedTokens 的 EMA 平滑值）。 */
+    tokenCalibrationRatio: z.number().min(0.5).max(2.5).optional(),
+    /** 短间隔（<=5min 热窗）Step-1 Prompt Cache 命中率（百分比）。 */
+    shortIntervalStep1HitRatePct: z.number().int().min(0).max(100).optional(),
+    /** 后台 Shadow Pre-Summary 原子切换累计命中次数。 */
+    shadowSummaryHits: z.number().int().nonnegative().optional(),
   })
   .strict()
 

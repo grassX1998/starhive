@@ -14,6 +14,7 @@ import type { HierarchicalMemoryStore } from '../memory/index.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBridge.js'
 import { buildPrunedLlmMessages, computeContextBudgets } from './contextPruner.js'
+import { resolveCompressionLlmRoute, type LlmRouteResolver } from './compressionPolicy.js'
 import { collectEventBatchTaintSources, resolveEventBatchAutoChainDepth } from './eventAutonomy.js'
 import type { HostControlEvent } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
@@ -24,7 +25,13 @@ import { buildRecoveryTailPayload, emitShutdownInterruptState, mergeRecoveryPart
 import { composeImmutableTurnPayload, extractCompactLiveBoardSnapshot, extractStaticTopologyFromBoard, type CompactLiveBoardSnapshot } from './stateDelta.js'
 import { buildLayer0SystemPrefix, type HostAgentBotContext } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
-import { computeContiguousCompressedEndSeq, resolveAdaptiveSoftBudgetTokens } from './storeHelpers.js'
+import {
+  computeContiguousCompressedEndSeq,
+  deriveCalibrationModelKey,
+  resolveAdaptiveSoftBudgetTokens,
+  resolveEffectiveTokenCalibrationFactor,
+} from './storeHelpers.js'
+import { applyTtlGateToPruned, buildShadowPreSummaryTask, type ShadowPreSummaryTask } from './shadowSummary.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import { HOST_TURN_RETRY_DELAYS_MS, isRetryableHostTurnError, type FailedHostTurnRecord } from './turnRetry.js'
 import { resolveErrorWireFallback } from './toolContractGuard.js'
@@ -50,9 +57,8 @@ export interface ExecuteHostTurnDeps {
   clearCheckpoint?: (hostId: string, currentSeq: number) => void
   deferPendingTurn?: (record: HostPendingTurnRecord) => void
   ensureMeta: (scope: HostAgentScope) => HostAgentMetaRecord
-  resolveLlmRoute: (
-    selection?: HostAgentModelSelection,
-  ) => { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
+  resolveLlmRoute: LlmRouteResolver
+  resolveDreamLlmRoute?: LlmRouteResolver
   listCrons: (scope: HostAgentScope) => CronJob[]
   buildToolsBackend: (hooks?: {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
@@ -117,7 +123,7 @@ export async function executeHostTurn(
     isRemoteDelegatedTurn?: boolean
     delegationContext?: DelegatedTurnContext
   },
-): Promise<{ ok: boolean; text: string; aborted?: boolean; createdTasks?: DelegatedCreatedTask[]; postTurnCompression?: PostTurnCompressionTask }> {
+): Promise<{ ok: boolean; text: string; aborted?: boolean; createdTasks?: DelegatedCreatedTask[]; postTurnCompression?: PostTurnCompressionTask; shadowPreSummary?: ShadowPreSummaryTask }> {
   const {
     hostId, scope, origin, payloadText, attachments, replyTo,
     triggerEvents, currentSeq, excludeFailedSeqs, parentSignal, resumeFrom, isRemoteDelegatedTurn, delegationContext,
@@ -125,37 +131,16 @@ export async function executeHostTurn(
   const drainSteer = deps.drainSteerMessages
   if (deps.isStopped()) return { ok: false, text: 'HostAgentManager 已停止' }
   if (deps.isDraining?.() === true && parentSignal === undefined) {
-    deps.deferPendingTurn?.({
-      hostId,
-      scope,
-      origin,
-      currentSeq,
-      payloadText,
-      ...(attachments !== undefined && attachments.length > 0 ? { attachments: [...attachments] } : {}),
-      enqueuedAt: deps.now().toISOString(),
-    })
+    deps.deferPendingTurn?.({ hostId, scope, origin, currentSeq, payloadText, ...(attachments !== undefined && attachments.length > 0 ? { attachments: [...attachments] } : {}), enqueuedAt: deps.now().toISOString() })
     return { ok: false, text: 'Broker 正在重启/更新，消息已持久化并将在重启后自动执行' }
   }
 
   const meta = deps.ensureMeta(scope)
   const routeRes = deps.resolveLlmRoute(meta.modelSelection)
   if (!routeRes.ok) {
-    const errEntry = deps.store.appendTranscriptEntry(meta, {
-      at: deps.now().toISOString(),
-      kind: 'error',
-      message: routeRes.reason,
-    })
+    const errEntry = deps.store.appendTranscriptEntry(meta, { at: deps.now().toISOString(), kind: 'error', message: routeRes.reason })
     deps.clearCheckpoint?.(hostId, currentSeq)
-    deps.recordFailedTurn?.(hostId, {
-      origin,
-      payloadText,
-      ...(attachments !== undefined && attachments.length > 0 ? { attachments: [...attachments] } : {}),
-      triggerSeq: currentSeq,
-      errorSeq: errEntry.seq,
-      failedAttemptSeqs: [errEntry.seq],
-      sideEffects: false,
-      at: errEntry.at,
-    })
+    deps.recordFailedTurn?.(hostId, { origin, payloadText, ...(attachments !== undefined && attachments.length > 0 ? { attachments: [...attachments] } : {}), triggerSeq: currentSeq, errorSeq: errEntry.seq, failedAttemptSeqs: [errEntry.seq], sideEffects: false, at: errEntry.at })
     deps.emit(hostId, scope, { type: 'entry_appended', entry: errEntry })
     deps.emit(hostId, scope, { type: 'error', message: routeRes.reason })
     return { ok: false, text: routeRes.reason }
@@ -174,20 +159,11 @@ export async function executeHostTurn(
   let latestMutation = priorMutation
   const persistCheckpoint = (reason: HostTurnInterruptReason): void => {
     deps.saveCheckpoint?.({
-      hostId,
-      scope,
-      origin,
-      currentSeq,
-      payloadText,
+      hostId, scope, origin, currentSeq, payloadText,
       ...(attachments !== undefined && attachments.length > 0 ? { attachments: [...attachments] } : {}),
-      startedAt,
-      interruptedAt: deps.now().toISOString(),
-      reason,
-      stepsCompleted: latestSteps,
-      partialText: latestPartialText,
-      toolCalls: latestToolCalls,
-      hasExecutedMutation: latestMutation,
-      resumeAttempt,
+      startedAt, interruptedAt: deps.now().toISOString(), reason,
+      stepsCompleted: latestSteps, partialText: latestPartialText, toolCalls: latestToolCalls,
+      hasExecutedMutation: latestMutation, resumeAttempt,
     })
   }
 
@@ -312,6 +288,7 @@ export async function executeHostTurn(
     const tools = buildHostControlTools(scope, deps.store, toolsBackend, {
       ...(isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}),
       includeFlowTools: toolsBackend.executeFlowTool !== undefined,
+      now: deps.now,
     })
     // 保持 user/event 工具 Schema 列表一致以稳住 Prompt Cache 前缀，仅重启恢复只读收尾时过滤 mutation
     const exposedToolSchemas = tools
@@ -319,9 +296,12 @@ export async function executeHostTurn(
       .map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }))
     const baseBudgets = computeContextBudgets(routeRes.route.contextWindow)
     const hardBudgetTokens = baseBudgets.hardBudgetTokens
-    const softBudgetTokens = resolveAdaptiveSoftBudgetTokens(baseBudgets.softBudgetTokens, hardBudgetTokens, deps.store.readCacheDiagnostics(hostId))
+    const preDiagnostics = deps.store.readCacheDiagnostics(hostId)
+    const softBudgetTokens = resolveAdaptiveSoftBudgetTokens(baseBudgets.softBudgetTokens, hardBudgetTokens, preDiagnostics)
+    const modelKey = deriveCalibrationModelKey(routeRes.route.providerId, routeRes.route.model, routeRes.route.protocol)
+    const preCalFactor = resolveEffectiveTokenCalibrationFactor(preDiagnostics, modelKey)
 
-    const pruned = buildPrunedLlmMessages({
+    const rawPruned = buildPrunedLlmMessages({
       systemPrefix, transcript, compressions,
       ...(materializedWireTurns.length > 0 ? { wireTurns: materializedWireTurns } : {}),
       ...(imageLimitExceeded ? { wireImageLimitExceeded: true } : {}),
@@ -330,9 +310,13 @@ export async function executeHostTurn(
       ...(loadedAtt.images.length > 0 ? { liveTailImages: loadedAtt.images } : {}),
       ...(loadedAtt.documents.length > 0 ? { liveTailDocuments: loadedAtt.documents } : {}),
       ...(loadedAtt.wireAttachmentRefs.length > 0 ? { liveTailAttachmentRefs: loadedAtt.wireAttachmentRefs } : {}),
-      tools: exposedToolSchemas, softBudgetTokens, hardBudgetTokens,
+      tools: exposedToolSchemas, tokenCalibrationFactor: preCalFactor, softBudgetTokens, hardBudgetTokens,
       archiveDigestCount: digests.length, memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
       ...(meta.compression.lastCompressedAt !== undefined ? { lastCompressedAt: meta.compression.lastCompressedAt } : {}),
+    })
+    const { pruned, ttlDecision } = applyTtlGateToPruned({
+      rawPruned, nowMs: deps.now().getTime(), diagnostics: preDiagnostics, softBudgetTokens, hardBudgetTokens,
+      wireImageLimitExceeded: imageLimitExceeded, ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
     })
     const sentTail = pruned.messages[pruned.messages.length - 1]
     if (sentTail !== undefined) wireCtx = { tail: sentTail, attachmentRefs: loadedAtt.wireAttachmentRefs, snapshot: compactSnapshot, isBaseline: composed.isBaseline, epoch: wireEpoch }
@@ -487,7 +471,17 @@ export async function executeHostTurn(
       ...(relatedTasks.length > 0 ? { relatedTasks } : {}),
       ...(entryStopKind !== undefined ? { stopKind: entryStopKind, ...(loopRes.stopDetail !== undefined ? { stopDetail: loopRes.stopDetail } : {}) } : {}),
     })
-    recordHostCacheUsageAndAlert({ hostId, scope, meta, store: deps.store, usage: loopRes.usage, routeProtocol: routeRes.route.protocol, at: nowIso, emit: deps.emit })
+    const { diagnostics: postDiagnostics } = recordHostCacheUsageAndAlert({
+      hostId, scope, meta, store: deps.store, usage: loopRes.usage, routeProtocol: routeRes.route.protocol, at: nowIso, emit: deps.emit,
+      ...(loopRes.calibrationSample !== undefined ? { calibrationSample: { ...loopRes.calibrationSample, modelKey } } : {}),
+      ...(loopRes.step1CacheReadTokens !== undefined ? { step1CacheReadTokens: loopRes.step1CacheReadTokens } : {}),
+    })
+    const postCalFactor = resolveEffectiveTokenCalibrationFactor(postDiagnostics, modelKey)
+    const summaryRouteRes = resolveCompressionLlmRoute(
+      { resolveLlmRoute: deps.resolveLlmRoute, ...(deps.resolveDreamLlmRoute !== undefined ? { resolveDreamLlmRoute: deps.resolveDreamLlmRoute } : {}) },
+      meta.modelSelection,
+    )
+    const summaryRoute = summaryRouteRes.ok ? summaryRouteRes.route : routeRes.route
     persistWire(assistantEntry.seq, nowIso, loopRes.newMessages, finalText, loopRes.prunedToolResults)
     deps.clearCheckpoint?.(hostId, currentSeq)
     deps.emit(hostId, scope, { type: 'entry_appended', entry: assistantEntry })
@@ -518,31 +512,26 @@ export async function executeHostTurn(
       ...(aborted ? { aborted: true } : {}),
       ...(replyPreview !== undefined ? { replyPreview } : {}),
     })
+    const shadowPreSummary = buildShadowPreSummaryTask({
+      aborted, pruned, rawPruned, ttlDecision, hostId, contextStartSeq, route: summaryRoute, store: deps.store, now: deps.now,
+      ...(proxyEnv !== undefined ? { proxyEnv } : {}), ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
+      ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}), ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
+    })
     const compressionBaseInput = {
       hostId, scope, store: deps.store, memoryStore: deps.memoryStore, now: deps.now,
       listManagedProjects: deps.listManagedProjects, listCrons: deps.listCrons, latestBoard,
-      route: routeRes.route, pruned, exposedToolSchemas, softBudgetTokens, hardBudgetTokens,
-      priorMemory: memoryProjection,
+      route: routeRes.route, summaryRoute, pruned, exposedToolSchemas, softBudgetTokens, hardBudgetTokens,
+      tokenCalibrationFactor: postCalFactor, priorMemory: memoryProjection,
       ...(meta.compression.lastCompressedAt !== undefined ? { priorLastCompressedAt: meta.compression.lastCompressedAt } : {}),
       loopToolCalls: loopRes.toolCalls, aborted,
-      ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
-      ...(proxyEnv !== undefined ? { proxyEnv } : {}),
-      ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
-      ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
+      ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}), ...(proxyEnv !== undefined ? { proxyEnv } : {}),
+      ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}), ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
+      ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
     }
     if (deps.deferPostTurnCompression === true && needsAsyncTurnAutoCompression({ pruned, loopToolCalls: loopRes.toolCalls, aborted })) {
       return {
-        ok: !aborted,
-        text: loopRes.text,
-        ...(aborted ? { aborted: true } : {}),
-        ...(createdTasks.length > 0 ? { createdTasks } : {}),
-        postTurnCompression: {
-          input: compressionBaseInput,
-          expectedContextStartSeq: contextStartSeq,
-          emit: deps.emit,
-          buildSummary: deps.buildSummary,
-          ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
-        },
+        ok: !aborted, text: loopRes.text, ...(aborted ? { aborted: true } : {}), ...(createdTasks.length > 0 ? { createdTasks } : {}),
+        postTurnCompression: { input: compressionBaseInput, expectedContextStartSeq: contextStartSeq, emit: deps.emit, buildSummary: deps.buildSummary, ...(deps.logger !== undefined ? { logger: deps.logger } : {}) },
       }
     }
     let updatedMeta = deps.store.readMeta(hostId) ?? meta
@@ -553,12 +542,7 @@ export async function executeHostTurn(
       deps.logger?.warn?.(`hostAgent post-turn compression failed (${hostId}): ${errorMessageOf(compressionError)}`)
     }
     deps.emit(hostId, scope, { type: 'summary_updated', summary: await deps.buildSummary(updatedMeta, latestBoard) })
-    return {
-      ok: !aborted,
-      text: loopRes.text,
-      ...(aborted ? { aborted: true } : {}),
-      ...(createdTasks.length > 0 ? { createdTasks } : {}),
-    }
+    return { ok: !aborted, text: loopRes.text, ...(aborted ? { aborted: true } : {}), ...(createdTasks.length > 0 ? { createdTasks } : {}), ...(shadowPreSummary !== undefined ? { shadowPreSummary } : {}) }
   } catch (error) {
     const shutdownReason = deps.getShutdownInterruptReason?.() ?? null
     if (shutdownReason !== null) {

@@ -1,7 +1,23 @@
+import { createHash } from 'node:crypto'
+
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import type { LlmMessage, LlmStreamRequest, LlmToolDefinition } from './types.js'
 
 const DEFAULT_MAX_TOKENS = 8192
+
+/**
+ * 基于 hostId 派生稳定的脱敏 OpenAI `prompt_cache_key`（30 字符纯小写 ASCII）：
+ * - 同一 hostId 跨轮完全确定性一致，提升 OpenAI 侧路由缓存亲和性；
+ * - 单向 SHA-256 截断哈希，绝不泄露主机名、路径或项目名。
+ */
+export function deriveOpenAiPromptCacheKey(hostId: string): string {
+  const normalized = hostId.trim()
+  const hash = createHash('sha256')
+    .update(`starhive:openai-prompt-cache-key:v1:${normalized}`, 'utf8')
+    .digest('hex')
+    .slice(0, 24)
+  return `sh-hc-${hash}`
+}
 
 /** Anthropic Messages API 请求体中的 content 块（序列化用，仅内部使用）。 */
 type AnthropicContentBlock = Record<string, unknown>
@@ -207,11 +223,19 @@ export function buildOpenAiPayload(
   route: ResolvedHostLlmRoute,
   req: LlmStreamRequest,
 ): Record<string, unknown> {
+  const trimmedKey = req.promptCacheKey?.trim()
+  const promptCacheKey =
+    trimmedKey !== undefined && trimmedKey.length > 0
+      ? trimmedKey
+      : req.hostId !== undefined && req.hostId.trim().length > 0
+        ? deriveOpenAiPromptCacheKey(req.hostId)
+        : undefined
   return {
     model: route.model,
     max_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS,
     stream: true,
     stream_options: { include_usage: true },
+    ...(promptCacheKey !== undefined ? { prompt_cache_key: promptCacheKey } : {}),
     messages: buildOpenAiMessages(req.systemPrefix, req.messages),
     ...(req.tools.length > 0
       ? {

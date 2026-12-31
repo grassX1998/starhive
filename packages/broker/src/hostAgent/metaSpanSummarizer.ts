@@ -10,6 +10,15 @@ export const DEFAULT_META_COMPRESS_KEEP_RECENT_SPANS = 8
 export const DEFAULT_META_COMPRESS_MIN_OLD_SPANS = 6
 export const DEFAULT_META_COMPRESS_BATCH_SIZE = 6
 export const DEFAULT_META_COMPRESS_MAX_MERGED_SEQ = 400
+export const DEFAULT_IDLE_MICRO_SPAN_MAX_SEQ = 4
+export const DEFAULT_IDLE_MICRO_SPAN_MIN_MERGE_COUNT = 3
+export const DEFAULT_IDLE_MICRO_SPAN_MAX_MERGED_SEQ = 40
+
+export interface MicroSpanMergeGroup {
+  startSeq: number
+  endSeq: number
+  spans: CompressionSpan[]
+}
 
 const MIN_META_SUMMARY_CHARS = 20
 const DEFAULT_META_TIMEOUT_MS = 90_000
@@ -120,6 +129,109 @@ export function selectColdMetaCompressionGroup(
     endSeq: run[run.length - 1]!.endSeq,
     spans: run,
   }
+}
+
+/**
+ * 筛选可合并的历史相邻微碎片（单段跨度 <= maxMicroSpanSeq，默认 <= 4 seq）：
+ * - 连续 >= minMergeCount（默认 3）个微碎片直接成组合并；
+ * - 孤立微碎片（不足 minMergeCount，如 1~2 段）允许向相邻且未超 maxMergedSeq 的较短 span 吸收合并；
+ * - 仅合并相邻且中间无未覆盖 transcript 条目的区间，绝不改写原始 transcript.jsonl。
+ */
+export function selectAdjacentMicroSpanGroups(
+  existingSpans: readonly CompressionSpan[],
+  entries?: readonly HostAgentTranscriptEntry[],
+  options?: {
+    microSpanMaxSeq?: number
+    microSpanMinMergeCount?: number
+    microSpanMaxMergedSeq?: number
+  },
+): MicroSpanMergeGroup[] {
+  const maxMicroSpanSeq = Math.max(1, options?.microSpanMaxSeq ?? DEFAULT_IDLE_MICRO_SPAN_MAX_SEQ)
+  const minMergeCount = Math.max(
+    2,
+    options?.microSpanMinMergeCount ?? DEFAULT_IDLE_MICRO_SPAN_MIN_MERGE_COUNT,
+  )
+  const maxMergedSeq = Math.max(
+    maxMicroSpanSeq * minMergeCount,
+    options?.microSpanMaxMergedSeq ?? DEFAULT_IDLE_MICRO_SPAN_MAX_MERGED_SEQ,
+  )
+  if (existingSpans.length < 2) return []
+
+  const sorted = [...existingSpans].sort((a, b) => a.startSeq - b.startSeq || a.endSeq - b.endSeq)
+  const groups: MicroSpanMergeGroup[] = []
+  const claimed = new Set<number>()
+  const orphanRuns: Array<{ startIdx: number; endIdx: number }> = []
+  let runIndices: number[] = []
+
+  const flushRun = (): void => {
+    if (runIndices.length >= minMergeCount) {
+      const spans = runIndices.map(idx => sorted[idx]!)
+      groups.push({ startSeq: spans[0]!.startSeq, endSeq: spans[spans.length - 1]!.endSeq, spans })
+      for (const idx of runIndices) claimed.add(idx)
+    } else if (runIndices.length > 0) {
+      orphanRuns.push({ startIdx: runIndices[0]!, endIdx: runIndices[runIndices.length - 1]! })
+    }
+    runIndices = []
+  }
+
+  for (let idx = 0; idx < sorted.length; idx += 1) {
+    const span = sorted[idx]!
+    if (span.endSeq - span.startSeq + 1 > maxMicroSpanSeq) {
+      flushRun()
+      continue
+    }
+    if (runIndices.length === 0) {
+      runIndices.push(idx)
+      continue
+    }
+    const prev = sorted[runIndices[runIndices.length - 1]!]!
+    const mergedLen = span.endSeq - sorted[runIndices[0]!]!.startSeq + 1
+    if (areSpansAdjacent(prev, span, entries) && mergedLen <= maxMergedSeq) {
+      runIndices.push(idx)
+    } else {
+      flushRun()
+      runIndices.push(idx)
+    }
+  }
+  flushRun()
+
+  for (const orphan of orphanRuns) {
+    const first = sorted[orphan.startIdx]!
+    const last = sorted[orphan.endIdx]!
+    const leftIdx = orphan.startIdx - 1
+    const rightIdx = orphan.endIdx + 1
+    const leftCandidate =
+      leftIdx >= 0 &&
+      !claimed.has(leftIdx) &&
+      sorted[leftIdx]!.endSeq - sorted[leftIdx]!.startSeq + 1 > maxMicroSpanSeq &&
+      areSpansAdjacent(sorted[leftIdx]!, first, entries) &&
+      last.endSeq - sorted[leftIdx]!.startSeq + 1 <= maxMergedSeq
+        ? leftIdx
+        : -1
+    const rightCandidate =
+      rightIdx < sorted.length &&
+      !claimed.has(rightIdx) &&
+      sorted[rightIdx]!.endSeq - sorted[rightIdx]!.startSeq + 1 > maxMicroSpanSeq &&
+      areSpansAdjacent(last, sorted[rightIdx]!, entries) &&
+      sorted[rightIdx]!.endSeq - first.startSeq + 1 <= maxMergedSeq
+        ? rightIdx
+        : -1
+    let targetIdx = -1
+    if (leftCandidate >= 0 && rightCandidate >= 0) {
+      const leftLen = sorted[leftCandidate]!.endSeq - sorted[leftCandidate]!.startSeq + 1
+      const rightLen = sorted[rightCandidate]!.endSeq - sorted[rightCandidate]!.startSeq + 1
+      targetIdx = rightLen < leftLen ? rightCandidate : leftCandidate
+    } else if (leftCandidate >= 0) targetIdx = leftCandidate
+    else if (rightCandidate >= 0) targetIdx = rightCandidate
+    if (targetIdx < 0) continue
+    const groupStartIdx = Math.min(targetIdx, orphan.startIdx)
+    const groupEndIdx = Math.max(targetIdx, orphan.endIdx)
+    const spans = sorted.slice(groupStartIdx, groupEndIdx + 1)
+    groups.push({ startSeq: spans[0]!.startSeq, endSeq: spans[spans.length - 1]!.endSeq, spans })
+    for (let i = groupStartIdx; i <= groupEndIdx; i += 1) claimed.add(i)
+  }
+
+  return groups.sort((a, b) => a.startSeq - b.startSeq || a.endSeq - b.endSeq)
 }
 
 /** 确定性二级冷摘要降级生成器：逐段提取紧凑单行里程碑并限长输出。 */

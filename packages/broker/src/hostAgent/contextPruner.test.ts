@@ -744,22 +744,22 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
     expect(estimateTokens(mixed)).toBeGreaterThan(estimateTokens('中文架构排查'))
     expect(estimateTokens(mixed + '，补充说明。')).toBeGreaterThan(estimateTokens(mixed))
 
-    // 2. 控制面稳态水位封顶（<=36k / <=60k，未知窗口 36k / 60k；活跃摘要 5k/10段 -> 2.5k/5段）与 IMAGE_TOKENS_ESTIMATE=1200
+    // 2. 控制面稳态水位封顶（<=48k / <=80k，未知窗口 48k / 80k；活跃摘要 5k/10段 -> 2.5k/5段）与 IMAGE_TOKENS_ESTIMATE=1200
     expect(MAX_ACTIVE_COMPRESSED_TOKENS).toBe(5_000)
     expect(MAX_ACTIVE_COMPRESSED_SPANS).toBe(10)
     expect(TARGET_ACTIVE_COMPRESSED_TOKENS).toBe(2_500)
     expect(TARGET_ACTIVE_COMPRESSED_SPANS).toBe(5)
     expect(computeContextBudgets(undefined)).toEqual({
-      softBudgetTokens: 36_000,
-      hardBudgetTokens: 60_000,
+      softBudgetTokens: 48_000,
+      hardBudgetTokens: 80_000,
     })
     expect(computeContextBudgets(200_000)).toEqual({
-      softBudgetTokens: 36_000,
-      hardBudgetTokens: 60_000,
+      softBudgetTokens: 48_000,
+      hardBudgetTokens: 80_000,
     })
     expect(computeContextBudgets(1_000_000)).toEqual({
-      softBudgetTokens: 36_000,
-      hardBudgetTokens: 60_000,
+      softBudgetTokens: 48_000,
+      hardBudgetTokens: 80_000,
     })
     expect(IMAGE_TOKENS_ESTIMATE).toBe(1_200)
     expect(

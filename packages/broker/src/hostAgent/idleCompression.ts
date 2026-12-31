@@ -2,24 +2,34 @@ import type { HostAgentTranscriptEntry } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
 import {
+  resolveCompressionLlmRoute,
+  resolvePersistedLastActivityMs,
+} from './compressionPolicy.js'
+import {
   buildPrunedLlmMessages,
   computeContextBudgets,
   computeNextActiveSpanStartSeq,
   estimateTokens,
 } from './contextPruner.js'
 import {
-  DEFAULT_META_COMPRESS_BATCH_SIZE, DEFAULT_META_COMPRESS_KEEP_RECENT_SPANS,
-  DEFAULT_META_COMPRESS_MAX_MERGED_SEQ, DEFAULT_META_COMPRESS_MIN_OLD_SPANS,
-  selectColdMetaCompressionGroup, summarizeMetaSpansWithLlm, type ColdMetaCompressionGroup,
+  DEFAULT_IDLE_MICRO_SPAN_MAX_MERGED_SEQ, DEFAULT_IDLE_MICRO_SPAN_MAX_SEQ,
+  DEFAULT_IDLE_MICRO_SPAN_MIN_MERGE_COUNT, DEFAULT_META_COMPRESS_BATCH_SIZE,
+  DEFAULT_META_COMPRESS_KEEP_RECENT_SPANS, DEFAULT_META_COMPRESS_MAX_MERGED_SEQ,
+  DEFAULT_META_COMPRESS_MIN_OLD_SPANS, selectAdjacentMicroSpanGroups,
+  selectColdMetaCompressionGroup, summarizeMetaSpansWithLlm,
+  type ColdMetaCompressionGroup, type MicroSpanMergeGroup,
 } from './metaSpanSummarizer.js'
+import { pruneStaleShadowSummaries, summarizeRangePreferShadow } from './shadowSummary.js'
 import {
   DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT, findUncoveredSeqRanges, mergeCompressionSpan,
   replaceMergedSpanGroup, selectDeterministicUpgradeSpans, summarizeSpanWithLlm, type SeqRange,
 } from './spanSummarizer.js'
 export {
-  DEFAULT_META_COMPRESS_BATCH_SIZE, DEFAULT_META_COMPRESS_KEEP_RECENT_SPANS,
-  DEFAULT_META_COMPRESS_MAX_MERGED_SEQ, DEFAULT_META_COMPRESS_MIN_OLD_SPANS,
-  selectColdMetaCompressionGroup, type ColdMetaCompressionGroup,
+  DEFAULT_IDLE_MICRO_SPAN_MAX_MERGED_SEQ, DEFAULT_IDLE_MICRO_SPAN_MAX_SEQ,
+  DEFAULT_IDLE_MICRO_SPAN_MIN_MERGE_COUNT, DEFAULT_META_COMPRESS_BATCH_SIZE,
+  DEFAULT_META_COMPRESS_KEEP_RECENT_SPANS, DEFAULT_META_COMPRESS_MAX_MERGED_SEQ,
+  DEFAULT_META_COMPRESS_MIN_OLD_SPANS, selectAdjacentMicroSpanGroups,
+  selectColdMetaCompressionGroup, type ColdMetaCompressionGroup, type MicroSpanMergeGroup,
 } from './metaSpanSummarizer.js'
 export { DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT, replaceMergedSpanGroup, selectDeterministicUpgradeSpans }
 import { HostIdleDreamRunner, type HostIdleDreamOptions, type SilentDreamActivityKind } from './idleDreamRunner.js'
@@ -27,25 +37,33 @@ import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBrid
 import { extractCompactLiveBoardSnapshot, extractStaticTopologyFromBoard, renderCompactLiveBoardBaseline } from './stateDelta.js'
 import { buildLayer0SystemPrefix } from './stateProjection.js'
 import type { CompressionSpan } from './store.js'
-import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, computeContiguousCompressedEndSeq, resolveAdaptiveSoftBudgetTokens } from './storeHelpers.js'
+import {
+  DEVICE_HOST_ID,
+  DEVICE_HOST_SCOPE,
+  computeContiguousCompressedEndSeq,
+  deriveCalibrationModelKey,
+  resolveAdaptiveSoftBudgetTokens,
+  resolveEffectiveTokenCalibrationFactor,
+} from './storeHelpers.js'
 import type { CompressDeviceHostDeps } from './turnCompression.js'
 import { buildWireTurnSeqOwnership, estimateStoredWireTurnTokens, materializeWireTurns, type HostWireTurnRecord } from './wireJournal.js'
 
 /** 主流模型 Prompt Cache TTL 多为 5 分钟；空闲 6 分钟后压缩留出 1 分钟安全余量，避免破坏热缓存。 */
 export const DEFAULT_IDLE_COMPRESS_AFTER_MS = 6 * 60_000
+/** Broker 启动后延迟执行 DCP 0-Token 空闲对账的默认时长（对齐 DreamRunner 30s）。 */
+export const DEFAULT_IDLE_COMPRESS_STARTUP_RECONCILE_DELAY_MS = 30_000
 export const DEFAULT_IDLE_COMPRESS_MIN_ENTRIES = 6
 export const DEFAULT_IDLE_COMPRESS_MIN_TOKENS = 6_000
 export const DEFAULT_IDLE_COMPRESS_KEEP_TAIL_ENTRIES = 4
 export const DEFAULT_IDLE_COMPRESS_KEEP_TAIL_USER_TURNS = 2
-export const DEFAULT_IDLE_MICRO_SPAN_MAX_SEQ = 4
-export const DEFAULT_IDLE_MICRO_SPAN_MIN_MERGE_COUNT = 3
-export const DEFAULT_IDLE_MICRO_SPAN_MAX_MERGED_SEQ = 40
 
 export interface HostIdleCompressionOptions {
   /** 是否启用空闲自动压缩（默认 true）。 */
   enabled?: boolean
   /** 进入 idle 后等待触发压缩的空闲时长（默认 6 分钟，高于主流 5 分钟 Prompt Cache TTL）。 */
   idleAfterMs?: number
+  /** 启动后延迟执行磁盘持久化真实空闲时长对账的毫秒数（默认 30s）。 */
+  startupReconcileDelayMs?: number
   /** 未压缩区间最小条目数门槛（默认 6），防止短对话无效触发。 */
   minEntries?: number
   /** 未压缩区间最小估算 Token 门槛（默认 6000），控制活跃窗口稳态并避免微碎片触发。 */
@@ -72,12 +90,6 @@ export interface HostIdleCompressionOptions {
   metaCompressMaxMergedSeq?: number
   /** 后台无感 Dreaming 记忆巩固调度选项（默认启用，与 DCP 互斥错峰协同）。 */
   dream?: HostIdleDreamOptions
-}
-
-export interface MicroSpanMergeGroup {
-  startSeq: number
-  endSeq: number
-  spans: CompressionSpan[]
 }
 
 export interface IdleCompressionSelection {
@@ -185,138 +197,6 @@ export function selectIdleCompressionRanges(
   return { eligible, ranges: eligible ? ranges : [], uncoveredEntries, estimatedTokens }
 }
 
-function areSpansAdjacent(
-  prev: CompressionSpan,
-  curr: CompressionSpan,
-  entries?: readonly HostAgentTranscriptEntry[],
-): boolean {
-  if (curr.startSeq <= prev.endSeq + 1) return true
-  if (entries === undefined || entries.length === 0) return false
-  for (const entry of entries) {
-    if (entry.seq > prev.endSeq && entry.seq < curr.startSeq) return false
-  }
-  return true
-}
-
-/**
- * 筛选可合并的历史相邻微碎片（单段跨度 <= maxMicroSpanSeq，默认 <= 4 seq）：
- * - 连续 >= minMergeCount（默认 3）个微碎片直接成组合并；
- * - 孤立微碎片（不足 minMergeCount，如 1~2 段）允许向相邻且未超 maxMergedSeq 的较短 span 吸收合并；
- * - 仅合并相邻且中间无未覆盖 transcript 条目的区间，绝不改写原始 transcript.jsonl。
- */
-export function selectAdjacentMicroSpanGroups(
-  existingSpans: readonly CompressionSpan[],
-  entries?: readonly HostAgentTranscriptEntry[],
-  options?: Pick<
-    HostIdleCompressionOptions,
-    'microSpanMaxSeq' | 'microSpanMinMergeCount' | 'microSpanMaxMergedSeq'
-  >,
-): MicroSpanMergeGroup[] {
-  const maxMicroSpanSeq = Math.max(1, options?.microSpanMaxSeq ?? DEFAULT_IDLE_MICRO_SPAN_MAX_SEQ)
-  const minMergeCount = Math.max(
-    2,
-    options?.microSpanMinMergeCount ?? DEFAULT_IDLE_MICRO_SPAN_MIN_MERGE_COUNT,
-  )
-  const maxMergedSeq = Math.max(
-    maxMicroSpanSeq * minMergeCount,
-    options?.microSpanMaxMergedSeq ?? DEFAULT_IDLE_MICRO_SPAN_MAX_MERGED_SEQ,
-  )
-  if (existingSpans.length < 2) return []
-
-  const sorted = [...existingSpans].sort((a, b) => a.startSeq - b.startSeq || a.endSeq - b.endSeq)
-  const groups: MicroSpanMergeGroup[] = []
-  const claimed = new Set<number>()
-  const orphanRuns: Array<{ startIdx: number; endIdx: number }> = []
-  let runIndices: number[] = []
-
-  const flushRun = (): void => {
-    if (runIndices.length >= minMergeCount) {
-      const spans = runIndices.map(idx => sorted[idx]!)
-      groups.push({
-        startSeq: spans[0]!.startSeq,
-        endSeq: spans[spans.length - 1]!.endSeq,
-        spans,
-      })
-      for (const idx of runIndices) claimed.add(idx)
-    } else if (runIndices.length > 0) {
-      orphanRuns.push({ startIdx: runIndices[0]!, endIdx: runIndices[runIndices.length - 1]! })
-    }
-    runIndices = []
-  }
-
-  for (let idx = 0; idx < sorted.length; idx += 1) {
-    const span = sorted[idx]!
-    const seqLen = span.endSeq - span.startSeq + 1
-    if (seqLen > maxMicroSpanSeq) {
-      flushRun()
-      continue
-    }
-    if (runIndices.length === 0) {
-      runIndices.push(idx)
-      continue
-    }
-    const prev = sorted[runIndices[runIndices.length - 1]!]!
-    const mergedLen = span.endSeq - sorted[runIndices[0]!]!.startSeq + 1
-    if (areSpansAdjacent(prev, span, entries) && mergedLen <= maxMergedSeq) {
-      runIndices.push(idx)
-    } else {
-      flushRun()
-      runIndices.push(idx)
-    }
-  }
-  flushRun()
-
-  // 孤立微碎片向相邻较短的非微碎片 span 吸收合并，避免 <=4 seq 碎片永久残留
-  for (const orphan of orphanRuns) {
-    const first = sorted[orphan.startIdx]!
-    const last = sorted[orphan.endIdx]!
-    const leftIdx = orphan.startIdx - 1
-    const rightIdx = orphan.endIdx + 1
-
-    const leftCandidate =
-      leftIdx >= 0 &&
-      !claimed.has(leftIdx) &&
-      sorted[leftIdx]!.endSeq - sorted[leftIdx]!.startSeq + 1 > maxMicroSpanSeq &&
-      areSpansAdjacent(sorted[leftIdx]!, first, entries) &&
-      last.endSeq - sorted[leftIdx]!.startSeq + 1 <= maxMergedSeq
-        ? leftIdx
-        : -1
-
-    const rightCandidate =
-      rightIdx < sorted.length &&
-      !claimed.has(rightIdx) &&
-      sorted[rightIdx]!.endSeq - sorted[rightIdx]!.startSeq + 1 > maxMicroSpanSeq &&
-      areSpansAdjacent(last, sorted[rightIdx]!, entries) &&
-      sorted[rightIdx]!.endSeq - first.startSeq + 1 <= maxMergedSeq
-        ? rightIdx
-        : -1
-
-    let targetIdx = -1
-    if (leftCandidate >= 0 && rightCandidate >= 0) {
-      const leftLen = sorted[leftCandidate]!.endSeq - sorted[leftCandidate]!.startSeq + 1
-      const rightLen = sorted[rightCandidate]!.endSeq - sorted[rightCandidate]!.startSeq + 1
-      targetIdx = rightLen < leftLen ? rightCandidate : leftCandidate
-    } else if (leftCandidate >= 0) {
-      targetIdx = leftCandidate
-    } else if (rightCandidate >= 0) {
-      targetIdx = rightCandidate
-    }
-
-    if (targetIdx < 0) continue
-    const groupStartIdx = Math.min(targetIdx, orphan.startIdx)
-    const groupEndIdx = Math.max(targetIdx, orphan.endIdx)
-    const spans = sorted.slice(groupStartIdx, groupEndIdx + 1)
-    groups.push({
-      startSeq: spans[0]!.startSeq,
-      endSeq: spans[spans.length - 1]!.endSeq,
-      spans,
-    })
-    for (let i = groupStartIdx; i <= groupEndIdx; i += 1) claimed.add(i)
-  }
-
-  return groups.sort((a, b) => a.startSeq - b.startSeq || a.endSeq - b.endSeq)
-}
-
 export interface HostIdleCompressorDeps extends CompressDeviceHostDeps {
   brokerRoot?: string; isStopped: () => boolean; isDraining: () => boolean; isBusy: () => boolean
   resolveDreamLlmRoute?: CompressDeviceHostDeps['resolveLlmRoute']
@@ -333,6 +213,7 @@ export interface HostIdleCompressorDeps extends CompressDeviceHostDeps {
 export class HostIdleCompressor {
   private readonly enabled: boolean
   private readonly idleAfterMs: number
+  private readonly startupReconcileDelayMs: number
   private readonly minEntries: number
   private readonly minTokens: number
   private readonly keepTailEntries: number
@@ -348,6 +229,7 @@ export class HostIdleCompressor {
   private readonly logger: Logger
   private readonly dreamRunner: HostIdleDreamRunner
   private timer: NodeJS.Timeout | null = null
+  private startupTimer: NodeJS.Timeout | null = null
   private activeAbort: AbortController | null = null
   private activeRun: Promise<boolean> | null = null
   private lastEvaluatedMaxSeq = 0
@@ -360,6 +242,7 @@ export class HostIdleCompressor {
   ) {
     this.enabled = options?.enabled ?? true
     this.idleAfterMs = Math.max(0, options?.idleAfterMs ?? DEFAULT_IDLE_COMPRESS_AFTER_MS)
+    this.startupReconcileDelayMs = Math.max(0, options?.startupReconcileDelayMs ?? DEFAULT_IDLE_COMPRESS_STARTUP_RECONCILE_DELAY_MS)
     this.minEntries = Math.max(1, options?.minEntries ?? DEFAULT_IDLE_COMPRESS_MIN_ENTRIES)
     this.minTokens = Math.max(0, options?.minTokens ?? DEFAULT_IDLE_COMPRESS_MIN_TOKENS)
     this.keepTailEntries = Math.max(1, options?.keepTailEntries ?? DEFAULT_IDLE_COMPRESS_KEEP_TAIL_ENTRIES)
@@ -391,9 +274,58 @@ export class HostIdleCompressor {
 
   /** 当前是否挂载了待触发的空闲压缩定时器（便于测试断言防空转）。 */
   hasPendingTimer(): boolean { return this.timer !== null }
+  hasPendingStartupReconcile(): boolean { return this.startupTimer !== null }
   hasPendingDreamTimer(): boolean { return this.dreamRunner.hasPendingTimer() }
-  scheduleStartupReconcile(): void { this.dreamRunner.scheduleStartupReconcile() }
   notifySilentDreamActivity(kind: SilentDreamActivityKind): void { this.dreamRunner.notifySilentActivity(kind) }
+
+  /** Broker 启动后延迟对账（对齐 DreamRunner）：按磁盘真实空闲时长触发或精准武装剩余倒计时，消除重启饿死。 */
+  scheduleStartupReconcile(): void {
+    this.dreamRunner.scheduleStartupReconcile()
+    if (!this.enabled || this.stopped || this.deps.isStopped() || this.deps.isDraining()) return
+    if (this.startupTimer !== null) {
+      clearTimeout(this.startupTimer)
+      this.startupTimer = null
+    }
+    this.startupTimer = setTimeout(() => {
+      this.startupTimer = null
+      void this.reconcileOnStartup()
+    }, this.startupReconcileDelayMs)
+    if (typeof this.startupTimer.unref === 'function') this.startupTimer.unref()
+  }
+
+  /** 立即执行一次 0-Token 启动磁盘对账（供启动定时器与单测复用）。 */
+  async reconcileOnStartup(): Promise<boolean> {
+    if (!this.enabled || this.activeRun !== null || this.dreamRunner.isRunning() || this.isInterrupted()) {
+      return false
+    }
+    const meta = this.deps.store.readMeta(DEVICE_HOST_ID)
+    if (meta === null || (meta.lastSeq <= this.lastEvaluatedMaxSeq && !this.hasPendingDeterministicUpgrade)) {
+      return false
+    }
+    const contextStartSeq = meta.contextStartSeq ?? 0
+    const entries = this.deps.store.readTranscriptSinceSeq(DEVICE_HOST_ID, contextStartSeq)
+    const diagnostics = this.deps.store.readCacheDiagnostics(DEVICE_HOST_ID)
+    const lastActivityMs = resolvePersistedLastActivityMs({ entries, meta, diagnostics })
+    const nowMs = this.deps.now().getTime()
+    const persistedIdleMs = lastActivityMs !== null ? Math.max(0, nowMs - lastActivityMs) : this.idleAfterMs
+    if (persistedIdleMs >= this.idleAfterMs) {
+      return await this.runIfIdle()
+    }
+    this.armIdleTimer(Math.max(0, this.idleAfterMs - persistedIdleMs))
+    return false
+  }
+
+  private armIdleTimer(delayMs: number): void {
+    if (this.timer !== null) {
+      clearTimeout(this.timer)
+      this.timer = null
+    }
+    this.timer = setTimeout(() => {
+      this.timer = null
+      void this.runIfIdle()
+    }, Math.max(0, Math.trunc(delayMs)))
+    if (typeof this.timer.unref === 'function') this.timer.unref()
+  }
 
   /** 记录当前最大 seq 已评估（如手动 compressNow 后），无新消息前不再重复调度。 */
   markEvaluated(maxSeq?: number): void {
@@ -409,29 +341,16 @@ export class HostIdleCompressor {
     this.dreamRunner.schedule()
     const meta = this.deps.store.readMeta(DEVICE_HOST_ID)
     if (meta === null || (meta.lastSeq <= this.lastEvaluatedMaxSeq && !this.hasPendingDeterministicUpgrade)) return
-    if (this.timer !== null) {
-      clearTimeout(this.timer)
-      this.timer = null
-    }
-    this.timer = setTimeout(() => {
-      this.timer = null
-      void this.runIfIdle()
-    }, this.idleAfterMs)
-    if (typeof this.timer.unref === 'function') this.timer.unref()
+    this.armIdleTimer(this.idleAfterMs)
   }
 
   /** 新消息、事件唤醒、手动压缩、中止或排空时调用：立即取消待触发定时器与在途摘要/Dreaming 请求。 */
   cancel(): void {
     this.dreamRunner.cancel()
     this.hasPendingDeterministicUpgrade = false
-    if (this.timer !== null) {
-      clearTimeout(this.timer)
-      this.timer = null
-    }
-    if (this.activeAbort !== null) {
-      this.activeAbort.abort()
-      this.activeAbort = null
-    }
+    if (this.timer !== null) { clearTimeout(this.timer); this.timer = null }
+    if (this.startupTimer !== null) { clearTimeout(this.startupTimer); this.startupTimer = null }
+    if (this.activeAbort !== null) { this.activeAbort.abort(); this.activeAbort = null }
   }
 
   stop(): void {
@@ -482,11 +401,21 @@ export class HostIdleCompressor {
       return false
     }
 
-    const routeRes = this.deps.resolveLlmRoute(meta.modelSelection)
-    if (!routeRes.ok) {
+    const mainRouteRes = this.deps.resolveLlmRoute(meta.modelSelection)
+    const summaryRouteRes = resolveCompressionLlmRoute(
+      {
+        resolveLlmRoute: this.deps.resolveLlmRoute,
+        ...(this.deps.resolveDreamLlmRoute !== undefined
+          ? { resolveDreamLlmRoute: this.deps.resolveDreamLlmRoute }
+          : {}),
+      },
+      meta.modelSelection,
+    )
+    if (!summaryRouteRes.ok) {
       this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
       return false
     }
+    const budgetRoute = mainRouteRes.ok ? mainRouteRes.route : summaryRouteRes.route
 
     const abortCtrl = new AbortController()
     this.activeAbort = abortCtrl
@@ -502,18 +431,25 @@ export class HostIdleCompressor {
           : undefined
 
       const llmCommon = {
-        route: routeRes.route, signal: abortCtrl.signal,
+        route: summaryRouteRes.route, signal: abortCtrl.signal,
         ...(proxyEnv !== undefined ? { proxyEnv } : {}),
         ...(this.deps.fetchImpl !== undefined ? { fetchImpl: this.deps.fetchImpl } : {}),
         ...(this.deps.streamImpl !== undefined ? { streamImpl: this.deps.streamImpl } : {}),
       }
       const generated: CompressionSpan[] = []
       const nowIso = this.deps.now().toISOString()
+      const nowMs = this.deps.now().getTime()
+      const existingShadows = this.deps.store.readShadowSummaries(DEVICE_HOST_ID)
+      let shadowHits = 0
       for (const range of selection.ranges) {
         if (this.isInterrupted(abortCtrl.signal)) return false
-        const res = await summarizeSpanWithLlm({ entries, startSeq: range.startSeq, endSeq: range.endSeq, ...llmCommon })
+        const res = await summarizeRangePreferShadow({
+          entries, startSeq: range.startSeq, endSeq: range.endSeq, contextStartSeq,
+          existingShadows, nowIso, nowMs, ...llmCommon,
+        })
         if (this.isInterrupted(abortCtrl.signal)) return false
-        generated.push({ startSeq: range.startSeq, endSeq: range.endSeq, summary: res.summary, createdAt: nowIso, source: res.source, ...(res.fallbackReason !== undefined ? { fallbackReason: res.fallbackReason } : {}) })
+        if (res.fromShadow) shadowHits += 1
+        generated.push(res.span)
       }
 
       const mergedMicroSpans: CompressionSpan[] = []
@@ -560,6 +496,14 @@ export class HostIdleCompressor {
         for (const span of upgradedSpans) merged = replaceMergedSpanGroup(merged, span)
         for (const span of generated) merged = mergeCompressionSpan(merged, span)
         this.deps.store.writeCompressions(DEVICE_HOST_ID, merged)
+        this.deps.store.writeShadowSummaries(
+          DEVICE_HOST_ID,
+          pruneStaleShadowSummaries(existingShadows, { contextStartSeq, existingSpans: merged, nowMs }),
+        )
+        if (shadowHits > 0) {
+          this.deps.store.recordShadowSummaryHit(DEVICE_HOST_ID, nowIso, shadowHits)
+          this.logger.info('hostAgent.shadow_summary_applied', { phase: 'idle', shadowHits })
+        }
       }
       this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
 
@@ -579,16 +523,21 @@ export class HostIdleCompressor {
           this.deps.store
             .readWireJournal(DEVICE_HOST_ID)
             .filter(t => t.endSeq > latestSkipSeq && t.endSeq > contextStartSeq),
-          routeRes.route.protocol,
+          budgetRoute.protocol,
         )
       ).turns
       const actor = buildMemoryActor({ ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}), listManagedProjects: this.deps.listManagedProjects })
       const memoryProjection = buildActorLayer0MemoryProjection(this.deps.memoryStore, actor)
       const digests = this.deps.store.readArchiveDigests(DEVICE_HOST_ID)
       const toolSchemas = this.deps.listToolSchemas?.()
-      const baseBudgets = computeContextBudgets(routeRes.route.contextWindow)
+      const baseBudgets = computeContextBudgets(budgetRoute.contextWindow)
       const hardBudgetTokens = baseBudgets.hardBudgetTokens
-      const softBudgetTokens = resolveAdaptiveSoftBudgetTokens(baseBudgets.softBudgetTokens, hardBudgetTokens, this.deps.store.readCacheDiagnostics(DEVICE_HOST_ID))
+      const latestDiagnostics = this.deps.store.readCacheDiagnostics(DEVICE_HOST_ID)
+      const softBudgetTokens = resolveAdaptiveSoftBudgetTokens(baseBudgets.softBudgetTokens, hardBudgetTokens, latestDiagnostics)
+      const tokenCalibrationFactor = resolveEffectiveTokenCalibrationFactor(
+        latestDiagnostics,
+        deriveCalibrationModelKey(budgetRoute.providerId, budgetRoute.model, budgetRoute.protocol),
+      )
       const nextLastCompressedAt =
         generated.length > 0 ? nowIso : meta.compression.lastCompressedAt
       const pruned = buildPrunedLlmMessages({
@@ -598,7 +547,7 @@ export class HostIdleCompressor {
         ...(effectiveActiveSpanStartSeq > 0 ? { activeSpanStartSeq: effectiveActiveSpanStartSeq } : {}),
         liveTailMessage: latestWireTurns.length === 0 ? renderCompactLiveBoardBaseline(extractCompactLiveBoardSnapshot(board)) : '',
         ...(toolSchemas !== undefined ? { tools: toolSchemas } : {}),
-        skipEphemeralPrune: true,
+        skipEphemeralPrune: true, tokenCalibrationFactor,
         softBudgetTokens, hardBudgetTokens,
         archiveDigestCount: digests.length, memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
         ...(nextLastCompressedAt !== undefined ? { lastCompressedAt: nextLastCompressedAt } : {}),

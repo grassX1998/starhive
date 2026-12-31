@@ -1,30 +1,58 @@
 import { createHash } from 'node:crypto'
 import {
   closeSync,
+  existsSync,
   fstatSync,
   fsyncSync,
   openSync,
+  readdirSync,
+  readFileSync,
   readSync,
   writeSync,
 } from 'node:fs'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import {
   hostAgentCompressionStatsSchema,
   hostAgentModelSelectionSchema,
   hostAgentScopeSchema,
+  hostAgentTranscriptEntrySchema,
   isAbsolutePath,
   isWindowsPath,
-  modelProtocolSchema,
   normalizeCrossPlatformPath,
   projectDisplayName,
-  type HostAgentCacheDiagnosticsSummary,
   type HostAgentCompressionStats,
   type HostAgentModelSelection,
   type HostAgentScope,
   type HostAgentTranscriptEntry,
-  type ModelProtocol,
 } from '@starhive/protocol'
+
+export {
+  HOST_ZERO_CACHE_ALERT_MIN_INPUT_TOKENS,
+  HOST_ZERO_CACHE_ALERT_MIN_TURNS,
+  HOST_ZERO_CACHE_TIGHTEN_MIN_INPUT_TOKENS,
+  HOST_ZERO_CACHE_TIGHTEN_MIN_TURNS,
+  HOST_ZERO_CACHE_TIGHT_SOFT_MAX_TOKENS,
+  HOST_ZERO_CACHE_TIGHT_SOFT_MIN_TOKENS,
+  SHORT_INTERVAL_STEP1_WINDOW_MS,
+  TOKEN_CALIBRATION_MAX_FACTOR,
+  TOKEN_CALIBRATION_MIN_FACTOR,
+  TOKEN_CALIBRATION_MIN_SAMPLE_TOKENS,
+  clampTokenCalibrationFactor,
+  computeHostCacheHitRatePct,
+  deriveCalibrationModelKey,
+  isZeroCacheDegraded,
+  parseHostCacheDiagnostics,
+  recordHostShadowSummaryHit,
+  resetHostCacheDiagnosticsCalibration,
+  resetHostCacheDiagnosticsConsecutiveZero,
+  resolveAdaptiveSoftBudgetTokens,
+  resolveEffectiveTokenCalibrationFactor,
+  summarizeHostCacheDiagnostics,
+  updateHostCacheDiagnostics,
+  type HostCacheDiagnostics,
+  type TokenCalibrationSample,
+} from './cacheDiagnostics.js'
 
 export {
   computeContiguousCompressedEndSeq,
@@ -38,31 +66,55 @@ export {
 
 export const DEVICE_HOST_ID = 'device:self'
 export const DEVICE_HOST_SCOPE: HostAgentScope = { kind: 'device' }
-export const DEFAULT_SOFT_BUDGET_TOKENS = 36_000
-export const DEFAULT_HARD_BUDGET_TOKENS = 60_000
+/** 校准估算器后的默认软/硬水位（覆盖 58 工具 Schema ~12k-15k 真实开销，避免热缓存期假超限）。 */
+export const DEFAULT_SOFT_BUDGET_TOKENS = 48_000
+export const DEFAULT_HARD_BUDGET_TOKENS = 80_000
 export const MAX_ARCHIVE_DIGEST_LINES = 200
 export const LAYER2_ARCHIVE_DIGEST_COUNT = 8
 export const LAYER0_ARCHIVE_DIGEST_COUNT = LAYER2_ARCHIVE_DIGEST_COUNT
-export const HOST_ZERO_CACHE_ALERT_MIN_TURNS = 3
-export const HOST_ZERO_CACHE_ALERT_MIN_INPUT_TOKENS = 20_000
-export const HOST_ZERO_CACHE_TIGHTEN_MIN_TURNS = 2
-export const HOST_ZERO_CACHE_TIGHTEN_MIN_INPUT_TOKENS = 20_000
-export const HOST_ZERO_CACHE_TIGHT_SOFT_MIN_TOKENS = 24_000
-export const HOST_ZERO_CACHE_TIGHT_SOFT_MAX_TOKENS = 32_000
 
-/** 脱敏后的 Prompt Cache 诊断计数（不含任何密钥、URL 或主机名）。 */
-export interface HostCacheDiagnostics {
-  eligibleTurns: number
-  totalInputTokens: number
-  totalCacheReadTokens: number
-  /** 按当轮协议折算的累计总输入 Token 分母（anthropic 计 input+cacheRead+cacheWrite，openai 计 input）。 */
-  totalPromptTokens?: number
-  consecutiveZeroCacheTurns: number
-  consecutiveZeroCacheInputTokens: number
-  zeroCacheAlertCount: number
-  lastZeroCacheAlertAt?: string
-  routeProtocol?: ModelProtocol
-  updatedAt: string
+export const MAX_SHADOW_SUMMARY_ENTRIES = 8
+
+export interface ShadowSummaryEntry {
+  startSeq: number
+  endSeq: number
+  contextStartSeq: number
+  summary: string
+  createdAt: string
+  source: 'llm' | 'deterministic'
+  fingerprint: string
+}
+
+export function parseShadowSummaryEntry(value: unknown): ShadowSummaryEntry | null {
+  if (!isPlainRecord(value)) return null
+  const { startSeq, endSeq, contextStartSeq, summary, createdAt, source, fingerprint } = value
+  if (
+    typeof startSeq !== 'number' || !Number.isInteger(startSeq) || startSeq <= 0 ||
+    typeof endSeq !== 'number' || !Number.isInteger(endSeq) || endSeq < startSeq ||
+    typeof contextStartSeq !== 'number' || !Number.isInteger(contextStartSeq) || contextStartSeq < 0 ||
+    typeof summary !== 'string' || summary.trim().length === 0 ||
+    typeof createdAt !== 'string' || createdAt.length === 0 ||
+    (source !== 'llm' && source !== 'deterministic') ||
+    typeof fingerprint !== 'string' || fingerprint.length === 0
+  ) {
+    return null
+  }
+  return {
+    startSeq, endSeq, contextStartSeq,
+    summary: summary.trim(), createdAt, source, fingerprint,
+  }
+}
+
+export function parseShadowSummaries(value: unknown): ShadowSummaryEntry[] {
+  if (!Array.isArray(value)) return []
+  const out: ShadowSummaryEntry[] = []
+  for (const item of value) {
+    const parsed = parseShadowSummaryEntry(item)
+    if (parsed !== null) out.push(parsed)
+  }
+  return out
+    .sort((a, b) => a.startSeq - b.startSeq || a.endSeq - b.endSeq)
+    .slice(-MAX_SHADOW_SUMMARY_ENTRIES)
 }
 
 export interface CompressionSpan {
@@ -212,225 +264,6 @@ export function parseHostAgentMetaRecord(value: unknown): HostAgentMetaRecord | 
     compression: compression.data,
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
-  }
-}
-
-export function parseHostCacheDiagnostics(value: unknown): HostCacheDiagnostics | null {
-  if (!isPlainRecord(value)) return null
-  const nonNegInt = (v: unknown): number | null =>
-    typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null
-  const eligibleTurns = nonNegInt(value.eligibleTurns)
-  const totalInputTokens = nonNegInt(value.totalInputTokens)
-  const totalCacheReadTokens = nonNegInt(value.totalCacheReadTokens)
-  const consecutiveZeroCacheTurns = nonNegInt(value.consecutiveZeroCacheTurns)
-  const consecutiveZeroCacheInputTokens = nonNegInt(value.consecutiveZeroCacheInputTokens)
-  const zeroCacheAlertCount = nonNegInt(value.zeroCacheAlertCount)
-  if (
-    eligibleTurns === null ||
-    totalInputTokens === null ||
-    totalCacheReadTokens === null ||
-    consecutiveZeroCacheTurns === null ||
-    consecutiveZeroCacheInputTokens === null ||
-    zeroCacheAlertCount === null ||
-    typeof value.updatedAt !== 'string' ||
-    value.updatedAt.length === 0
-  ) {
-    return null
-  }
-  const parsedProtocol = modelProtocolSchema.safeParse(value.routeProtocol)
-  const routeProtocol = parsedProtocol.success ? parsedProtocol.data : undefined
-  const totalPromptTokens = nonNegInt(value.totalPromptTokens) ?? undefined
-  const lastZeroCacheAlertAt =
-    typeof value.lastZeroCacheAlertAt === 'string' && value.lastZeroCacheAlertAt.length > 0
-      ? value.lastZeroCacheAlertAt
-      : undefined
-  return {
-    eligibleTurns,
-    totalInputTokens,
-    totalCacheReadTokens,
-    ...(totalPromptTokens !== undefined ? { totalPromptTokens } : {}),
-    consecutiveZeroCacheTurns,
-    consecutiveZeroCacheInputTokens,
-    zeroCacheAlertCount,
-    ...(lastZeroCacheAlertAt !== undefined ? { lastZeroCacheAlertAt } : {}),
-    ...(routeProtocol !== undefined ? { routeProtocol } : {}),
-    updatedAt: value.updatedAt,
-  }
-}
-
-/**
- * 计算缓存命中率分母（总输入 Token）：
- * - 新数据直接取按当轮协议累计的 `totalPromptTokens`；
- * - 旧持久化数据无该字段时，按 `routeProtocol` 兼容推算：`anthropic-messages` 的 `inputTokens`
- *   不含 `cacheReadTokens`，需相加作为分母；`openai-responses`/`openai-chat` 已包含，不重复相加。
- */
-function resolveHostCachePromptTokensDenominator(diagnostics: HostCacheDiagnostics): number {
-  if (diagnostics.totalPromptTokens !== undefined) return diagnostics.totalPromptTokens
-  return diagnostics.routeProtocol === 'anthropic-messages'
-    ? diagnostics.totalInputTokens + diagnostics.totalCacheReadTokens
-    : diagnostics.totalInputTokens
-}
-
-/**
- * 更新脱敏 Prompt Cache 诊断计数：
- * 当连续零命中轮次与累计输入 Token 均达到阈值且 cacheReadTokens 仍为 0 时递增告警计数。
- */
-export function updateHostCacheDiagnostics(
-  prev: HostCacheDiagnostics | null,
-  sample: {
-    inputTokens?: number
-    cacheReadTokens?: number
-    cacheWriteTokens?: number
-    routeProtocol?: ModelProtocol
-    at: string
-  },
-  thresholds?: { minTurns?: number; minInputTokens?: number },
-): HostCacheDiagnostics {
-  const inputTokens = Math.max(0, Math.floor(sample.inputTokens ?? 0))
-  const cacheReadTokens = Math.max(0, Math.floor(sample.cacheReadTokens ?? 0))
-  const cacheWriteTokens = Math.max(0, Math.floor(sample.cacheWriteTokens ?? 0))
-  const base: HostCacheDiagnostics = prev ?? {
-    eligibleTurns: 0,
-    totalInputTokens: 0,
-    totalCacheReadTokens: 0,
-    totalPromptTokens: 0,
-    consecutiveZeroCacheTurns: 0,
-    consecutiveZeroCacheInputTokens: 0,
-    zeroCacheAlertCount: 0,
-    updatedAt: sample.at,
-  }
-  const effectiveProtocol = sample.routeProtocol ?? base.routeProtocol
-  // anthropic-messages 的 inputTokens 仅计未命中且未写入缓存的新增输入；openai-* 的 inputTokens 已含 cached_tokens。
-  const promptTokens =
-    effectiveProtocol === 'anthropic-messages'
-      ? inputTokens + cacheReadTokens + cacheWriteTokens
-      : inputTokens
-  if (promptTokens <= 0) {
-    return {
-      ...base,
-      ...(sample.routeProtocol !== undefined ? { routeProtocol: sample.routeProtocol } : {}),
-      updatedAt: sample.at,
-    }
-  }
-  const minTurns = Math.max(1, thresholds?.minTurns ?? HOST_ZERO_CACHE_ALERT_MIN_TURNS)
-  const minInputTokens = Math.max(
-    1,
-    thresholds?.minInputTokens ?? HOST_ZERO_CACHE_ALERT_MIN_INPUT_TOKENS,
-  )
-  const consecutiveZeroCacheTurns =
-    cacheReadTokens > 0 ? 0 : base.consecutiveZeroCacheTurns + 1
-  const consecutiveZeroCacheInputTokens =
-    cacheReadTokens > 0 ? 0 : base.consecutiveZeroCacheInputTokens + promptTokens
-  const triggered =
-    cacheReadTokens === 0 &&
-    consecutiveZeroCacheTurns >= minTurns &&
-    consecutiveZeroCacheInputTokens >= minInputTokens
-  const prevTotalPromptTokens = resolveHostCachePromptTokensDenominator(base)
-  return {
-    eligibleTurns: base.eligibleTurns + 1,
-    totalInputTokens: base.totalInputTokens + inputTokens,
-    totalCacheReadTokens: base.totalCacheReadTokens + cacheReadTokens,
-    totalPromptTokens: prevTotalPromptTokens + promptTokens,
-    consecutiveZeroCacheTurns,
-    consecutiveZeroCacheInputTokens,
-    zeroCacheAlertCount: triggered ? base.zeroCacheAlertCount + 1 : base.zeroCacheAlertCount,
-    ...(triggered
-      ? { lastZeroCacheAlertAt: sample.at }
-      : base.lastZeroCacheAlertAt !== undefined
-        ? { lastZeroCacheAlertAt: base.lastZeroCacheAlertAt }
-        : {}),
-    ...(sample.routeProtocol !== undefined
-      ? { routeProtocol: sample.routeProtocol }
-      : base.routeProtocol !== undefined
-        ? { routeProtocol: base.routeProtocol }
-        : {}),
-    updatedAt: sample.at,
-  }
-}
-
-/**
- * 连续 >=2 轮高输入 0-Cache 时临时收紧 softBudgetTokens 至 [24k, 32k] 区间，
- * 避免上游未命中 Prompt Cache 时每轮重复发送 70k-100k 全价输入；
- * 一旦恢复缓存命中（consecutiveZeroCacheTurns 归零）立即恢复原始软水位。
- */
-export function resolveAdaptiveSoftBudgetTokens(
-  baseSoftBudgetTokens: number,
-  hardBudgetTokens: number,
-  diagnostics: HostCacheDiagnostics | null | undefined,
-  options?: {
-    minTurns?: number
-    minInputTokens?: number
-    tightMinTokens?: number
-    tightMaxTokens?: number
-  },
-): number {
-  if (diagnostics === null || diagnostics === undefined) return baseSoftBudgetTokens
-  const minTurns = Math.max(1, options?.minTurns ?? HOST_ZERO_CACHE_TIGHTEN_MIN_TURNS)
-  const minInputTokens = Math.max(
-    1,
-    options?.minInputTokens ?? HOST_ZERO_CACHE_TIGHTEN_MIN_INPUT_TOKENS,
-  )
-  if (
-    diagnostics.consecutiveZeroCacheTurns < minTurns ||
-    diagnostics.consecutiveZeroCacheInputTokens < minInputTokens
-  ) {
-    return baseSoftBudgetTokens
-  }
-  const tightMin = Math.max(
-    1_200,
-    options?.tightMinTokens ?? HOST_ZERO_CACHE_TIGHT_SOFT_MIN_TOKENS,
-  )
-  const tightMax = Math.max(
-    tightMin,
-    options?.tightMaxTokens ?? HOST_ZERO_CACHE_TIGHT_SOFT_MAX_TOKENS,
-  )
-  const extraTurns = Math.max(0, diagnostics.consecutiveZeroCacheTurns - minTurns)
-  const target = Math.max(tightMin, tightMax - extraTurns * 4_000)
-  return Math.min(baseSoftBudgetTokens, target, Math.max(1_200, hardBudgetTokens - 256))
-}
-
-/** 清空会话上下文时重置连续 0 命中计数与降级保护态，保留累计诊断统计。 */
-export function resetHostCacheDiagnosticsConsecutiveZero(
-  prev: HostCacheDiagnostics | null,
-  at: string,
-): HostCacheDiagnostics | null {
-  if (prev === null) return null
-  return {
-    ...prev,
-    consecutiveZeroCacheTurns: 0,
-    consecutiveZeroCacheInputTokens: 0,
-    updatedAt: at,
-  }
-}
-
-/** 判断当前是否处于连续 0-Cache 命中降级保护态（与自适应软水位收紧阈值保持一致）。 */
-export function isZeroCacheDegraded(
-  diagnostics: HostCacheDiagnostics | null | undefined,
-): boolean {
-  if (diagnostics === null || diagnostics === undefined) return false
-  return (
-    diagnostics.consecutiveZeroCacheTurns >= HOST_ZERO_CACHE_TIGHTEN_MIN_TURNS &&
-    diagnostics.consecutiveZeroCacheInputTokens >= HOST_ZERO_CACHE_TIGHTEN_MIN_INPUT_TOKENS
-  )
-}
-
-/** 生成暴露给 HostAgentSummary 的低噪、脱敏缓存诊断摘要。 */
-export function summarizeHostCacheDiagnostics(
-  diagnostics: HostCacheDiagnostics | null | undefined,
-): HostAgentCacheDiagnosticsSummary | undefined {
-  if (diagnostics === null || diagnostics === undefined || diagnostics.eligibleTurns <= 0) {
-    return undefined
-  }
-  const denominator = resolveHostCachePromptTokensDenominator(diagnostics)
-  const hitRatePct =
-    denominator > 0
-      ? Math.min(100, Math.max(0, Math.round((diagnostics.totalCacheReadTokens / denominator) * 100)))
-      : 0
-  return {
-    hitRatePct,
-    consecutiveZeroCacheTurns: diagnostics.consecutiveZeroCacheTurns,
-    zeroCacheDegraded: isZeroCacheDegraded(diagnostics),
-    zeroCacheAlertCount: diagnostics.zeroCacheAlertCount,
   }
 }
 
@@ -643,4 +476,51 @@ export function sanitizeTranscriptDraft(draft: TranscriptEntryDraft): Transcript
       : {}),
     ...(boundedStopDetail !== undefined ? { stopDetail: boundedStopDetail } : {}),
   }
+}
+
+export function parseTranscriptJsonlFile(file: string): HostAgentTranscriptEntry[] {
+  if (!existsSync(file)) return []
+  let raw: string
+  try { raw = readFileSync(file, 'utf8') } catch { return [] }
+  const entries: HostAgentTranscriptEntry[] = []
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed.length === 0) continue
+    try {
+      const parsed = hostAgentTranscriptEntrySchema.safeParse(JSON.parse(trimmed))
+      if (parsed.success) entries.push(parsed.data)
+    } catch { /* 忽略损坏单行 */ }
+  }
+  return entries
+}
+
+export function listLegacyProjectHostDirs(
+  baseDir: string,
+  projectPathFilter?: string,
+): Array<{ hostId: string; dir: string; projectPath?: string }> {
+  if (!existsSync(baseDir)) return []
+  const normFilter =
+    projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : undefined
+  let names: string[]
+  try { names = readdirSync(baseDir) } catch { return [] }
+  const out: Array<{ hostId: string; dir: string; projectPath?: string }> = []
+  for (const dirName of names) {
+    if (!dirName.startsWith('project-')) continue
+    const dir = join(baseDir, dirName)
+    let projectPath: string | undefined
+    let hostId = dirName
+    const metaFile = join(dir, 'meta.json')
+    if (existsSync(metaFile)) {
+      try {
+        const meta = parseHostAgentMetaRecord(JSON.parse(readFileSync(metaFile, 'utf8')))
+        if (meta !== null) {
+          hostId = meta.hostId
+          if (meta.scope.kind === 'project') projectPath = normalizeProjectPath(meta.scope.projectPath)
+        }
+      } catch { /* ignore */ }
+    }
+    if (normFilter !== undefined && projectPath !== normFilter) continue
+    out.push({ hostId, dir, ...(projectPath !== undefined ? { projectPath } : {}) })
+  }
+  return out
 }

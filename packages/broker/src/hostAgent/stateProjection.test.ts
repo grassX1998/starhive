@@ -230,6 +230,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       consecutiveZeroCacheTurns: 3,
       zeroCacheDegraded: true,
       zeroCacheAlertCount: 1,
+      shortIntervalStep1HitRatePct: 0,
     })
 
     // 恢复缓存命中后自动解除降级态并更新命中率（anthropic-messages 分母含 input + cacheRead = 48k，8k/48k = 17%）
@@ -244,6 +245,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       consecutiveZeroCacheTurns: 0,
       zeroCacheDegraded: false,
       zeroCacheAlertCount: 1,
+      shortIntervalStep1HitRatePct: 33,
     })
   })
 

@@ -298,10 +298,10 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
         return true
       },
       streamImpl: async () => {
-        if (turnIndex === 0) {
-          turnIndex = 1
+        if (turnIndex < 2) {
+          turnIndex += 1
           return {
-            text: '首轮完成。',
+            text: `第 ${turnIndex} 轮完成。`,
             toolCalls: [],
             stopReason: 'end_turn',
             usage: { inputTokens: 50, outputTokens: 10 },
@@ -327,14 +327,14 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
               {
                 callId: 'c-cmp-self',
                 name: 'compress_history',
-                input: { startSeq: 1, endSeq: 3, summary: '非法包含当前轮' },
-                rawInputJson: '{"startSeq":1,"endSeq":3,"summary":"非法包含当前轮"}',
+                input: { startSeq: 1, endSeq: 5, summary: '非法包含当前轮' },
+                rawInputJson: '{"startSeq":1,"endSeq":5,"summary":"非法包含当前轮"}',
               },
               {
                 callId: 'c-cmp',
                 name: 'compress_history',
-                input: { startSeq: 1, endSeq: 2, summary: '阶段一完成：已完成首轮排查并确认所有前置条件就绪。' },
-                rawInputJson: '{"startSeq":1,"endSeq":2,"summary":"阶段一完成：已完成首轮排查并确认所有前置条件就绪。"}',
+                input: { startSeq: 1, endSeq: 4, summary: '阶段一完成：已完成前两轮排查并确认所有前置条件就绪。' },
+                rawInputJson: '{"startSeq":1,"endSeq":4,"summary":"阶段一完成：已完成前两轮排查并确认所有前置条件就绪。"}',
               },
             ],
             stopReason: 'tool_use',
@@ -351,6 +351,7 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     })
 
     await manager.sendUserMessageAndWait(scope, '第一轮历史消息')
+    await manager.sendUserMessageAndWait(scope, '第二轮历史消息')
     await manager.sendUserMessageAndWait(scope, '记住规则并压缩')
     const agent = await manager.getAgent(scope)
     expect(agent.summary.compression.memoryBytes).toBe(0)

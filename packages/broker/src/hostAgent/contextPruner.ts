@@ -6,6 +6,7 @@ import type {
 import {
   DOCUMENT_TOKENS_ESTIMATE,
   IMAGE_TOKENS_ESTIMATE,
+  applyTokenCalibration,
   clampSingleText,
   clampTextToTokenBudget,
   estimateLlmMessageTokens,
@@ -79,6 +80,10 @@ export interface PruneContextInput {
   wireImageLimitExceeded?: boolean
   /** 可选：跳过仅用于发往 LLM 的内存临时折叠与硬水位裁剪，按真实持久态重算 estimatedTokens（用于 meta.json 统计）。 */
   skipEphemeralPrune?: boolean
+  /** 可选：基于上游 usage.lastInputTokens 的实测 EMA 估算校准系数（默认 1.0）。 */
+  tokenCalibrationFactor?: number
+  /** 可选：热窗 Append-Only 保护时抑制当轮自动压缩（仍计算 suggestedCompressRange 供 Shadow Pre-Summary 使用）。 */
+  suppressAutoCompress?: boolean
   softBudgetTokens?: number
   hardBudgetTokens?: number
   archiveDigestCount: number
@@ -91,6 +96,8 @@ export interface PruneContextOutput {
   stats: HostAgentCompressionStats
   shouldAutoCompress: boolean
   suggestedCompressRange?: { startSeq: number; endSeq: number }
+  /** 建议压缩区间内未压缩分块的校准后 Token 净增量（供 TTL-Aware 高水位大批次门禁判定）。 */
+  suggestedCompressTokens?: number
 }
 
 type RenderedChunk = RenderedPrunerChunk
@@ -420,8 +427,10 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
     }
   }
 
-  const systemTokens = estimateTokens(input.systemPrefix)
-  const toolsTokens = estimateToolsTokens(input.tools)
+  const calFactor = input.tokenCalibrationFactor
+  const scaleTokens = (raw: number): number => applyTokenCalibration(raw, calFactor)
+  const systemTokens = scaleTokens(estimateTokens(input.systemPrefix))
+  const toolsTokens = scaleTokens(estimateToolsTokens(input.tools))
   const tailImageTokens =
     (input.liveTailImages?.length ?? 0) * IMAGE_TOKENS_ESTIMATE +
     (input.liveTailDocuments?.length ?? 0) * DOCUMENT_TOKENS_ESTIMATE
@@ -443,12 +452,14 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
       ? { wireAttachmentRefs: input.liveTailAttachmentRefs }
       : {}),
   }
-  const tailTokens = estimateLlmMessageTokens(tailMessage)
+  const tailTokens = scaleTokens(estimateLlmMessageTokens(tailMessage))
 
   const normalizedChunks = coalesceAdjacentCompressedChunks(
     chunks,
     makeChunk,
     MAX_SINGLE_MESSAGE_CHARS,
+  ).map(chunk =>
+    calFactor !== undefined ? { ...chunk, tokens: scaleTokens(chunk.tokens) } : chunk,
   )
   const rawHistoryTokens = normalizedChunks.reduce((sum, c) => sum + c.tokens, 0)
   const rawEstimatedTokens = systemTokens + toolsTokens + rawHistoryTokens + tailTokens
@@ -456,6 +467,7 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
   // 越过软水位（或活跃窗口图片超限）时仅计算滞回批量压缩区间，当轮保持原始 normalizedChunks 以保住热缓存（绝不做内存临时折叠）
   const activeChunks: RenderedChunk[] = [...normalizedChunks]
   let effectiveSuggestedRange: { startSeq: number; endSeq: number } | undefined
+  let suggestedCompressTokens: number | undefined
   if (
     input.skipEphemeralPrune !== true &&
     (rawEstimatedTokens >= softBudget || input.wireImageLimitExceeded === true)
@@ -468,6 +480,12 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
       softBudget,
       wireImageLimitExceeded: input.wireImageLimitExceeded === true,
     })
+    if (effectiveSuggestedRange !== undefined) {
+      const range = effectiveSuggestedRange
+      suggestedCompressTokens = normalizedChunks
+        .filter(c => !c.isCompressed && c.startSeq >= range.startSeq && c.endSeq <= range.endSeq)
+        .reduce((sum, c) => sum + c.tokens, 0)
+    }
   }
 
   if (input.skipEphemeralPrune !== true) {
@@ -524,8 +542,9 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
   const estimatedTokens =
     systemTokens +
     toolsTokens +
-    finalMessages.reduce((sum, m) => sum + estimateLlmMessageTokens(m), 0)
+    scaleTokens(finalMessages.reduce((sum, m) => sum + estimateLlmMessageTokens(m), 0))
   const shouldAutoCompress =
+    input.suppressAutoCompress !== true &&
     (rawEstimatedTokens >= softBudget || input.wireImageLimitExceeded === true) &&
     effectiveSuggestedRange !== undefined
 
@@ -545,5 +564,6 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
     ...(effectiveSuggestedRange !== undefined
       ? { suggestedCompressRange: effectiveSuggestedRange }
       : {}),
+    ...(suggestedCompressTokens !== undefined ? { suggestedCompressTokens } : {}),
   }
 }

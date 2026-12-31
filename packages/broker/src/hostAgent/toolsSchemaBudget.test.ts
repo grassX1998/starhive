@@ -143,7 +143,8 @@ describe('control plane tool schemas slimming & steady-state pruning', () => {
       expect(tool.inputSchema.type).toBe('object')
     }
     const totalTokens = estimateToolsTokens(tools)
-    expect(totalTokens).toBeLessThanOrEqual(7_950)
+    // 校准 JSON 结构符与每工具协议封装头后，58 工具 Schema 估算收口在 11.2k 内（对齐实测 BPE）
+    expect(totalTokens).toBeLessThanOrEqual(11_200)
 
     const layer0Core = buildLayer0SystemPrefix({ scope: { kind: 'device' } })
     expect(estimateTokens(layer0Core)).toBeLessThanOrEqual(1_750)

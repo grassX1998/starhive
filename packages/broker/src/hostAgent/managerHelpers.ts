@@ -49,6 +49,9 @@ export interface ManagerHelperDeps {
   resolveLlmRoute: (
     sel?: HostAgentMetaRecord['modelSelection'],
   ) => { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
+  resolveDreamLlmRoute?: (
+    sel?: HostAgentMetaRecord['modelSelection'],
+  ) => { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
   getTurnState: (hostId: string) => HostAgentTurnState | undefined
   now: () => Date
   emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
