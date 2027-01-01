@@ -119,8 +119,6 @@ describe('agy chat.childHistory ownership & path traversal enforcement', () => {
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
       now: () => new Date('2026-06-01T02:00:00.000Z'),
       launcher: { isAlive: vi.fn(), stop: vi.fn() },
-      systemEnginesAllowed: () => true,
-      lazyEventsAllowed: () => false,
       notifyChatsChanged: vi.fn(),
       runtimes: new Map([[chatId, runtime]]),
       listSummaryCache: new Map(),

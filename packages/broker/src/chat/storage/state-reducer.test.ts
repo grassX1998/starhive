@@ -163,4 +163,76 @@ describe('state-reducer & buildChatSummary 子 Agent / 后台任务计数', () =
       }),
     ).toBe(false)
   })
+
+  it('run_workflow / swarm(add) / schedule 与转后台 run_command 在 running 与 idle 均计入 runningBgTasks，swarm(status) 不误计', () => {
+    const state = reconstructChat(BASE_META, [])
+    applyChatStateEvent(state, { type: 'turn_state', state: 'running', turnId: 't-bg' })
+    applyChatStateEvent(state, {
+      type: 'tool_call', id: 'wf-1', name: 'run_workflow', kind: 'workflow', status: 'running', summary: '运行工作流',
+    })
+    applyChatStateEvent(state, {
+      type: 'tool_call', id: 'sw-add', name: 'swarm', kind: 'swarm', status: 'running', summary: '启动协作代理',
+      input: JSON.stringify({ action: 'add', name: 'worker-1' }),
+    })
+    applyChatStateEvent(state, {
+      type: 'tool_call', id: 'sw-status', name: 'swarm', kind: 'swarm', status: 'running', summary: '查看协作状态',
+      input: JSON.stringify({ action: 'status' }),
+    })
+    applyChatStateEvent(state, {
+      type: 'tool_call', id: 'sch-1', name: 'schedule', kind: 'schedule', status: 'running', summary: '定时任务',
+    })
+    applyChatStateEvent(state, {
+      type: 'tool_call', id: 'cmd-bg', name: 'run_command', kind: 'shell', status: 'running', summary: 'pnpm build',
+      output: 'Command is still running in the background (TaskId: bg-1)',
+    })
+
+    // running 期间：4 个显式后台原语计入 runningBgTasks，swarm(status) 不计入
+    expect(countRunningTasks(state.runningTools, 'running')).toEqual({
+      runningSubagents: 0,
+      runningBgTasks: 4,
+    })
+
+    // 切 idle 后仍保持活跃后台任务，阻止 restartIdleHost 与 taskAutoRecycle 误杀/提前归档
+    applyChatStateEvent(state, {
+      type: 'tool_call', id: 'sw-status', name: 'swarm', kind: 'swarm', status: 'succeeded', summary: '查看协作状态',
+    })
+    applyChatStateEvent(state, { type: 'turn_state', state: 'idle', turnId: 't-bg' })
+    const summary = buildChatSummary(BASE_META, state, { hostAlive: true })
+    expect(summary.runningBgTasks).toBe(4)
+  })
+
+  it('countRunningTasks 按 childRef 对运行中子代理去重，防止 synthetic 与真实卡片双重计数', () => {
+    const state = reconstructChat(BASE_META, [])
+    applyChatStateEvent(state, {
+      type: 'tool_call',
+      id: 'agy-subagent-child-1',
+      name: 'invoke_subagent',
+      kind: 'task',
+      status: 'running',
+      summary: '子会话 child-1',
+      childRef: 'child-1',
+    })
+    applyChatStateEvent(state, {
+      type: 'tool_call',
+      id: 'call_real_1',
+      name: 'invoke_subagent',
+      kind: 'task',
+      status: 'running',
+      summary: '委派子任务 Researcher',
+      childRef: 'child-1',
+    })
+    applyChatStateEvent(state, {
+      type: 'tool_call',
+      id: 'call_real_2',
+      name: 'invoke_subagent',
+      kind: 'task',
+      status: 'running',
+      summary: '委派子任务 Reviewer',
+      childRef: 'child-2',
+    })
+    expect(countRunningTasks(state.runningTools, 'idle')).toEqual({
+      runningSubagents: 2,
+      runningBgTasks: 0,
+    })
+  })
 })

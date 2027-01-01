@@ -66,7 +66,7 @@ function makeDeviceRuntime(input: {
     engines: null,
     systemEngines: null,
     agentConfig: null,
-    updater: { start: vi.fn(), startDirect: vi.fn(), isUpdating: () => false } as never,
+    updater: { startDirect: vi.fn(), isUpdating: () => false } as never,
     projects: {
       list: () => [],
       add: vi.fn(() => ({ project: { path: '/tmp/p', addedAt: new Date().toISOString() } })),
@@ -302,7 +302,6 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       notifyChatsChanged: () => undefined,
       listSummaryCache: new Map(),
       runtimes: new Map(),
-      systemEnginesAllowed: () => true,
       resolveChatCwd: async (p: string) => p,
       allocateChatId: async () => `subchat${String(++chatSeq).padStart(5, '0')}`,
       ensureHost: async (chatId: string) => ({ chatId }) as never,
@@ -342,7 +341,7 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       title: 'Sub A',
       goal: 'Goal A',
       prompt: 'Prompt A',
-      engine: 'claude',
+      engine: 'agy',
       idempotencyKey: 'shared-key',
     })
     expect(subA.reused).toBe(false)
@@ -357,7 +356,7 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       title: 'Sub B',
       goal: 'Goal B',
       prompt: 'Prompt B',
-      engine: 'claude',
+      engine: 'agy',
       idempotencyKey: 'shared-key',
     })
     expect(subB.reused).toBe(false)
@@ -373,7 +372,7 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       title: 'Sub A',
       goal: 'Goal A',
       prompt: 'Prompt A',
-      engine: 'claude',
+      engine: 'agy',
       idempotencyKey: 'shared-key',
     })
     expect(subARetry.reused).toBe(true)
@@ -442,7 +441,7 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       deviceId: laggingId.deviceId,
       signPubKey: laggingId.sign.pubKey,
       boxPubKey: laggingId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'Lagging',
     })
     const laggingWs = WorkspaceRuntime.importSnapshot({
@@ -459,7 +458,7 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       deviceId: clientId.deviceId,
       signPubKey: clientId.sign.pubKey,
       boxPubKey: clientId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       deviceKind: 'client',
       label: 'Client',
     })

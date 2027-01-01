@@ -3,9 +3,7 @@ import { arch as osArch, homedir as osHomedir, hostname as osHostname, platform 
 
 import {
   MAX_WS_BUFFERED_BYTES,
-  type BrokerResBody,
   type DeviceTools,
-  type ProtocolError,
   type TailnetInfo,
 } from '@starhive/protocol'
 
@@ -13,24 +11,18 @@ import type { AgentRuntimeProvider } from '../chat/contracts.js'
 import type { AgentHostLauncher } from '../chat/launcher.js'
 import type { EngineManager } from '../engines/index.js'
 import type { SystemEngineProbe } from '../engines/system.js'
-import type { Credentials } from '../enroll.js'
 import { silentLogger, type Logger } from '../log.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { expandHomeCwd } from '../shared/paths.js'
 import type { TmuxCommands } from '../tmux.js'
-import type { PendingUpdateReceipt } from '../update-receipt.js'
 import type { UpdaterTimeouts } from '../updater.js'
+import type { WindowsPtyHostRecoveryController } from '../win/ptyHostRecovery.js'
 
 export { pendingKey, rawToBuffer, type PendingRequest } from '../shared/wsFrame.js'
 
 /** 所有时限与容量阈值，测试可注入短值。 */
 export interface ClientTimeouts {
-  reconnectMinMs: number
-  reconnectMaxMs: number
-  handshakeFatalBackoffMs: number
   requestTimeoutMs: number
-  heartbeatIntervalMs: number
-  onlineTimeoutMs: number
   execKillGraceMs: number
   execDefaultTimeoutMs: number
   maxExecOutputBytes: number
@@ -39,19 +31,14 @@ export interface ClientTimeouts {
   /** 托管 tmux server 探测退避：1s 起，封顶 30s。 */
   tmuxProbeMinMs: number
   tmuxProbeMaxMs: number
-  /** hello.tools 单个 `command -v` 检测超时。 */
+  /** 单个 `command -v` 检测超时。 */
   toolsTimeoutMs: number
-  /** hello.tailnet 探测超时（tailscale status --json）。 */
+  /** tailnet 探测超时（tailscale status --json）。 */
   tailnetTimeoutMs: number
 }
 
 export const DEFAULT_TIMEOUTS: ClientTimeouts = {
-  reconnectMinMs: 500,
-  reconnectMaxMs: 30_000,
-  handshakeFatalBackoffMs: 30_000,
   requestTimeoutMs: 10_000,
-  heartbeatIntervalMs: 5_000,
-  onlineTimeoutMs: 15_000,
   execKillGraceMs: 2_000,
   execDefaultTimeoutMs: 0,
   maxExecOutputBytes: 4 * 1024 * 1024,
@@ -64,11 +51,11 @@ export const DEFAULT_TIMEOUTS: ClientTimeouts = {
 }
 
 export interface ReadyInfo {
-  connGen: number
-  configRev: number
+  deviceId: string
+  peerPort: number
 }
 
-/** Phase C 对话能力注入点（引擎运行时由 W3/配置车道实现，测试注入假实现）。 */
+/** 对话能力注入点（测试可注入假实现）。 */
 export interface BrokerChatOptions {
   runtimeProvider?: AgentRuntimeProvider
   launcher?: AgentHostLauncher
@@ -78,31 +65,29 @@ export interface BrokerChatOptions {
 }
 
 /**
- * 真实三引擎适配器已就绪，默认开启 chat.v2 协商（可由 `createBroker({chatSupported})` 覆盖）。
- * 只有为 true 时升级握手才请求 `chat.v2`。
+ * 真实引擎适配器已就绪，默认开启 chat.v2 协商（可由 `createBroker({chatSupported})` 覆盖）。
  */
 export const DEFAULT_CHAT_SUPPORTED = true
 
 export interface BrokerClientOptions {
-  credentials: Credentials
-  gatewayUrl: string
+  deviceId: string
   tmuxSocket: string
-  /** broker root；提供时启用升级（事务/trust/下载目录都在 root 下）。 */
+  /** broker root；提供时启用升级、chat、引擎与本地状态存储。 */
   root?: string
   commands?: TmuxCommands
   /** 托管模式：tmux 命令加 -N，server 由 systemd 管理。 */
   tmuxManaged?: boolean
-  /** 钉扎的 gateway CA PEM（wss 与 https 请求严格校验）。 */
-  ca?: string
+  /** Windows 平台共享 `StarhivePtyHost` 受控恢复器（启动自愈与运行期自愈单一真相源）。 */
+  ptyHostRecovery?: WindowsPtyHostRecoveryController
   /** 工具探测所用环境（默认 process.env）；测试可注入临时 PATH。 */
   toolsEnv?: NodeJS.ProcessEnv
-  /** 直接注入工具探测结果（测试/嵌入式使用），跳过登录 shell 检测。 */
+  /** 测试/嵌入式：存在时跳过系统引擎自动登录 shell 探测。 */
   toolsDetector?: () => Promise<DeviceTools>
   /** 直接注入 tailnet 身份探测（测试/嵌入式使用）。 */
   tailnetDetector?: () => Promise<TailnetInfo | null>
   /**
-   * 系统引擎（agy）探测（A1/A2）。缺省按 `toolsEnv` 用登录 shell 探测；注入了
-   * `toolsDetector`（测试/嵌入式）时缺省不探测（agy 保持 missing），可显式注入。
+   * 系统引擎（agy/dsh）探测。缺省按 `toolsEnv` 用登录 shell 探测；注入了
+   * `toolsDetector`（测试/嵌入式）时缺省不探测，可显式注入。
    */
   systemEngines?: SystemEngineProbe | null
   timeouts?: Partial<ClientTimeouts>
@@ -111,30 +96,24 @@ export interface BrokerClientOptions {
   hostname?: string
   os?: string
   arch?: string
-  /** 设备用户 home；默认 os.homedir()，供 hello 上报与 `~` 展开（测试可注入）。 */
+  /** 设备用户 home；默认 os.homedir()，供 `~` 展开与设备摘要使用（测试可注入）。 */
   home?: string
   logger?: Logger
-  /** 启动时读取的 hello.update 回执；hello 被接受后视为 gateway 已确认。 */
-  pendingUpdateReceipt?: PendingUpdateReceipt
-  /** hello 被接受、回执已上报后调用（用于本地记录 txnId，避免重复上报）。 */
-  onUpdateReceiptReported?: (txnId: string) => void
   /** 测试注入：升级完成后的退出函数，默认 process.exit。 */
   updaterExit?: (code: number) => void
-  /** hello 被网关接受后触发（每次连接成功都会触发）。 */
+  /** Zero-Hub PeerServer 就绪后触发。 */
   onReady?: (info: ReadyInfo) => void
-  /** 对话列表变化（新建/关闭/模式或标题变化）；gateway 车道据此发 chats.changed。 */
+  /** 对话列表变化（新建/关闭/模式或标题变化）。 */
   onChatsChanged?: () => void
-  /** Phase C 对话能力（缺省时使用本 broker 的 agentConfig 作为运行时 provider）。 */
+  /** 对话能力注入（缺省时使用本 broker 的 agentConfig 作为运行时 provider）。 */
   chat?: BrokerChatOptions
-  /** hello 以 PROTOCOL_UNSUPPORTED/UNAUTHORIZED 被拒时触发；用于第二阶段 launcher 判定回滚。 */
-  onHandshakeRejected?: (error: ProtocolError) => void
-  /** 本 broker 是否具备 chat 能力（agent-host 一旦落地即具备）。 */
+  /** 本 broker 是否具备 chat 能力。 */
   chatSupported?: boolean
   /** 测试/嵌入式：注入引擎安装器（默认按 root 创建）。 */
   engines?: EngineManager
-  /** mesh.v1 分布式节点选项（Peer Server、证书管理器、本地 Web 服务、本地控制套接字）。 */
+  /** mesh.v1 分布式节点选项（Peer Server、WorkspaceRuntime、本地 Web 服务、本地控制套接字）。 */
   mesh?: {
-    /** 是否启用 mTLS Peer 直连服务端（生产 run 默认 true，嵌入式测试按需开启）。 */
+    /** 是否启用 mTLS Peer 直连服务端（默认 true）。 */
     peerEnabled?: boolean
     /** Peer 监听端口（默认 8445，测试可传 0 自动分配）。 */
     peerPort?: number
@@ -154,11 +133,6 @@ export interface BrokerClientOptions {
     ) => { host: string; port: number } | null
     /** 是否监听 `<root>/state/control.sock` 本地 CLI 控制套接字。 */
     controlSocket?: boolean
-    directoryPollMs?: number
-    certCheckMs?: number
-    fetchImpl?: typeof fetch
-    /** Zero-Hub 模式：跳过出站连接旧 Hub，纯以 WorkspaceStore + :8445 mTLS 独立运行。 */
-    zeroHub?: boolean
     /** Zero-Hub Workspace 运行时注入（缺省时自动探测 `<root>/state/workspace`）。 */
     workspace?: import('../workspace/runtime.js').WorkspaceRuntime | null
     /** Zero-Hub 反熵周期（ms，默认 30_000；测试可传短值）。 */
@@ -180,17 +154,12 @@ export interface BrokerClientOptions {
 }
 
 export interface BrokerClientState {
-  connected: boolean
-  connGen: number
-  configRev: number
-  configParams: ConfigParams
+  ready: boolean
+  peerPort: number
   activeExecs: number
-  activeTerminals: number[]
 }
 
-export type ConfigParams = BrokerResBody<'hello'>['config']['params']
-
-/** W2 缺省运行时：真实引擎运行时由 W3/配置车道注入；未注入时 host 报 auth/unsupported。 */
+/** 缺省运行时：真实引擎运行时由 agentConfig 注入；未注入时 host 报 auth/unsupported。 */
 export const unavailableRuntimeProvider: AgentRuntimeProvider = {
   async resolve() {
     return {
@@ -201,8 +170,7 @@ export const unavailableRuntimeProvider: AgentRuntimeProvider = {
 
 /** 规范化后的 BrokerClient 不可变配置。 */
 export interface NormalizedBrokerClientConfig {
-  credentials: Credentials
-  gatewayUrl: string
+  deviceId: string
   timeouts: ClientTimeouts
   version: string
   hostname: string
@@ -212,26 +180,20 @@ export interface NormalizedBrokerClientConfig {
   logger: Logger
   root: string | null
   tmuxManaged: boolean
-  ca: string | null
   toolsEnv: NodeJS.ProcessEnv
-  toolsDetector?: () => Promise<DeviceTools>
   tailnetDetector?: () => Promise<TailnetInfo | null>
-  onUpdateReceiptReported?: (txnId: string) => void
   onReady?: (info: ReadyInfo) => void
-  onHandshakeRejected?: (error: ProtocolError) => void
   onChatsChanged?: () => void
   random: () => number
   chatSupported: boolean
   meshOptions: BrokerClientOptions['mesh']
-  zeroHub: boolean
 }
 
 export function normalizeBrokerClientConfig(
   options: BrokerClientOptions,
 ): NormalizedBrokerClientConfig {
   return {
-    credentials: options.credentials,
-    gatewayUrl: options.gatewayUrl,
+    deviceId: options.deviceId,
     timeouts: { ...DEFAULT_TIMEOUTS, ...options.timeouts },
     version: options.version,
     hostname: options.hostname ?? osHostname(),
@@ -241,22 +203,13 @@ export function normalizeBrokerClientConfig(
     logger: options.logger ?? silentLogger,
     root: options.root ?? null,
     tmuxManaged: options.tmuxManaged === true,
-    ca: options.ca ?? null,
     toolsEnv: options.toolsEnv ?? process.env,
-    ...(options.toolsDetector !== undefined ? { toolsDetector: options.toolsDetector } : {}),
     ...(options.tailnetDetector !== undefined ? { tailnetDetector: options.tailnetDetector } : {}),
     ...(options.onReady !== undefined ? { onReady: options.onReady } : {}),
-    ...(options.onHandshakeRejected !== undefined
-      ? { onHandshakeRejected: options.onHandshakeRejected }
-      : {}),
-    ...(options.onUpdateReceiptReported !== undefined
-      ? { onUpdateReceiptReported: options.onUpdateReceiptReported }
-      : {}),
     ...(options.onChatsChanged !== undefined ? { onChatsChanged: options.onChatsChanged } : {}),
     random: options.random ?? Math.random,
     chatSupported: options.chatSupported ?? DEFAULT_CHAT_SUPPORTED,
     meshOptions: options.mesh,
-    zeroHub: options.mesh?.zeroHub === true || options.gatewayUrl.trim() === '',
   }
 }
 

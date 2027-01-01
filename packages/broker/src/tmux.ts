@@ -6,7 +6,13 @@ import { SESSION_KINDS, type ChatEngine, type SessionInfo, type SessionKind } fr
 
 import { silentLogger, type Logger } from './log.js'
 import { AGY_FORCE_FILE_STORAGE_ENV, isMacLaunchdEnv } from './shared/agyAuth.js'
-import { appendDefaultAgyModelArgs } from './shared/agyLaunch.js'
+import {
+  collectSensitiveEnvValues,
+  execTmuxScript,
+  redactTmuxArgs,
+  redactTmuxError,
+  redactTmuxText,
+} from './tmuxSecurity.js'
 
 /** tmux 会话不存在（list/kill/has 的调用方可映射成 NOT_FOUND）。 */
 export class TmuxSessionNotFoundError extends Error {
@@ -18,12 +24,12 @@ export class TmuxSessionNotFoundError extends Error {
   }
 }
 
-/** 托管模式下 tmux server 未运行（systemd 负责拉起）；对用户给可读恢复提示。 */
+/** 托管模式下 tmux server / Windows pty-host 未运行；对用户给可读恢复或排障提示。 */
 export class TmuxServerUnavailableError extends Error {
   readonly code = 'BAD_REQUEST' as const
 
-  constructor() {
-    super('终端服务未运行，正在恢复')
+  constructor(message = '终端服务未运行，正在恢复') {
+    super(message)
     this.name = 'TmuxServerUnavailableError'
   }
 }
@@ -51,12 +57,10 @@ export class TmuxOperationError extends Error {
   }
 }
 
-/** kind → 启动命令；shell 缺省为 `$SHELL -l`，codex/claude/opencode/agy 缺省为同名命令。 */
+/** kind → 启动命令；shell 缺省为 `$SHELL -l`，codex/agy 缺省为同名命令。 */
 export interface TmuxCommands {
   shell?: string
   codex?: string
-  claude?: string
-  opencode?: string
   agy?: string
 }
 
@@ -81,6 +85,8 @@ export interface CreateInternalSessionInput {
   /** 登录 shell 内执行的命令 argv（不经过字符串拼接）。 */
   command: string[]
   kind?: string
+  /** 可选注入到内部会话的非敏感环境变量（如默认并发/线程护栏）。 */
+  env?: Readonly<Record<string, string>>
 }
 
 export interface TmuxManagerOptions {
@@ -146,6 +152,7 @@ const LIST_FORMAT = [
 
 interface TmuxRunError extends Error {
   stderr?: string
+  cmd?: string
   code?: number | string
 }
 
@@ -251,17 +258,24 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     }
   }
 
-  /** 原始 tmux 错误只进日志，不返回给 UI。 */
-  function logRawFailure(context: string, error: unknown): void {
+  /** 原始 tmux 错误只进日志（强制脱敏），不返回给 UI。 */
+  function logRawFailure(context: string, error: unknown, secretValues?: readonly string[]): void {
     const err = error as TmuxRunError
-    const stderr = typeof err.stderr === 'string' ? err.stderr.trim() : ''
+    const message = redactTmuxText(typeof err.message === 'string' ? err.message : String(error), secretValues)
+    const stderr =
+      typeof err.stderr === 'string' ? redactTmuxText(err.stderr.trim(), secretValues) : ''
     logger.warn(
-      `tmux ${context} failed: ${err.message}${stderr.length > 0 ? ` (stderr: ${stderr})` : ''}`,
+      `tmux ${context} failed: ${message}${stderr.length > 0 ? ` (stderr: ${stderr})` : ''}`,
     )
   }
 
-  function humanizeFailure(context: string, error: unknown, message?: string): Error {
-    logRawFailure(context, error)
+  function humanizeFailure(
+    context: string,
+    error: unknown,
+    message?: string,
+    secretValues?: readonly string[],
+  ): Error {
+    logRawFailure(context, error, secretValues)
     return new TmuxOperationError(message)
   }
 
@@ -272,13 +286,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     return ['-u', '-L', socket, '-f', '/dev/null', ...(managed ? ['-N'] : [])]
   }
 
-  function redactEnvArgs(args: readonly string[]): string {
-    return args
-      .map((arg, i) => (i > 0 && args[i - 1] === '-e' ? `${arg.split('=')[0] ?? ''}=[REDACTED]` : arg))
-      .join(' ')
-  }
-
-  function run(args: string[]): Promise<string> {
+  function run(args: string[], secretValues?: readonly string[]): Promise<string> {
     return new Promise((resolve, reject) => {
       execFile(
         'tmux',
@@ -288,7 +296,8 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
           if (error !== null) {
             const err = error as TmuxRunError
             err.stderr = stderr
-            logger.debug(`tmux ${redactEnvArgs(args)} failed: ${stderr.trim()}`)
+            redactTmuxError(err, secretValues)
+            logger.debug(`tmux ${redactTmuxArgs(args, secretValues)} failed: ${(err.stderr ?? '').trim()}`)
             reject(err)
             return
           }
@@ -303,7 +312,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
   }
 
   /**
-   * 会话启动命令。codex/claude/opencode/agy（含自定义命令）经用户登录 shell 启动
+   * 会话启动命令。codex/agy（含自定义命令）经用户登录 shell 启动
    * （`$SHELL -lc 'exec …'`），以继承用户级 PATH、代理等；shell 会话保持 `$SHELL -l`。
    */
   function launchCommandFor(kind: SessionKind, agyConfigDir?: string | null): LaunchCommand {
@@ -316,15 +325,8 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     const override =
       kind === 'codex'
         ? (commands.codex ?? env.STARHIVE_BROKER_CODEX_CMD ?? 'codex')
-        : kind === 'opencode'
-          ? (commands.opencode ?? env.STARHIVE_BROKER_OPENCODE_CMD ?? 'opencode')
-          : kind === 'agy'
-            ? (commands.agy ?? env.STARHIVE_BROKER_AGY_CMD ?? 'agy')
-            : (commands.claude ?? env.STARHIVE_BROKER_CLAUDE_CMD ?? 'claude')
-    let parts = splitCommand(override)
-    if (kind === 'agy') {
-      parts = appendDefaultAgyModelArgs(parts)
-    }
+        : (commands.agy ?? env.STARHIVE_BROKER_AGY_CMD ?? 'agy')
+    const parts = splitCommand(override)
     if (
       kind === 'agy' &&
       agyConfigDir !== undefined &&
@@ -488,44 +490,43 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
       }
     }
     const launch = launchCommandFor(input.kind, agyConfigDir)
+    const secretValues = collectSensitiveEnvValues(engineEnv)
     try {
-      // 新建会话与 @starhive_kind/@starhive_cwd 用同一次 tmux 调用（`\;` 分隔）完成，
-      // 避免会话提前退出导致后续 set-option 单独失败。参数以 argv 传递，不经 shell 拼接。
-      // set-option 的 -t 不接受 `=` 前缀（tmux 3.4 实测），刚创建的会话名精确匹配。
+      // 新建会话与 @starhive_kind/@starhive_cwd 用同一次 tmux 调用（`;` 分隔）完成，
+      // 避免会话提前退出导致后续 set-option 单独失败。set-option 的 -t 不接受 `=` 前缀。
       const envArgs: string[] =
         managedBinDir !== undefined && managedBinDir.length > 0
           ? ['-e', `PATH=${managedBinDir}${env.PATH !== undefined && env.PATH.length > 0 ? `:${env.PATH}` : ''}`]
           : []
+      let hasEngineEnv = false
       if (engineEnv !== null) {
         for (const [key, value] of Object.entries(engineEnv)) {
           if (key === 'PATH' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || /[\0\r\n]/.test(value)) {
             continue
           }
           envArgs.push('-e', `${key}=${value}`)
+          hasEngineEnv = true
         }
       }
-      await run([
-        'new-session',
-        '-d',
-        '-s',
-        name,
-        '-c',
-        input.cwd,
-        ...envArgs,
-        ...launch.argv,
-        ';',
-        'set-option',
-        '-t',
-        name,
-        '@starhive_kind',
-        input.kind,
-        ';',
-        'set-option',
-        '-t',
-        name,
-        '@starhive_cwd',
-        input.cwd,
-      ])
+      const createCmds: string[][] = [
+        ['new-session', '-d', '-s', name, '-c', input.cwd, ...envArgs, ...launch.argv],
+        ['set-option', '-t', name, '@starhive_kind', input.kind],
+        ['set-option', '-t', name, '@starhive_cwd', input.cwd],
+      ]
+      const canUseStdinScript =
+        hasEngineEnv && createCmds.every(cmd => cmd.every(arg => !/[\0\r\n]/.test(arg)))
+      if (canUseStdinScript) {
+        await execTmuxScript(createCmds, {
+          baseArgs: baseArgs(),
+          managed,
+          env,
+          timeoutMs,
+          secretValues,
+          onDebugFailure: (summary, stderr) => logger.debug(`tmux ${summary} failed: ${stderr}`),
+        })
+      } else {
+        await run([...createCmds[0]!, ';', ...createCmds[1]!, ';', ...createCmds[2]!], secretValues)
+      }
     } catch (error) {
       if (isNoServerError(error)) {
         notifyUnavailable()
@@ -533,13 +534,14 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
       }
       // 命令不存在/登录环境不完整时会话可能在 set-option 执行前就退出。
       if (isNotFoundError(error)) {
-        logRawFailure(`create ${name}`, error)
+        logRawFailure(`create ${name}`, error, secretValues)
         throw new TmuxSessionExitedError(input.kind, launch.label)
       }
       throw humanizeFailure(
         `create ${name}`,
         error,
         `创建 ${input.kind} 会话失败，请稍后重试`,
+        secretValues,
       )
     }
 
@@ -592,6 +594,11 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     const kind = input.kind ?? INTERNAL_SESSION_KIND
     const command = input.command.map(shellQuote).join(' ')
     const envArgs = env.STARHIVE_SUPERVISOR ? ['-e', `STARHIVE_SUPERVISOR=${env.STARHIVE_SUPERVISOR}`] : []
+    for (const [key, value] of Object.entries(input.env ?? {})) {
+      if (key !== 'STARHIVE_SUPERVISOR' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && !/[\0\r\n]/.test(value)) {
+        envArgs.push('-e', `${key}=${value}`)
+      }
+    }
     try {
       await run([
         'new-session', '-d', '-s', name, '-c', input.cwd, ...envArgs,

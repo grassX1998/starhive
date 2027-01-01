@@ -13,11 +13,16 @@ import { basename, KIND_LABEL } from '../../copy'
 import { CopyTaskIdButton } from '../CopyTaskIdButton'
 import { ReadOnlyChatFooter, StandardChatTimeline, UnifiedChatSurface } from '../chatSurface'
 import { DecisionCardItem, decisionKeyOf } from './DecisionCardItem'
+import type { PromotionApproveOptions, PromotionApproveResult } from './promotionDecisionActions'
+import { buildTaskReplyContext } from './HostAgentConfirmationActions'
 import {
   HostCanvasMissionPreview,
   isMissionTask,
+  type HostCanvasTaskActionContext,
   type MissionStageTarget,
 } from './HostCanvasMissionPreview'
+
+export type { HostCanvasTaskActionContext }
 import previewStyles from './HostTaskPreview.module.css'
 import { HostTaskStatusSidebar } from './HostTaskStatusSidebar'
 import styles from './HostWorkspace.module.css'
@@ -44,6 +49,8 @@ export interface HostCanvasTaskPreviewProps {
   onAnswerApproval?: (chatId: string, requestId: string, decision: ChatApprovalDecision, message?: string, targetDeviceId?: string) => Promise<boolean>
   onAnswerQuestion?: (chatId: string, requestId: string, answers: Record<string, string[]>, targetDeviceId?: string) => Promise<boolean>
   onCancelQuestion?: (chatId: string, requestId: string, targetDeviceId?: string) => Promise<boolean>
+  onApprovePromotion?: (item: HostAgentPendingDecision, options?: PromotionApproveOptions) => Promise<PromotionApproveResult>
+  onRespondPromotion?: (chatId: string, requestId: string, action: 'dismiss' | 'reject', note?: string, targetDeviceId?: string) => Promise<boolean>
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
@@ -63,9 +70,9 @@ export interface HostCanvasTaskPreviewProps {
   /** 可选：开启可交互模式（用于 Scenario 子 Task 弹窗，允许发指令与停止/归档）。 */
   interactive?: boolean
   /** 可选：注入额外头部操作（如停止、关闭弹窗）。 */
-  extraHeaderActions?: (ctx: { isRunning: boolean; disabled: boolean }) => ReactNode
+  extraHeaderActions?: (ctx: HostCanvasTaskActionContext) => ReactNode
   /** 可选：替换底部只读条为自定义可交互输入区。 */
-  customFooter?: (ctx: { isRunning: boolean; disabled: boolean }) => ReactNode
+  customFooter?: (ctx: HostCanvasTaskActionContext) => ReactNode
 }
 
 function pillClassForStatus(
@@ -158,30 +165,18 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
     session.effectiveSummary.worktree?.path ?? session.effectiveSummary.cwd ?? task.projectPath
 
   const streamItems = session.state.items
-  const isLiveRunning =
-    session.state.turnState === 'running' ||
-    task.turnState === 'running' ||
-    session.runtimeSnapshot.runningSubagents > 0 ||
-    session.runtimeSnapshot.runningBgTasks > 0
+  const isTurnRunning = session.synced
+    ? session.state.turnState === 'running'
+    : session.state.turnState === 'running' || task.turnState === 'running'
+  const runningSubCount = session.runtimeSnapshot.runningSubagents + session.runtimeSnapshot.runningBgTasks
+  const hasRunningBgTasks = runningSubCount > 0
+  const isLiveRunning = isTurnRunning || hasRunningBgTasks
+  const actionCtx: HostCanvasTaskActionContext = { isRunning: isTurnRunning, isTurnRunning, hasRunningBgTasks, runningBgCount: runningSubCount, disabled }
   const activeTool = session.activePrimaryTools[0]
   const planTasksCount = session.runtimeSnapshot.planState?.tasks?.length ?? session.runtimeSnapshot.todo?.items.length ?? session.runtimeSnapshot.latestPlan?.stepItems?.length ?? 0
-  const runningSubCount = session.runtimeSnapshot.runningSubagents + session.runtimeSnapshot.runningBgTasks
 
   const handleQuickReply = (): void => {
-    props.onQuickReplyTask?.({
-      replyToSeq: confirmation?.reportSeq ?? 1,
-      quotedExcerpt: (confirmation?.summary ?? task.blockedSummary ?? task.title).slice(0, 240),
-      quotedRole: 'assistant',
-      taskRef: {
-        chatId: task.chatId,
-        title: task.title,
-        projectPath: task.projectPath,
-        ...(task.branch !== undefined ? { branch: task.branch } : {}),
-        ...(task.deviceId !== undefined ? { deviceId: task.deviceId } : {}),
-        ...(task.deviceHostname !== undefined ? { deviceHostname: task.deviceHostname } : {}),
-      },
-      ...(confirmation !== undefined ? { confirmationId: confirmation.id } : {}),
-    })
+    props.onQuickReplyTask?.(buildTaskReplyContext(task, confirmation))
   }
 
   const showStreamPane = !compact || narrowTab === 'stream'
@@ -334,7 +329,7 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
             进入任务会话 ↗
           </button>
         ) : null}
-        {props.extraHeaderActions?.({ isRunning: isLiveRunning, disabled })}
+        {props.extraHeaderActions?.(actionCtx)}
       </div>
     </header>
   )
@@ -445,6 +440,8 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
                     setBusyDecisionKey(null)
                   }
                 }}
+                {...(props.onApprovePromotion !== undefined ? { onApprovePromotion: async options => { setBusyDecisionKey(dKey); try { const res = await props.onApprovePromotion!(dec, options); if (res.ok) setResolvedFeedback(`已为「${dec.taskTitle}」晋升工作区`); return res } finally { setBusyDecisionKey(null) } } } : {})}
+                {...(props.onRespondPromotion !== undefined ? { onRespondPromotion: async (action, note) => { setBusyDecisionKey(dKey); try { const ok = await props.onRespondPromotion!(dec.chatId, dec.requestId, action, note, dec.deviceId ?? task.deviceId); if (ok) setResolvedFeedback(action === 'reject' ? `已将修改意见退回至「${dec.taskTitle}」` : `已关闭「${dec.taskTitle}」的晋升申请`); return ok } finally { setBusyDecisionKey(null) } } } : {})}
               />
             )
           })}
@@ -452,7 +449,7 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
       ) : task.blockedSummary ? (
         <div className={previewStyles.decisionDock}>
           <div className={styles.blockedBox}>
-            {task.blockedKind === 'approval' ? '等待审批：' : '等待提问作答：'}
+            {task.blockedKind === 'approval' ? '等待审批：' : task.blockedKind === 'promotion' ? '等待晋升确认：' : '等待提问作答：'}
             {task.blockedSummary}
           </div>
         </div>
@@ -519,7 +516,7 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
 
   const footerNode = showStreamPane ? (
     props.customFooter !== undefined ? (
-      props.customFooter({ isRunning: isLiveRunning, disabled })
+      props.customFooter(actionCtx)
     ) : (
       <ReadOnlyChatFooter
         className={previewStyles.streamFooter}

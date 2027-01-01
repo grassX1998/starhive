@@ -2,16 +2,19 @@ import {
   areProjectPathsEqual,
   buildMissionProgress,
   type ChatApprovalDecision,
+  type ChatAttachment,
   type FlowStagingDraft,
   type SourceTrust,
   type HostAgentPendingDecision,
   type HostAgentScope,
   type MissionProgress,
   type ProjectVcsKind,
+  type TaskBlueprintRef,
   type TaskDeliveryOverride,
   type TaskFindingMeta,
   type TaskIntent,
   type TaskLocalMergeStrategy,
+  type TaskOrchestratorRef,
   type TaskRecyclePolicy,
   type TaskTriggerOrigin,
 } from '@starhive/protocol'
@@ -21,10 +24,8 @@ import { computeCopyWorkspaceDiff } from '../chat/storage/copyWorkspace.js'
 import type { ReconstructedChat } from '../chat/storage/state-reducer.js'
 import { computeUnifiedTaskDiff } from '../chat/workspace/driver.js'
 import type { GitManager } from '../git/runner.js'
-import type { Logger } from '../log.js'
-import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
-import { canAccessHostTask, isBotUiWorkspaceTask, isOwnedBotUiTask } from './botUiWorkspaceAuth.js'
+import { isOwnedBotUiTask } from './botUiWorkspaceAuth.js'
 import { isCompletedMissionOwnerPlan } from '../mission/ownerPlanBinding.js'
 import { normalizeProjectPath, safeSliceChars } from './storeHelpers.js'
 import type { DelegatedTurnContext } from './types.js'
@@ -80,6 +81,8 @@ export interface HostCreateTaskInput {
   workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'
   allowSharedInplace?: boolean
   readonly?: boolean
+  cronScout?: boolean
+  cronActionMode?: 'plan' | 'report_only' | 'task'
   autoMergeLocal?: boolean
   autoMergeLocalStrategy?: TaskLocalMergeStrategy
   deliveryOverride?: TaskDeliveryOverride
@@ -89,17 +92,54 @@ export interface HostCreateTaskInput {
   recyclePolicy?: TaskRecyclePolicy
   notifyOn?: TaskNotifyPolicy
   findingMeta?: TaskFindingMeta
+  blueprintRef?: TaskBlueprintRef
   sourceTrust?: SourceTrust
   taintSources?: string[]
   stagingDrafts?: FlowStagingDraft[]
+  attachments?: readonly ChatAttachment[]
   autoEventChainDepth?: number
+  orchestrator?: TaskOrchestratorRef
+}
+
+/**
+ * 合并任务直接参数与跨 Bot 委托上下文中的 `sourceTrust` / `taintSources`：
+ * 任一来源为 `'untrusted'` 或合并去重后的 `taintSources` 非空时，强制降级为 `sourceTrust: 'untrusted'`。
+ */
+export function mergeTaskSourceTrust(input: {
+  sourceTrust?: SourceTrust
+  taintSources?: readonly string[]
+  delegation?: DelegatedTurnContext
+}): { sourceTrust?: SourceTrust; taintSources?: string[] } {
+  const mergedTaints: string[] = []
+  const seen = new Set<string>()
+  for (const list of [input.taintSources, input.delegation?.taintSources]) {
+    if (list === undefined) continue
+    for (const raw of list) {
+      const trimmed = raw.trim()
+      if (trimmed.length === 0 || seen.has(trimmed)) continue
+      seen.add(trimmed)
+      mergedTaints.push(trimmed)
+    }
+  }
+  const hasUntrusted =
+    input.sourceTrust === 'untrusted' ||
+    input.delegation?.sourceTrust === 'untrusted' ||
+    mergedTaints.length > 0
+  const sourceTrust: SourceTrust | undefined = hasUntrusted
+    ? 'untrusted'
+    : (input.sourceTrust ?? input.delegation?.sourceTrust)
+  return {
+    ...(sourceTrust !== undefined ? { sourceTrust } : {}),
+    ...(mergedTaints.length > 0 ? { taintSources: mergedTaints } : {}),
+  }
 }
 
 /**
  * 解析 Host Agent 派发 Task 的默认语义与工作区策略：
  * - `device-workspace`：默认 `taskIntent: 'ops'` + `workspaceMode: 'inplace'` + `allowSharedInplace: true`，不再建 Worktree/分支；
- * - `explore` / `plan` 且未显式指定 `workspaceMode`：在 Git 仓库下默认 `workspaceMode: 'inplace'` + `readonly: true`；
- * - 显式指定 `workspaceMode: 'worktree'` 则保留隔离工作区（但 `deliveryMode` 仍强制 `'none'`）。
+ * - `explore` / `plan` 且未显式指定 `workspaceMode`（或显式为 `'auto'`）：在 Git 仓库下保持透传 `workspaceMode: 'auto'` + `readonly: true`，
+ *   交由底层 `tasks.ts` + `shouldUseReadonlyDetachedWorktree()` 根据主目录健康度与无人值守巡检标志决定走 `inplace` 或只读 detached worktree；
+ * - 显式指定 `workspaceMode: 'inplace'` 或 `'worktree'` 时按调用方语义保留（非 `execute` 的 `deliveryMode` 仍强制 `'none'`）。
  */
 export function resolveHostCreateTaskOptions(args: {
   input: HostCreateTaskInput
@@ -127,7 +167,7 @@ export function resolveHostCreateTaskOptions(args: {
     (explicitMode === undefined || explicitMode === 'auto') &&
     args.isGitReady
   ) {
-    workspaceMode = 'inplace'
+    workspaceMode = 'auto'
     readonly = true
   }
 
@@ -272,10 +312,10 @@ export function collectTaskPendingDecisions(
   state: ReconstructedChat | null,
 ): {
   taskDecisions: HostAgentPendingDecision[]
-  blockedKind?: 'question' | 'approval'
+  blockedKind?: 'question' | 'approval' | 'promotion'
   blockedSummary?: string
 } {
-  let blockedKind: 'question' | 'approval' | undefined
+  let blockedKind: 'question' | 'approval' | 'promotion' | undefined
   let blockedSummary: string | undefined
   const taskDecisions: HostAgentPendingDecision[] = []
   if (state === null) return { taskDecisions }
@@ -340,6 +380,41 @@ export function collectTaskPendingDecisions(
         ? { parentTaskTitle: meta.orchestrator.parentTaskTitle }
         : {}),
       createdAt: meta.updatedAt,
+    })
+  }
+  for (const [reqId, prom] of state.promotions ?? []) {
+    const modeLabel =
+      prom.targetMode === 'worktree'
+        ? '隔离 Worktree'
+        : prom.targetMode === 'copy'
+          ? '副本工作区'
+          : '原地可写'
+    const summary = `申请晋升至${modeLabel}：${prom.reason}`
+    if (blockedKind === undefined) {
+      blockedKind = 'promotion'
+      blockedSummary = summary.slice(0, 500)
+    }
+    taskDecisions.push({
+      chatId: meta.chatId,
+      taskTitle: safeSliceChars(meta.title ?? meta.chatId, 200),
+      projectPath: proj,
+      ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
+      kind: 'promotion',
+      requestId: reqId,
+      summary: summary.slice(0, 2000),
+      promotionTargetMode: prom.targetMode,
+      ...(prom.baseRef !== undefined ? { promotionBaseRef: prom.baseRef } : {}),
+      ...(prom.branch !== undefined ? { promotionBranch: prom.branch } : {}),
+      ...(prom.suggestedMessage !== undefined
+        ? { promotionSuggestedMessage: prom.suggestedMessage }
+        : {}),
+      ...(meta.orchestrator?.parentTaskId !== undefined
+        ? { parentTaskId: meta.orchestrator.parentTaskId }
+        : {}),
+      ...(meta.orchestrator?.parentTaskTitle !== undefined
+        ? { parentTaskTitle: meta.orchestrator.parentTaskTitle }
+        : {}),
+      createdAt: prom.requestedAt,
     })
   }
   return {
@@ -426,126 +501,36 @@ export function evaluateEventTurnLocalMergeGate(input: {
 
 export { isTaskOwnedByBot, type BotTaskOwnershipFilter } from '@starhive/protocol'
 
+/** 构造本机 Bot 派发任务的 `TaskOrchestratorRef`（供 `task.create` 原子写入与兼容回填复用）。 */
+export function buildTaskBotOrchestrator(input: {
+  selfDeviceId: string; hostname?: string
+  botId: string; botName: string; boundAt: string; delegation?: DelegatedTurnContext
+}): TaskOrchestratorRef {
+  const d = input.delegation
+  return {
+    deviceId: input.selfDeviceId, hostId: input.botId, botId: input.botId, botName: input.botName,
+    ...(d !== undefined ? { delegatedFromBotId: d.callerBotId, delegatedFromBotName: d.callerBotName, delegatedFromDeviceId: d.callerDeviceId, delegationId: d.delegationId } : {}),
+    ...(input.hostname !== undefined && input.hostname.length > 0 ? { hostname: input.hostname } : {}),
+    boundAt: input.boundAt,
+  }
+}
+
 /** 为本机由 Bot（Starhive / Scenario Bot）派发的任务写入 `meta.orchestrator.botId` 归属元信息。 */
 export async function bindTaskBotOrchestrator(input: {
   brokerRoot: string; chatId: string; selfDeviceId: string; hostname?: string
   botId: string; botName: string; boundAt: string; delegation?: DelegatedTurnContext
 }): Promise<void> {
-  const d = input.delegation
-  await patchChatMeta(input.brokerRoot, input.chatId, {
-    orchestrator: {
-      deviceId: input.selfDeviceId, hostId: input.botId, botId: input.botId, botName: input.botName,
-      ...(d !== undefined ? { delegatedFromBotId: d.callerBotId, delegatedFromBotName: d.callerBotName, delegatedFromDeviceId: d.callerDeviceId, delegationId: d.delegationId } : {}),
-      ...(input.hostname !== undefined && input.hostname.length > 0 ? { hostname: input.hostname } : {}),
-      boundAt: input.boundAt,
-    },
-  }).catch(() => undefined)
+  await patchChatMeta(input.brokerRoot, input.chatId, { orchestrator: buildTaskBotOrchestrator(input) }).catch(() => undefined)
 }
 
-export interface HostResumeTaskDeliveryInput {
-  chatId: string
-  scope: HostAgentScope
-  reason?: string
-}
-
-export interface HostResumeTaskDeliveryResult {
-  ok: boolean
-  resumed: boolean
-  chatId: string
-  code?: 'not_found' | 'not_task' | 'unavailable' | 'no_delivery' | 'not_paused'
-  previousPhase?: string
-  phase?: string
-  projectPath?: string
-  message?: string
-}
-
-/** 经由既有 `DeliveryAutopilot.handleUpdate({ action: 'resume' })` 恢复已暂停的 PR 自动交付托管。 */
-export async function resumeTaskDeliveryImpl(
-  deps: {
-    brokerRoot: string
-    deviceWorkspacePath: string
-    listManagedProjects: () => string[]
-    selfBotId?: string
-    getDeliveryAutopilot?: () => DeliveryAutopilot | null
-    onTriggerTaskMonitorChat?: (chatId: string) => void
-    invalidateStateBoardCache: () => void
-    logger?: Logger
-  },
-  input: HostResumeTaskDeliveryInput,
-): Promise<HostResumeTaskDeliveryResult> {
-  const meta = await readChatMeta(deps.brokerRoot, input.chatId).catch(() => null)
-  if (meta === null || !canAccessHostTask({ brokerRoot: deps.brokerRoot, deviceWorkspacePath: deps.deviceWorkspacePath, listManagedProjects: deps.listManagedProjects, ...(deps.selfBotId !== undefined ? { selfBotId: deps.selfBotId } : {}), meta, scope: input.scope })) {
-    return { ok: false, resumed: false, chatId: input.chatId, code: 'not_found', message: `任务不存在或不属于当前托管范围：${input.chatId}` }
-  }
-  if (isBotUiWorkspaceTask(deps.brokerRoot, meta)) {
-    return { ok: false, resumed: false, chatId: input.chatId, code: 'no_delivery', projectPath: taskProjectOf(meta), message: 'Bot UI 工作区采用原地本地提交模式，不支持 PR 交付托管恢复' }
-  }
-  if (meta.kind !== 'task') {
-    return {
-      ok: false,
-      resumed: false,
-      chatId: input.chatId,
-      code: 'not_task',
-      message: `会话 ${input.chatId} 不是隔离 Task，不支持 PR 交付托管恢复`,
-    }
-  }
-  const autopilot = deps.getDeliveryAutopilot?.() ?? null
-  if (autopilot === null) {
-    return {
-      ok: false,
-      resumed: false,
-      chatId: input.chatId,
-      code: 'unavailable',
-      message: '当前设备未启用 PR 交付托管服务',
-    }
-  }
-  const projectPath = taskProjectOf(meta)
-  const current = await autopilot.getState(input.chatId)
-  if (current === null) {
-    return {
-      ok: false,
-      resumed: false,
-      chatId: input.chatId,
-      code: 'no_delivery',
-      projectPath,
-      message: `任务 ${input.chatId} 尚未绑定 PR 交付托管，无法恢复`,
-    }
-  }
-  if (current.phase !== 'paused') {
-    return {
-      ok: false,
-      resumed: false,
-      chatId: input.chatId,
-      code: 'not_paused',
-      previousPhase: current.phase,
-      phase: current.phase,
-      projectPath,
-      message: `任务 ${input.chatId} 当前交付托管状态为 "${current.phase}"（非 paused），无需恢复`,
-    }
-  }
-  const trimmedReason = input.reason?.trim()
-  const updated = await autopilot.handleUpdate({
-    chatId: input.chatId,
-    action: 'resume',
-    ...(trimmedReason !== undefined && trimmedReason.length > 0 ? { reason: trimmedReason } : {}),
-  })
-  deps.onTriggerTaskMonitorChat?.(input.chatId)
-  deps.invalidateStateBoardCache()
-  deps.logger?.info(
-    `hostAgent resume_task_delivery: chatId=${input.chatId} previousPhase=paused nextPhase=${updated.delivery.phase}${trimmedReason ? ` reason=${trimmedReason}` : ''}`,
-  )
-  return {
-    ok: true,
-    resumed: true,
-    chatId: input.chatId,
-    previousPhase: 'paused',
-    phase: updated.delivery.phase,
-    projectPath,
-    message: trimmedReason
-      ? `已恢复任务 ${input.chatId} 的 PR 交付托管（当前阶段：${updated.delivery.phase}；原因：${trimmedReason}）`
-      : `已恢复任务 ${input.chatId} 的 PR 交付托管（当前阶段：${updated.delivery.phase}）`,
-  }
-}
+export {
+  pauseTaskDeliveryImpl,
+  resumeTaskDeliveryImpl,
+  type HostPauseTaskDeliveryInput,
+  type HostPauseTaskDeliveryResult,
+  type HostResumeTaskDeliveryInput,
+  type HostResumeTaskDeliveryResult,
+} from './taskDeliveryBridge.js'
 
 /** 采集任务相对基线的变更文件列表（通过统一 WorkspaceDriver 覆盖 Git 与非 Git 工作区，最多 100 项，失败安全降级）。 */
 export async function collectTaskChangedFiles(

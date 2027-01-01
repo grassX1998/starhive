@@ -1,11 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import {
-  STARHIVE_BOT_ID,
-  type CronJob,
-} from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { buildFlowControlTools } from '../hostAgent/toolsFlow.js'
@@ -13,7 +9,6 @@ import type { HostToolsBackend } from '../hostAgent/toolsShared.js'
 import { silentLogger } from '../log.js'
 import { startBrokerBackgroundServices } from '../rpc/clientLifecycle.js'
 import type { BrokerServices } from '../rpc/clientServices.js'
-import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { executeBotFlowTool } from './botFlowTools.js'
 import { ScenarioFlowEngine } from './engine.js'
 import { ScenarioFlowStore } from './store.js'
@@ -31,86 +26,7 @@ afterEach(() => {
   }
 })
 
-function makeLegacyCronJob(overrides: Partial<CronJob> = {}): CronJob {
-  return {
-    id: 'job_daily_review',
-    scope: { kind: 'project', projectPath: '/srv/starhive' },
-    name: '每日 Code Review 巡检',
-    enabled: true,
-    trigger: { kind: 'schedule', expr: '0 9 * * *', timezone: 'Asia/Shanghai' },
-    gate: { requireGitChangesSinceLastRun: true },
-    action: { mode: 'plan', engine: 'agy', promptTemplate: '检查近 24 小时提交风险' },
-    guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 900_000 },
-    createdAt: '2026-12-01T00:00:00.000Z',
-    updatedAt: '2026-12-01T00:00:00.000Z',
-    consecutiveFailures: 0,
-    ...overrides,
-  }
-}
-
 describe('PR 2: Legacy Cron consolidation & CronScheduler retirement', () => {
-  it('migrates legacy jobs.json once per botId, writes migrated-to-flow.json, and does not resurrect deleted flows', async () => {
-    const root = makeRoot()
-    const cronDir = join(root, 'state', 'cron')
-    mkdirSync(cronDir, { recursive: true })
-    atomicWriteJsonSync(join(cronDir, 'jobs.json'), {
-      version: 1,
-      jobs: [
-        makeLegacyCronJob({ id: 'job_host_review' }),
-        makeLegacyCronJob({
-          id: 'job_bot_review',
-          botId: 'bot:scn_qa',
-          name: 'QA 夜间巡检',
-          action: { mode: 'report_only', engine: 'claude', promptTemplate: '汇报单测稳定性' },
-        }),
-      ],
-    })
-
-    const store = new ScenarioFlowStore({
-      brokerRoot: root,
-      getBotStateDir: botId => join(root, 'state', 'bots', botId.replace(/[^a-zA-Z0-9_-]/g, '_')),
-    })
-
-    const first = await store.migrateLegacyCronJobs('dev-1')
-    expect(first.migratedCount).toBe(2)
-    expect(first.alreadyMigrated).toBe(false)
-    expect(first.flowIds).toEqual(['cron_job_host_review', 'cron_job_bot_review'])
-
-    const hostBotId = STARHIVE_BOT_ID
-    const hostFlows = store.listFlows(hostBotId)
-    expect(hostFlows).toHaveLength(1)
-    expect(hostFlows[0]!.trigger).toEqual({ kind: 'schedule', expr: '0 9 * * *', timezone: 'Asia/Shanghai' })
-    expect(hostFlows[0]!.steps[0]).toMatchObject({
-      kind: 'dispatch_task',
-      mode: 'readonly_scout',
-      awaitCompletion: true,
-      autoRecycleWorktree: true,
-    })
-
-    const qaFlows = store.listFlows('bot:scn_qa')
-    expect(qaFlows).toHaveLength(1)
-    expect(qaFlows[0]!.approvalPolicy?.mode).toBe('report_only')
-
-    // 落盘 migrated-to-flow.json 标记
-    const markerPath = join(cronDir, 'migrated-to-flow.json')
-    expect(existsSync(markerPath)).toBe(true)
-    const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as {
-      version: number
-      migratedCount: number
-      flowIds: string[]
-    }
-    expect(marker.version).toBe(1)
-    expect(marker.migratedCount).toBe(2)
-    expect(marker.flowIds).toEqual(['cron_job_host_review', 'cron_job_bot_review'])
-
-    // 用户删除已迁移的 Flow 后重启再次调用迁移，绝不复活
-    expect(await store.deleteFlow(hostBotId, 'cron_job_host_review')).toBe(true)
-    const second = await store.migrateLegacyCronJobs('dev-1')
-    expect(second.alreadyMigrated).toBe(true)
-    expect(second.migratedCount).toBe(0)
-    expect(store.listFlows(hostBotId)).toHaveLength(0)
-  })
-
   it('starts DeviceRuntimeServices & BotManager without legacy CronScheduler', () => {
     const deviceStart = vi.fn()
     const services = {
@@ -176,7 +92,7 @@ describe('PR 2: Legacy Cron consolidation & CronScheduler retirement', () => {
       eventCtx,
     )
     expect(draftRes.isError).toBeUndefined()
-    expect(draftRes.text).toContain('"__starhiveCard": "flow_draft"')
+    expect(JSON.parse(draftRes.text)).toMatchObject({ __starhiveCard: 'flow_draft' })
 
     // 4 个写工具在事件轮受 Origin Gate 硬拦截
     for (const writeName of ['upsert_flow', 'toggle_flow', 'delete_flow', 'run_flow_now']) {

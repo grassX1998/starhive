@@ -1,9 +1,9 @@
 import {
   ENGINE_NAMES,
+  PROJECT_DELIVERY_MODES,
   type AgentConfigSkillSourceSyncResponse,
   type BotKind,
-  type CronJob,
-  type CronRunRecord,
+  type ChatAttachment,
   type EngineName,
   type EventTurnAutonomyMode,
   type HostAgentDeviceOverview,
@@ -12,6 +12,7 @@ import {
   type HostAgentStateBoard,
   type SourceTrust,
   type TaskApplyCopyResponse,
+  type TaskBlueprintRef,
   type TaskConfirmationCategory,
   type TaskCreateWorkspaceMode,
   type TaskDeliveryOverride,
@@ -41,7 +42,10 @@ import type {
   UpsertSkillSourceInput,
   UpsertSkillSourceResult,
 } from './skillSourcesAdmin.js'
-import type { HostResumeTaskDeliveryResult } from './taskBridgeHelpers.js'
+import type {
+  HostPauseTaskDeliveryResult,
+  HostResumeTaskDeliveryResult,
+} from './taskBridgeHelpers.js'
 import type { HostPromoteTaskWorkspaceResult } from './taskPromoteBridge.js'
 import type {
   UpsertTaskTriggerContext,
@@ -151,12 +155,18 @@ export interface HostEventAutonomyBridge {
     readonly?: boolean
     isTainted?: boolean
   }>
+  inspectMissionForEventBrake?(chatId: string): Promise<{
+    exists: boolean
+    isOwnedBySelfBot: boolean
+    phase?: string
+  }>
   getHourlyUsedCount(): number
   recordAutoAction(): void
 }
 
 export interface HostToolsBackend {
   listManagedProjects(): string[]
+  getDefaultEngine?: () => EngineName
   eventAutonomy?: HostEventAutonomyBridge
   triggers?: HostTriggerToolsBridge
   missions?: HostMissionToolsBridge
@@ -195,6 +205,8 @@ export interface HostToolsBackend {
     recyclePolicy?: TaskRecyclePolicy
     notifyOn?: TaskNotifyPolicy
     idempotencyKey?: string
+    blueprintRef?: TaskBlueprintRef
+    attachments?: readonly ChatAttachment[]
     autoEventChainDepth?: number
   }): Promise<{
     deviceId?: string
@@ -246,6 +258,7 @@ export interface HostToolsBackend {
     notifyOn?: TaskNotifyPolicy
     authorizeMissionStart?: boolean
     origin?: 'user' | 'event'
+    attachments?: readonly ChatAttachment[]
     autoEventChainDepth?: number
   }): Promise<{ ok: boolean }>
   promoteTaskWorkspace?(input: {
@@ -257,6 +270,7 @@ export interface HostToolsBackend {
     branch?: string
     fetchRemote?: boolean
     deliveryOverride?: TaskDeliveryOverride
+    notifyOn?: TaskNotifyPolicy
     carryUncommitted?: TaskPromoteUncommittedStrategy | 'drop'
     handoffNotes?: string
     message?: string
@@ -298,6 +312,12 @@ export interface HostToolsBackend {
     scope: HostAgentScope
     reason?: string
   }): Promise<HostResumeTaskDeliveryResult>
+  pauseTaskDelivery?(input: {
+    deviceId?: string
+    chatId: string
+    scope: HostAgentScope
+    reason?: string
+  }): Promise<HostPauseTaskDeliveryResult>
   setTaskConfirmationState(input: {
     deviceId?: string
     chatId: string
@@ -316,7 +336,6 @@ export interface HostToolsBackend {
     input: BotDelegationInput,
     signal: AbortSignal,
   ): Promise<BotDelegationResult>
-  listCrons(scope: HostAgentScope, projectPath?: string): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
   canManageCrossBotFlows?(): boolean
   executeFlowTool?(
     toolName: BotFlowToolName,
@@ -340,6 +359,7 @@ export interface HostToolsBackend {
     taskIntent?: TaskIntent
     workspaceMode?: TaskCreateWorkspaceMode
     allowSharedInplace?: boolean
+    attachments?: readonly ChatAttachment[]
   }): Promise<{
     deviceId?: string
     deviceHostname?: string
@@ -355,6 +375,17 @@ export interface HostToolsBackend {
   syncSkillSource?(sourceId: string): Promise<AgentConfigSkillSourceSyncResponse>
   deleteSkillSource?(sourceId: string): Promise<DeleteSkillSourceResult>
 }
+
+export const DELIVERY_OVERRIDE_SCHEMA = {
+  type: 'object',
+  properties: {
+    mode: { type: 'string', enum: [...PROJECT_DELIVERY_MODES] },
+    autoMerge: { type: 'boolean' },
+    autoFixCi: { type: 'boolean' },
+    autoFixConflict: { type: 'boolean' },
+    draft: { type: 'boolean' },
+  },
+} as const
 
 export function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined

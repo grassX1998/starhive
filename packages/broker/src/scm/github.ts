@@ -45,6 +45,8 @@ export type GitHubFetchStatusInput = ScmFetchStatusInput
 export type GitHubPollStatusInput = ScmPollStatusInput
 export type GitHubAdapter = ScmProviderAdapter
 
+const MERGE_PR_TIMEOUT_MS = 30_000
+
 function githubHeaders(token: string): Record<string, string> {
   return {
     Authorization: `Bearer ${token}`,
@@ -123,6 +125,12 @@ function mapGitHubPr(
     autoMergeObj !== null ? true : raw.auto_merge === null ? false : undefined
   const autoMergeMethod =
     autoMergeObj !== null ? mapGitHubMergeMethod(autoMergeObj.merge_method) : undefined
+  const mergeCommitSha =
+    state === 'merged' &&
+    typeof raw.merge_commit_sha === 'string' &&
+    raw.merge_commit_sha.length > 0
+      ? raw.merge_commit_sha.slice(0, 64)
+      : undefined
   const pr: TaskPrInfo = {
     number,
     title: typeof raw.title === 'string' ? raw.title.slice(0, 512) : '',
@@ -134,6 +142,7 @@ function mapGitHubPr(
     ...(mergeState !== undefined ? { mergeState } : {}),
     ...(autoMergeEnabled !== undefined ? { autoMergeEnabled } : {}),
     ...(autoMergeMethod !== undefined ? { autoMergeMethod } : {}),
+    ...(mergeCommitSha !== undefined ? { mergeCommitSha } : {}),
     ...(mergedAt !== undefined ? { mergedAt } : {}),
     ...(updatedAt !== undefined ? { updatedAt } : {}),
   }
@@ -171,6 +180,7 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         ...(reqOpts?.maxResponseBytes !== undefined
           ? { maxResponseBytes: reqOpts.maxResponseBytes }
           : {}),
+        ...(reqOpts?.timeoutMs !== undefined ? { timeoutMs: reqOpts.timeoutMs } : {}),
       })
     } catch (error) {
       throw new ScmError(
@@ -436,6 +446,8 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         merge_method: input.mergeMethod,
         ...(input.headSha !== undefined && input.headSha.length > 0 ? { sha: input.headSha } : {}),
       },
+      undefined,
+      { timeoutMs: MERGE_PR_TIMEOUT_MS },
     )
     if (res.status >= 200 && res.status < 300 && typeof res.json === 'object' && res.json !== null) {
       const json = res.json as Record<string, unknown>
@@ -456,6 +468,8 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     const headQuery = owner.length > 0 ? `${owner}:${input.branch}` : input.branch
     let pr: TaskPrInfo | undefined = input.previousPr
     let resolvedSha = input.headSha
+    const fallbackHeadSha =
+      pr?.state === 'merged' ? input.previousHeadSha : (input.previousHeadSha ?? input.headSha)
     let nextEtag: string | undefined = input.etag
     let notModified = false
 
@@ -481,7 +495,7 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
           ownerRepo: input.ownerRepo,
           branch: input.branch,
           baseBranch: input.baseBranch,
-          ...(resolvedSha !== undefined ? { headSha: resolvedSha } : {}),
+          ...(fallbackHeadSha !== undefined ? { headSha: fallbackHeadSha } : {}),
           ...(pr !== undefined ? { pr } : {}),
           ci: summarizeChecks(prevChecks, pr !== undefined ? safeUrl(`${pr.url}/checks`) : undefined),
           mergedIntoBase: pr?.state === 'merged',
@@ -508,7 +522,11 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         const mapped = mapGitHubPr(chosen)
         pr = mapped.pr
         if (mapped.headSha !== undefined) resolvedSha = mapped.headSha
-        if (pr.state === 'open' && pr.mergeable === undefined) {
+        else if (pr.state === 'merged') resolvedSha = undefined
+        if (
+          (pr.state === 'open' && pr.mergeable === undefined) ||
+          (pr.state === 'merged' && pr.mergeCommitSha === undefined)
+        ) {
           const detailRes = await request(
             input.account,
             input.token,
@@ -532,6 +550,7 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         pr = undefined
       }
     } else {
+      resolvedSha = fallbackHeadSha
       pollError = extractScmApiError(pullsRes, input.token)
     }
 

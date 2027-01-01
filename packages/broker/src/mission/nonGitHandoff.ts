@@ -13,6 +13,7 @@ import { downgradeInplaceLeaseToReadonly } from '../chat/storage/workspaceLease.
 
 export interface MissionProjectInspection {
   vcsKind: ProjectVcsKind
+  defaultBranch?: string
   defaultTaskMode?: TaskWorkspaceMode
   autoApplyCopy?: boolean
   copyEligible?: boolean
@@ -43,9 +44,11 @@ export function findParallelSameProjectStageIds(stages: readonly MissionStage[])
   const parallelIds = new Set<string>()
   for (let i = 0; i < stages.length; i += 1) {
     const a = stages[i]!
+    if (a.kind === 'verify' || a.kind === 'time_gate') continue
     const ancA = getAncestors(a.id)
     for (let j = i + 1; j < stages.length; j += 1) {
       const b = stages[j]!
+      if (b.kind === 'verify' || b.kind === 'time_gate') continue
       if (!areProjectPathsEqual(a.projectPath, b.projectPath)) continue
       const ancB = getAncestors(b.id)
       if (!ancA.has(b.id) && !ancB.has(a.id)) {
@@ -85,7 +88,7 @@ export async function prepareNonGitMissionStages(
   const nextStages: MissionStage[] = []
 
   for (const stage of stages) {
-    if (stage.kind === 'verify') {
+    if (stage.kind === 'verify' || stage.kind === 'time_gate') {
       nextStages.push(stage)
       continue
     }

@@ -56,10 +56,10 @@ describe('HostAgentManager integration (Round 3)', () => {
                   projectPath: '/workspace/app-a',
                   title: '修复缓存击穿',
                   prompt: '加互斥锁并补单测',
-                  engine: 'claude',
+                  engine: 'agy',
                 },
                 rawInputJson:
-                  '{"projectPath":"/workspace/app-a","title":"修复缓存击穿","prompt":"加互斥锁并补单测","engine":"claude"}',
+                  '{"projectPath":"/workspace/app-a","title":"修复缓存击穿","prompt":"加互斥锁并补单测","engine":"agy"}',
               },
             ],
             stopReason: 'tool_use',
@@ -224,7 +224,6 @@ describe('HostAgentManager integration (Round 3)', () => {
       brokerRoot: root,
       getChat: () => null,
       listManagedProjects: () => ['/workspace/app-a'],
-      countEnabledCrons: () => 0,
     })
 
     // 1. question_req 正常产出 task.decision_needed，紧随其后的 turn_state: idle 被抑制
@@ -352,6 +351,20 @@ describe('HostAgentManager integration (Round 3)', () => {
     expect(incr.entries.length).toBe(0)
     expect(incr.hasMore).toBe(false)
 
+    // 当增量超出单页 200 条上限时，subscribeAgent(fromSeq) 必须返回真实 hasMore: true（不硬编码 false）
+    const meta = manager.store.readMeta('device:self')!
+    for (let i = 0; i < 205; i += 1) {
+      manager.store.appendTranscriptEntry(meta, {
+        at: '2026-12-29T00:00:00.000Z',
+        kind: 'assistant',
+        text: `bulk-${i}`,
+        origin: 'user',
+      })
+    }
+    const truncatedIncr = await manager.subscribeAgent(scope, sub.entries[sub.entries.length - 1]!.seq)
+    expect(truncatedIncr.entries.length).toBe(200)
+    expect(truncatedIncr.hasMore).toBe(true)
+
     manager.stop()
   })
 
@@ -375,7 +388,7 @@ describe('HostAgentManager integration (Round 3)', () => {
       JSON.stringify({
         chatId,
         kind: 'task',
-        engine: 'claude',
+        engine: 'agy',
         mode: 'default',
         cwd: '/workspace/app-a/.worktrees/t1',
         projectPath: '/workspace/app-a',
@@ -583,6 +596,75 @@ describe('HostAgentManager integration (Round 3)', () => {
     expect(nextRes.ok).toBe(true)
     expect(llmCalls).toBe(2)
     expect(lastUserPrompt).toContain('PR#94 已自动合并')
+
+    manager.stop()
+  })
+
+  it('emits truncated turn_end.replyPreview and populates summary.lastAssistantReply for reconnect catch-up', async () => {
+    const root = makeRoot()
+    const events: BrokerEvtBody<'hostAgent.event'>[] = []
+    const longText = `**通知修复完成**：${'详'.repeat(300)}`
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      hostname: 'dev-box',
+      getChat: () => null,
+      listManagedProjects: () => [],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: body => {
+        events.push(body)
+        return true
+      },
+      streamImpl: async () => ({
+        text: longText,
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 100, outputTokens: 20 },
+      }),
+    })
+
+    const res = await manager.sendUserMessageAndWait({ kind: 'device' }, '帮我验证通知')
+    expect(res.ok).toBe(true)
+
+    const turnEnd = events.find(e => e.event.type === 'turn_end')
+    expect(turnEnd?.event.type).toBe('turn_end')
+    if (turnEnd?.event.type === 'turn_end') {
+      expect(turnEnd.event.replyPreview).toBeDefined()
+      expect(turnEnd.event.replyPreview?.origin).toBe('user')
+      expect(turnEnd.event.replyPreview?.seq).toBeGreaterThan(0)
+      expect(turnEnd.event.replyPreview!.text.length).toBeLessThanOrEqual(240)
+      expect(turnEnd.event.replyPreview?.text).toContain('通知修复完成')
+    }
+
+    const listed = await manager.listAgents()
+    const summary = listed.agents[0]
+    expect(summary?.lastAssistantReply).toBeDefined()
+    expect(summary?.lastAssistantReply?.origin).toBe('user')
+    expect(summary?.lastAssistantReply?.seq).toBe(
+      turnEnd?.event.type === 'turn_end' ? turnEnd.event.replyPreview?.seq : -1,
+    )
+    expect(summary?.lastAssistantReply!.preview.length).toBeLessThanOrEqual(240)
+    expect(summary?.lastAssistantReply?.preview).toContain('通知修复完成')
+
+    // 即使后续连续追加超过 8 条非 assistant 事件，lastAssistantReply 也不得被 limit=8 截断丢失
+    const meta = (manager as unknown as { ensureDeviceMeta: () => Parameters<HostAgentManager['getAgent']>[0] }).ensureDeviceMeta()
+    const store = (manager as unknown as { store: { appendTranscriptEntry: (m: unknown, e: unknown) => void } }).store
+    for (let i = 0; i < 12; i += 1) {
+      store.appendTranscriptEntry(meta, {
+        at: '2026-12-31T01:00:00.000Z',
+        kind: 'system_event',
+        source: 'task.auto_archived',
+        summary: `后台归档事件 #${i}`,
+      })
+    }
+    const afterBurst = await manager.listAgents()
+    expect(afterBurst.agents[0]?.lastAssistantReply?.seq).toBe(summary?.lastAssistantReply?.seq)
+    expect(afterBurst.agents[0]?.lastAssistantReply?.preview).toContain('通知修复完成')
+
+    // 清空上下文后 contextStartSeq 推进，不再暴露历史 lastAssistantReply
+    await manager.dispatch('hostAgent.clear', { scope: { kind: 'device' } })
+    const afterClear = await manager.listAgents()
+    expect(afterClear.agents[0]?.lastAssistantReply).toBeUndefined()
 
     manager.stop()
   })

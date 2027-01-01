@@ -4,8 +4,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import type { ConnectionEvent } from '../../conn/types'
+import { resolveBotPlanMissionPair } from '../bot/BotSubtaskDualTabs'
 import { BotSubtaskModal, resolveBotSubtaskDigest } from '../bot/BotSubtaskModal'
+import { BotWorkspaceModals } from '../bot/BotWorkspaceModals'
 import { HostCanvasTaskPreview } from './HostCanvasTaskPreview'
+import { HostControlPanel } from './HostControlPanel'
 import { groupMissionTasks } from './taskDigestStatus'
 
 type Listener = (ev: ConnectionEvent) => void
@@ -21,7 +24,7 @@ function makeMockConnection() {
   const subscribeChat = vi.fn(async () => ({ ok: true }))
   const unsubscribeChat = vi.fn(async () => ({ ok: true }))
   const catalogChat = vi.fn(async () => ({
-    engine: 'claude' as const,
+    engine: 'agy' as const,
     features: [
       'subagents',
       'toolOutput',
@@ -104,7 +107,7 @@ function makeMockConnection() {
 const TASK_A: HostAgentTaskDigest = {
   chatId: 'taskaaaa0001',
   title: '重构右侧任务实时预览',
-  engine: 'claude',
+  engine: 'agy',
   projectPath: '/workspace/starhive',
   turnState: 'running',
   runningSubagents: 1,
@@ -130,7 +133,7 @@ const TASK_B: HostAgentTaskDigest = {
 
 const LIVE_SUMMARY_A: ChatSummary = {
   chatId: 'taskaaaa0001',
-  engine: 'claude',
+  engine: 'agy',
   cwd: '/workspace/.worktrees/preview-a',
   projectPath: '/workspace/starhive',
   mode: 'bypassPermissions',
@@ -352,7 +355,7 @@ describe('HostCanvasTaskPreview', () => {
         event: { type: 'text_delta', text: '最新流式进展：单测已全部通过。' },
       })
     })
-    expect(screen.getByText('最新流式进展：单测已全部通过。')).toBeTruthy()
+    expect(await screen.findByText('最新流式进展：单测已全部通过。')).toBeTruthy()
 
     // 4) 支持在状态栏折叠/展开
     const toggleBtn = screen.getByTestId('host-task-toggle-status-rail')
@@ -526,7 +529,7 @@ describe('HostCanvasTaskPreview', () => {
     const missionTask: HostAgentTaskDigest = {
       chatId: 'mission00001',
       title: '自动化发布 Mission',
-      engine: 'claude',
+      engine: 'agy',
       projectPath: '/workspace/starhive',
       turnState: 'idle',
       taskKind: 'orchestrator',
@@ -577,6 +580,7 @@ describe('HostCanvasTaskPreview', () => {
     expect(onPreviewStageTask).toHaveBeenCalledWith({
       chatId: 'stagechat001',
       projectPath: '/workspace/starhive',
+      workspaceTarget: 'project',
     })
 
     // 点击暂停控制按钮调用 missionControl 并同步状态
@@ -595,7 +599,7 @@ describe('HostCanvasTaskPreview', () => {
   it('BotSubtaskModal 打开 Mission 时隐藏 LLM 补充指令输入框，且 resolveBotSubtaskDigest 保留 Mission 标识', async () => {
     const liveSummary: ChatSummary = {
       chatId: 'mission00002',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/workspace/starhive',
       projectPath: '/workspace/starhive',
       mode: 'default',
@@ -663,7 +667,7 @@ describe('HostCanvasTaskPreview', () => {
       chatId: 'miss00000010',
       title: '统一编排 Mission',
       projectPath: '/workspace/starhive',
-      engine: 'claude',
+      engine: 'agy',
       turnState: 'idle',
       taskKind: 'orchestrator',
       ownerPlanChatId: 'plan00000010',
@@ -683,7 +687,7 @@ describe('HostCanvasTaskPreview', () => {
       chatId: 'plan00000010',
       title: '统一编排方案',
       projectPath: '/workspace/starhive',
-      engine: 'claude',
+      engine: 'agy',
       turnState: 'idle',
       taskIntent: 'plan',
       managedMissionId: 'miss00000010',
@@ -693,7 +697,7 @@ describe('HostCanvasTaskPreview', () => {
       chatId: 'stage0000010',
       title: 'Stage 1',
       projectPath: '/workspace/starhive',
-      engine: 'claude',
+      engine: 'agy',
       turnState: 'running',
       orchestrator: {
         deviceId: 'dev-1',
@@ -745,5 +749,313 @@ describe('HostCanvasTaskPreview', () => {
     // 再切回「推进图」
     fireEvent.click(screen.getByTestId('bot-modal-tab-mission'))
     expect(screen.getByTestId('host-mission-topology-pane')).toBeTruthy()
+  })
+
+  it('resolveBotPlanMissionPair 支持全量 chatsByDevice 跨设备反查与 ownerPlanChatId 配对', () => {
+    const planSummary: ChatSummary = {
+      ...LIVE_SUMMARY_A,
+      chatId: 'plan-remote-1',
+      title: '远端来源方案',
+      taskIntent: 'plan',
+      managedMissionId: 'miss-remote-1',
+      turnState: 'idle',
+      pendingApprovals: 0,
+    }
+    const missionSummary: ChatSummary = {
+      ...LIVE_SUMMARY_A,
+      chatId: 'miss-remote-1',
+      title: '跨节点 Mission',
+      taskKind: 'orchestrator',
+      ownerPlanChatId: 'plan-remote-1',
+      turnState: 'idle',
+      pendingApprovals: 0,
+      missionProgress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: 1,
+        totalStages: 2,
+        runningStages: 1,
+      },
+    }
+    const missionDigest: HostAgentTaskDigest = {
+      chatId: 'miss-remote-1',
+      title: '跨节点 Mission',
+      projectPath: '/workspace/starhive',
+      engine: 'agy',
+      deviceId: 'dev-mission',
+      turnState: 'idle',
+      taskKind: 'orchestrator',
+      updatedAt: '2026-12-16T10:00:00.000Z',
+      missionProgress: missionSummary.missionProgress,
+    }
+    // 1. 打开 Mission（dev-mission），跨设备反查 dev-plan 上的 Plan
+    const pairFromMission = resolveBotPlanMissionPair({
+      task: missionDigest,
+      liveSummary: missionSummary,
+      chatsByDevice: { 'dev-plan': [planSummary], 'dev-mission': [missionSummary] },
+      defaultDeviceId: 'dev-host',
+    })
+    expect(pairFromMission.paired).toBe(true)
+    expect(pairFromMission.planTask?.chatId).toBe('plan-remote-1')
+    expect(pairFromMission.planTask?.deviceId).toBe('dev-plan')
+
+    // 2. 打开 Plan（dev-plan），未携带 managedMissionId 时靠 dev-mission 上的 ownerPlanChatId 反向配对
+    const planDigestNoManaged: HostAgentTaskDigest = {
+      chatId: 'plan-remote-1',
+      title: '远端来源方案',
+      projectPath: '/workspace/starhive',
+      engine: 'agy',
+      deviceId: 'dev-plan',
+      taskIntent: 'plan',
+      turnState: 'idle',
+      updatedAt: '2026-12-16T09:55:00.000Z',
+    }
+    const pairFromPlan = resolveBotPlanMissionPair({
+      task: planDigestNoManaged,
+      chatsByDevice: { 'dev-plan': [{ ...planSummary, managedMissionId: undefined }], 'dev-mission': [missionSummary] },
+      defaultDeviceId: 'dev-host',
+    })
+    expect(pairFromPlan.paired).toBe(true)
+    expect(pairFromPlan.missionTask?.chatId).toBe('miss-remote-1')
+    expect(pairFromPlan.missionTask?.deviceId).toBe('dev-mission')
+  })
+
+  it('BotWorkspaceModals 与 HostControlPanel 复合卡按 resolveDefaultPlanMissionFace 智能默认落面并保留手动切 Tab', () => {
+    const planRunning: HostAgentTaskDigest = {
+      chatId: 'plan-smart-run',
+      title: '运行中复合方案',
+      projectPath: '/workspace/starhive',
+      engine: 'agy',
+      turnState: 'idle',
+      taskIntent: 'plan',
+      managedMissionId: 'miss-smart-run',
+      updatedAt: '2026-12-16T10:00:00.000Z',
+    }
+    const missionRunning: HostAgentTaskDigest = {
+      chatId: 'miss-smart-run',
+      title: '运行中复合 Mission',
+      projectPath: '/workspace/starhive',
+      engine: 'agy',
+      turnState: 'idle',
+      taskKind: 'orchestrator',
+      ownerPlanChatId: 'plan-smart-run',
+      missionProgress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: 0,
+        totalStages: 2,
+        runningStages: 1,
+      },
+      updatedAt: '2026-12-16T10:01:00.000Z',
+    }
+    const planPlanning: HostAgentTaskDigest = {
+      chatId: 'plan-smart-draft',
+      title: '草案态复合方案',
+      projectPath: '/workspace/starhive',
+      engine: 'agy',
+      turnState: 'idle',
+      taskIntent: 'plan',
+      managedMissionId: 'miss-smart-draft',
+      updatedAt: '2026-12-16T09:50:00.000Z',
+    }
+    const missionPlanning: HostAgentTaskDigest = {
+      chatId: 'miss-smart-draft',
+      title: '草案态复合 Mission',
+      projectPath: '/workspace/starhive',
+      engine: 'agy',
+      turnState: 'idle',
+      taskKind: 'orchestrator',
+      ownerPlanChatId: 'plan-smart-draft',
+      missionProgress: {
+        phase: 'planning',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 0,
+        autoAdvanceEnabled: true,
+        doneStages: 0,
+        totalStages: 2,
+      },
+      updatedAt: '2026-12-16T09:51:00.000Z',
+    }
+
+    // 1. HostControlPanel 点击复合卡：running -> missionChatId，planning -> planChatId
+    const onPreviewTask = vi.fn()
+    render(
+      <HostControlPanel
+        tasks={[planRunning, missionRunning, planPlanning, missionPlanning]}
+        decisions={[]}
+        activeCanvasId=""
+        disabled={false}
+        onFocusDecision={vi.fn()}
+        onPreviewTask={onPreviewTask}
+        onEnterTask={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('host-control-task-plan-smart-run'))
+    expect(onPreviewTask).toHaveBeenLastCalledWith('miss-smart-run')
+    fireEvent.click(screen.getByTestId('host-control-task-plan-smart-draft'))
+    expect(onPreviewTask).toHaveBeenLastCalledWith('plan-smart-draft')
+
+    cleanup()
+
+    // 2. BotWorkspaceModals 即便按 planChatId 打开 running 复合卡也自动落入推进图，且保留用户手动切换 Tab
+    const filePreview = { active: undefined, canGoBack: false, openFile: vi.fn(), goBack: vi.fn(), close: vi.fn() }
+    const { rerender } = render(
+      <BotWorkspaceModals
+        connection={null}
+        connectionOpen={false}
+        canWrite
+        hostDeviceId="dev-1"
+        hostOffline={false}
+        devices={[]}
+        subtaskList={[planRunning, missionRunning, planPlanning, missionPlanning]}
+        board={null}
+        inspectedTaskRef={{ chatId: 'plan-smart-run' }}
+        filePreview={filePreview}
+        onReloadBoard={vi.fn(async () => undefined)}
+        onFocusDecision={vi.fn()}
+        onEnterTask={vi.fn()}
+        onCloseTask={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('bot-modal-tab-mission')).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(screen.getByTestId('bot-modal-tab-plan'))
+    expect(screen.getByTestId('bot-modal-tab-plan')).toHaveAttribute('aria-selected', 'true')
+
+    // 打开 planning 复合卡（即便按 missionChatId 打开）自动落入来源 Plan
+    rerender(
+      <BotWorkspaceModals
+        connection={null}
+        connectionOpen={false}
+        canWrite
+        hostDeviceId="dev-1"
+        hostOffline={false}
+        devices={[]}
+        subtaskList={[planRunning, missionRunning, planPlanning, missionPlanning]}
+        board={null}
+        inspectedTaskRef={{ chatId: 'miss-smart-draft' }}
+        filePreview={filePreview}
+        onReloadBoard={vi.fn(async () => undefined)}
+        onFocusDecision={vi.fn()}
+        onEnterTask={vi.fn()}
+        onCloseTask={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('bot-modal-tab-plan')).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('分叉 2A：BotSubtaskModal 解耦主 Turn 与后台子任务，主 Turn 空闲时显示「发送指令」并隐藏主 Turn 停止按钮', async () => {
+    const mock = makeMockConnection()
+    const idleWithBgTask: HostAgentTaskDigest = {
+      chatId: 'taskbgonly01',
+      title: '后台子任务运行中的空闲主会话',
+      engine: 'agy',
+      projectPath: '/workspace/starhive',
+      turnState: 'idle',
+      runningSubagents: 2,
+      updatedAt: '2026-12-30T08:00:00.000Z',
+    }
+    const idleSummary: ChatSummary = {
+      ...LIVE_SUMMARY_A,
+      chatId: 'taskbgonly01',
+      title: idleWithBgTask.title,
+      turnState: 'idle',
+      runningSubagents: 2,
+      runningBgTasks: 0,
+    }
+
+    render(
+      <BotSubtaskModal
+        connection={mock.connection}
+        connectionOpen
+        canWrite
+        hostDeviceId="dev-1"
+        hostOffline={false}
+        task={idleWithBgTask}
+        liveSummary={idleSummary}
+        decisions={[]}
+        confirmation={undefined}
+        onReloadBoard={vi.fn(async () => undefined)}
+        onFocusDecision={vi.fn()}
+        onEnterTask={vi.fn()}
+        onClose={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mock.subscribeChat).toHaveBeenCalledWith('dev-1', 'taskbgonly01', 0)
+    })
+
+    act(() => {
+      mock.emit({
+        type: 'chat-subscribed',
+        deviceId: 'dev-1',
+        chatId: 'taskbgonly01',
+        subscriptionId: 'sub-bg-1',
+        summary: idleSummary,
+        replayTo: 2,
+      })
+      mock.emit({
+        type: 'chat-event',
+        deviceId: 'dev-1',
+        chatId: 'taskbgonly01',
+        seq: 1,
+        event: {
+          type: 'tool_call',
+          id: 'sub-1',
+          name: 'invoke_subagent',
+          kind: 'task',
+          status: 'running',
+          summary: '排查日志 A',
+          childRef: 'ref-a',
+        },
+      })
+      mock.emit({
+        type: 'chat-event',
+        deviceId: 'dev-1',
+        chatId: 'taskbgonly01',
+        seq: 2,
+        event: {
+          type: 'tool_call',
+          id: 'sub-2',
+          name: 'invoke_subagent',
+          kind: 'task',
+          status: 'running',
+          summary: '排查日志 B',
+          childRef: 'ref-b',
+        },
+      })
+      mock.emit({ type: 'chat-live', deviceId: 'dev-1', chatId: 'taskbgonly01' })
+    })
+
+    // 主 Turn 空闲但后台有 2 个子任务运行中：显示「发送指令」、隐藏「停止」主 Turn、placeholder 温和提示
+    expect(screen.getByTestId('bot-subtask-send-btn').textContent).toBe('发送指令')
+    expect(screen.queryByTestId('bot-subtask-stop-btn')).toBeNull()
+    expect(screen.getByLabelText('向子任务发送补充指令')).toHaveAttribute(
+      'placeholder',
+      '后台仍有 2 个子任务运行中，可直接发送新指令（Enter 发送，Shift+Enter 换行）…',
+    )
+
+    // 当主 Turn 切为 running 时：切换为「插话发送」并显示「停止」按钮
+    act(() => {
+      mock.emit({
+        type: 'chat-event',
+        deviceId: 'dev-1',
+        chatId: 'taskbgonly01',
+        seq: 3,
+        event: { type: 'turn_state', state: 'running', turnId: 'turn-live-1' },
+      })
+    })
+    expect(screen.getByTestId('bot-subtask-send-btn').textContent).toBe('插话发送')
+    expect(screen.getByTestId('bot-subtask-stop-btn')).toBeTruthy()
   })
 })

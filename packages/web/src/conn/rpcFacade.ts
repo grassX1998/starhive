@@ -125,6 +125,14 @@ export class UiRpcFacade {
   ): Promise<{ sha256: string; mtimeMs: number }> {
     return this.fsGit.writeFileBytes(deviceId, path, bytes, baseSha256)
   }
+  uploadAttachmentFile(
+    deviceId: string,
+    path: string,
+    file: Blob,
+    onProgress?: (uploadedBytes: number, totalBytes: number) => void,
+  ): Promise<{ sha256: string; mtimeMs: number }> {
+    return this.fsGit.uploadAttachmentFile(deviceId, path, file, onProgress)
+  }
   makeDirectory(deviceId: string, path: string, recursive = true): Promise<void> {
     return this.fsGit.makeDirectory(deviceId, path, recursive)
   }
@@ -350,6 +358,12 @@ export class UiRpcFacade {
   ): Promise<UiResBody<'task.promoteWorkspace'>> {
     return this.chatClient.promoteTaskWorkspace(deviceId, body)
   }
+  respondTaskPromotion(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.respondPromotion'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.respondPromotion'>> {
+    return this.chatClient.respondTaskPromotion(deviceId, body)
+  }
   reopenTask(
     deviceId: string,
     body: Omit<UiReqBody<'task.reopen'>, 'deviceId'>,
@@ -365,6 +379,7 @@ export class UiRpcFacade {
       forceSubtasks?: boolean
       archiveChildren?: boolean
       forceChildren?: boolean
+      archiveOwnerPlan?: boolean
       keepBranch?: boolean
       rollbackChanges?: boolean
       dismissFindingPermanently?: boolean

@@ -9,6 +9,7 @@ import {
   BOT_IDEAS_MAX_ITEMS,
   botIdeasFileSchema,
   safeBotIdeaDirName,
+  type BotIdeaAttachment,
   type BotIdeaImage,
   type BotIdeaItem,
   type BotIdeasFile,
@@ -42,6 +43,33 @@ function normalizeIdeaImages(images: readonly BotIdeaImage[]): BotIdeaImage[] | 
     })
   }
   return out.length > 0 ? out : undefined
+}
+
+function normalizeIdeaAttachments(
+  attachments: readonly BotIdeaAttachment[],
+): BotIdeaAttachment[] | undefined {
+  const out: BotIdeaAttachment[] = []
+  for (const att of attachments) {
+    const path = att.path.trim()
+    if (path.length === 0) continue
+    const name = att.name?.trim()
+    const mimeType = att.mimeType?.trim()
+    out.push({
+      kind: att.kind,
+      path,
+      ...(mimeType !== undefined && mimeType.length > 0 ? { mimeType } : {}),
+      ...(name !== undefined && name.length > 0 ? { name } : {}),
+      ...(att.sizeBytes !== undefined ? { sizeBytes: att.sizeBytes } : {}),
+    })
+  }
+  return out.length > 0 ? out : undefined
+}
+
+function collectIdeaAttachmentPaths(item: BotIdeaItem): string[] {
+  const paths: string[] = []
+  for (const img of item.images ?? []) paths.push(img.path)
+  for (const att of item.attachments ?? []) paths.push(att.path)
+  return paths
 }
 
 export type BotIdeaBeginPromoteOutcome =
@@ -126,6 +154,15 @@ export class BotIdeaStore {
         if (nextImages !== undefined && nextImages.length > 0) {
           next.images = nextImages
         }
+        const nextAttachments =
+          input.attachments === undefined
+            ? cur.attachments
+            : input.attachments === null
+              ? undefined
+              : normalizeIdeaAttachments(input.attachments)
+        if (nextAttachments !== undefined && nextAttachments.length > 0) {
+          next.attachments = nextAttachments
+        }
         const projectPath =
           input.projectPath === undefined
             ? cur.projectPath
@@ -168,12 +205,9 @@ export class BotIdeaStore {
         }
         ideas[idx] = next
         this.writeFile(botId, ideas, nowMs, { enforceSizeLimit: true })
-        if (cur.images !== undefined && cur.images.length > 0) {
-          this.scheduleOrphanImageCleanup(
-            botId,
-            cur.images.map(img => img.path),
-            ideas,
-          )
+        const prevPaths = collectIdeaAttachmentPaths(cur)
+        if (prevPaths.length > 0) {
+          this.scheduleOrphanImageCleanup(botId, prevPaths, ideas)
         }
         return { idea: next, ideas }
       }
@@ -203,6 +237,10 @@ export class BotIdeaStore {
         const normalizedImages = normalizeIdeaImages(input.images)
         if (normalizedImages !== undefined) created.images = normalizedImages
       }
+      if (Array.isArray(input.attachments)) {
+        const normalizedAttachments = normalizeIdeaAttachments(input.attachments)
+        if (normalizedAttachments !== undefined) created.attachments = normalizedAttachments
+      }
       if (typeof input.projectPath === 'string' && input.projectPath.trim().length > 0) {
         created.projectPath = input.projectPath.trim()
       }
@@ -227,12 +265,9 @@ export class BotIdeaStore {
       const next = file.ideas.filter(item => item.id !== ideaId)
       const nowMs = this.now().getTime()
       this.writeFile(botId, next, nowMs)
-      if (target.images !== undefined && target.images.length > 0) {
-        this.scheduleOrphanImageCleanup(
-          botId,
-          target.images.map(img => img.path),
-          next,
-        )
+      const removedPaths = collectIdeaAttachmentPaths(target)
+      if (removedPaths.length > 0) {
+        this.scheduleOrphanImageCleanup(botId, removedPaths, next)
       }
       return { deleted: true, ideas: next }
     })
@@ -391,8 +426,8 @@ export class BotIdeaStore {
   ): void {
     const stillReferenced = new Set<string>()
     for (const item of remainingIdeas) {
-      for (const img of item.images ?? []) {
-        const resolved = this.resolveManagedImagePath(botId, img.path)
+      for (const rawPath of collectIdeaAttachmentPaths(item)) {
+        const resolved = this.resolveManagedImagePath(botId, rawPath)
         if (resolved !== null) stillReferenced.add(resolved)
       }
     }

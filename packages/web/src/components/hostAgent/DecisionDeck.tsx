@@ -8,6 +8,7 @@ import {
   type ResolvedConfirmationItem,
 } from './DecisionCardItem'
 import styles from './DecisionDeck.module.css'
+import type { PromotionApproveOptions, PromotionApproveResult } from './promotionDecisionActions'
 import { useDecisionDeckHotkeys, type DecisionDeckPendingEntry } from './useDecisionDeckHotkeys'
 
 export { decisionKeyOf }
@@ -35,6 +36,17 @@ export interface DecisionDeckProps {
   onCancelQuestion: (
     chatId: string,
     requestId: string,
+    targetDeviceId?: string,
+  ) => Promise<boolean>
+  onApprovePromotion?: (
+    item: HostAgentPendingDecision,
+    options?: PromotionApproveOptions,
+  ) => Promise<PromotionApproveResult>
+  onRespondPromotion?: (
+    chatId: string,
+    requestId: string,
+    action: 'dismiss' | 'reject',
+    note?: string,
     targetDeviceId?: string,
   ) => Promise<boolean>
   onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
@@ -135,7 +147,9 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
         resolutionText:
           prevDecision.kind === 'approval'
             ? '已在子任务会话中完成审批，无需重复操作'
-            : '已在子任务会话中完成作答，无需重复操作',
+            : prevDecision.kind === 'promotion'
+              ? '已在子任务会话中完成工作区晋升处理，无需重复操作'
+              : '已在子任务会话中完成作答，无需重复操作',
         resolvedAt: new Date().toISOString(),
       })
     }
@@ -153,7 +167,7 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
       const first = externallyResolved[0]!
       showFeedback(
         externallyResolved.length === 1
-          ? `已同步：「${first.title}」的${first.kind === 'approval' ? '审批' : '提问'}已在子任务处理`
+          ? `已同步：「${first.title}」的${first.kind === 'approval' ? '审批' : first.kind === 'promotion' ? '晋升申请' : '提问'}已在子任务处理`
           : `已同步：${externallyResolved.length} 项待确认已在子任务处理`,
         'sync',
       )
@@ -346,6 +360,67 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
             setBusyId(null)
           }
         }}
+        {...(props.onApprovePromotion !== undefined
+          ? {
+              onApprovePromotion: async options => {
+                setBusyId(cardId)
+                localHandledRef.current.add(dKey)
+                try {
+                  const res = await props.onApprovePromotion!(item, options)
+                  if (res.ok) {
+                    appendResolved({
+                      id: cardId, kind: 'promotion', title: item.taskTitle, summary: item.summary,
+                      chatId: item.chatId, projectPath: item.projectPath,
+                      ...(item.branch !== undefined ? { branch: item.branch } : {}),
+                      source: 'host', resolutionText: '已确认并晋升工作区', resolvedAt: new Date().toISOString(),
+                    })
+                    showFeedback(`已为「${item.taskTitle}」晋升隔离工作区`)
+                  } else {
+                    localHandledRef.current.delete(dKey)
+                  }
+                  return res
+                } finally {
+                  setBusyId(null)
+                }
+              },
+            }
+          : {})}
+        {...(props.onRespondPromotion !== undefined
+          ? {
+              onRespondPromotion: async (action, note) => {
+                setBusyId(cardId)
+                localHandledRef.current.add(dKey)
+                try {
+                  const ok =
+                    item.deviceId !== undefined
+                      ? await props.onRespondPromotion!(item.chatId, item.requestId, action, note, item.deviceId)
+                      : await props.onRespondPromotion!(item.chatId, item.requestId, action, note)
+                  if (ok) {
+                    appendResolved({
+                      id: cardId, kind: 'promotion', title: item.taskTitle, summary: item.summary,
+                      chatId: item.chatId, projectPath: item.projectPath,
+                      ...(item.branch !== undefined ? { branch: item.branch } : {}),
+                      source: 'host',
+                      resolutionText: action === 'reject'
+                        ? (note ? `已退回修改（${note}）` : '已退回修改')
+                        : '已关闭该晋升申请',
+                      resolvedAt: new Date().toISOString(),
+                    })
+                    showFeedback(
+                      action === 'reject'
+                        ? `已将修改意见退回至「${item.taskTitle}」`
+                        : `已关闭「${item.taskTitle}」的晋升申请`,
+                    )
+                  } else {
+                    localHandledRef.current.delete(dKey)
+                  }
+                  return ok
+                } finally {
+                  setBusyId(null)
+                }
+              },
+            }
+          : {})}
       />
     )
   }

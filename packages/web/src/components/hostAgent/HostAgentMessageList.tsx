@@ -5,9 +5,12 @@ import type {
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 
 import { basename, CHAT_UI } from '../../copy'
+import { useVisibleRelativeClock } from '../../hooks/useVisibleInterval'
 import { Icon } from '../../icons'
 import { OverlayPortal, isTopOverlayLayer, usePreviewOverlayContainer } from '../../layout'
 import { copyTextToClipboard } from '../../lib/clipboard'
+import { useMessageListWindow } from '../../lib/messageListWindow'
+import { FileAttachmentCard, type FileAttachmentCardTarget } from '../chat/FileAttachmentCard'
 import { MarkdownView } from '../chat/MarkdownView'
 import { ReasoningBlock } from '../chat/ReasoningBlock'
 import { MessageTime } from '../chat/UserMessage'
@@ -24,18 +27,13 @@ type GroupedTranscriptBlock =
   | { kind: 'entry'; entry: Exclude<HostAgentTranscriptEntry, SystemEventEntry> }
   | { kind: 'activities'; key: number; events: SystemEventEntry[] }
 
-function groupTranscriptEntries(
-  entries: readonly HostAgentTranscriptEntry[],
-): GroupedTranscriptBlock[] {
+function groupTranscriptEntries(entries: readonly HostAgentTranscriptEntry[]): GroupedTranscriptBlock[] {
   const blocks: GroupedTranscriptBlock[] = []
   for (const entry of entries) {
     if (entry.kind === 'system_event') {
       const prev = blocks[blocks.length - 1]
-      if (prev !== undefined && prev.kind === 'activities') {
-        prev.events.push(entry)
-      } else {
-        blocks.push({ kind: 'activities', key: entry.seq, events: [entry] })
-      }
+      if (prev !== undefined && prev.kind === 'activities') prev.events.push(entry)
+      else blocks.push({ kind: 'activities', key: entry.seq, events: [entry] })
     } else {
       blocks.push({ kind: 'entry', entry })
     }
@@ -43,25 +41,7 @@ function groupTranscriptEntries(
   return blocks
 }
 
-function useRelativeClock(entries: readonly HostAgentTranscriptEntry[]): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (entries.length === 0) return
-    const latest = entries[entries.length - 1]
-    const parsed = latest ? Date.parse(latest.at) : NaN
-    const ageMs = Number.isNaN(parsed) ? 60_000 : Math.max(0, Date.now() - parsed)
-    const delay = ageMs < 60_000 ? 1_000 : ageMs < 3_600_000 ? 30_000 : 60_000
-    const timer = setTimeout(() => setNow(Date.now()), delay)
-    return () => clearTimeout(timer)
-  }, [entries, now])
-  return now
-}
-
-function HostUserImage({
-  attachment,
-  loadImage,
-  onPreview,
-}: {
+function HostUserImage({ attachment, loadImage, onPreview }: {
   attachment: ChatAttachment
   loadImage?: (path: string, mimeType: string) => Promise<string>
   onPreview: (url: string, path: string) => void
@@ -83,22 +63,14 @@ function HostUserImage({
 
   if (url === null) {
     return (
-      <span
-        className={`cimage${failed ? ' error' : ' uploading'}`}
-        title={failed ? `${CHAT_UI.imageLoadFailed}：${attachment.path}` : attachment.path}
-      >
+      <span className={`cimage${failed ? ' error' : ' uploading'}`} title={failed ? `${CHAT_UI.imageLoadFailed}：${attachment.path}` : attachment.path}>
         <Icon name="image" />
       </span>
     )
   }
 
   return (
-    <button
-      type="button"
-      className="cimage clickable"
-      title={`预览原图：${attachment.path}`}
-      onClick={() => onPreview(url, attachment.path)}
-    >
+    <button type="button" className="cimage clickable" title={`预览原图：${attachment.path}`} onClick={() => onPreview(url, attachment.path)}>
       <img src={url} alt={name} />
     </button>
   )
@@ -129,8 +101,7 @@ export interface HostAgentMessageListProps {
   hasMore: boolean
   loadingOlder: boolean
   entries: readonly HostAgentTranscriptEntry[]
-  isRunning: boolean
-  ready?: boolean
+  isRunning: boolean; ready?: boolean; queueSupported?: boolean; queuedIds?: ReadonlySet<string>
   streamingText: string
   streamingReasoning: string
   retryStatus?: HostAgentRetryStatus | null
@@ -146,6 +117,8 @@ export interface HostAgentMessageListProps {
   onDismissError?: () => void
   onOpenUpdates?: () => void
   onOpenFile?: (path: string, line?: number) => void
+  onDownloadAttachment?: (target: FileAttachmentCardTarget) => Promise<void> | void
+  onPreviewImage?: (url: string, path: string) => void
   onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onStopTask?: (chatId: string, targetDeviceId?: string) => Promise<void> | void
   onOpenProject?: (projectPath: string, nodeId?: string) => void
@@ -154,10 +127,14 @@ export interface HostAgentMessageListProps {
   /** 当前状态板中的活跃任务列表（传入后为「派发任务」独立卡片同步子任务真实运行态）。 */
   activeTasks?: readonly HostAgentTaskDigest[]
   triggerContext?: HostAgentTriggerContext
+  /** 稳定会话键（如 `bot:${botId}` / `viewKey`），替代含 `title` 的拼接串以避免改名/重名串用窗口状态。 */
+  sessionKey?: string
+  /** 切回历史阅读锚点时需确保覆盖的消息 seq，用于自动扩窗。 */
+  restoreAnchorSeq?: number | null
   highlightedSeq?: number | null
   onReplyToEntry?: (entry: HostAgentTranscriptEntry, taskRef?: HostAgentTaskRef) => void
   onJumpToSeq?: (seq: number) => void
-  onContinueTurn?: (stopKind: HostAgentStopKind) => void
+  onContinueTurn?: (stopKind: HostAgentStopKind, entrySeq?: number) => void
   confirmationActions?: HostAgentConfirmationActionsBundle
 }
 
@@ -167,11 +144,39 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
     () => (props.activeTasks === undefined ? undefined : new Map(props.activeTasks.map(t => [t.chatId, t]))),
     [props.activeTasks],
   )
-  const now = useRelativeClock(props.entries)
+  const sessionKey = props.sessionKey ?? `${props.deviceId}\0${props.scopeKind}\0${props.baseDir ?? ''}\0${props.title}`
+  const blockKeys = useMemo(
+    () => groupedBlocks.map(b => (b.kind === 'activities' ? `act-${b.key}` : `entry-${b.entry.seq}`)),
+    [groupedBlocks],
+  )
+  const requiredBlockIndex = useMemo(() => {
+    const targetSeq = props.highlightedSeq ?? props.restoreAnchorSeq
+    if (targetSeq === undefined || targetSeq === null) return undefined
+    const idx = groupedBlocks.findIndex(block =>
+      block.kind === 'entry'
+        ? block.entry.seq === targetSeq
+        : block.events.some(ev => ev.seq === targetSeq),
+    )
+    return idx >= 0 ? idx : undefined
+  }, [groupedBlocks, props.highlightedSeq, props.restoreAnchorSeq])
+  const { windowSlice, expandMore } = useMessageListWindow({
+    sessionKey,
+    blockKeys,
+    requiredIndex: requiredBlockIndex,
+  })
+  const visibleBlocks =
+    windowSlice.startIndex > 0 ? groupedBlocks.slice(windowSlice.startIndex) : groupedBlocks
+  const latestEntryAt = props.entries[props.entries.length - 1]?.at
+  const now = useVisibleRelativeClock(latestEntryAt)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [lightbox, setLightbox] = useState<{ url: string; path: string } | null>(null)
   const scopedOverlayContainer = usePreviewOverlayContainer()
   const lightboxRef = useRef<HTMLDivElement>(null)
+  const liveNormalizedTools = useMemo(() => fromLiveTools(props.liveTools), [props.liveTools])
+  const { delegationTools: liveDelegationTools, regularTools: liveRegularTools } = useMemo(
+    () => partitionHostTools(liveNormalizedTools),
+    [liveNormalizedTools],
+  )
 
   useEffect(() => {
     if (lightbox === null) return
@@ -192,30 +197,22 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
   }
 
   const handlePreviewImage = (url: string, path: string): void => {
-    if (props.onOpenFile !== undefined) {
-      props.onOpenFile(path)
-      return
-    }
+    if (props.onPreviewImage !== undefined) { props.onPreviewImage(url, path); return }
+    if (props.onOpenFile !== undefined) { props.onOpenFile(path); return }
     setLightbox({ url, path })
   }
 
-  const openTaskById =
-    props.onOpenTask !== undefined && props.baseDir !== undefined
-      ? (cid: string) => props.onOpenTask?.(cid, props.baseDir!)
-      : undefined
-  const openDelegationTask =
-    props.onOpenTask !== undefined
-      ? (target: { chatId: string; projectPath?: string; nodeId?: string }) => {
-          const proj = target.projectPath ?? props.baseDir ?? ''
-          if (target.nodeId !== undefined) props.onOpenTask?.(target.chatId, proj, target.nodeId)
-          else props.onOpenTask?.(target.chatId, proj)
-        }
-      : undefined
-  const stopDelegationTask =
-    props.onStopTask !== undefined
-      ? (target: { chatId: string; nodeId?: string }) =>
-          props.onStopTask?.(target.chatId, target.nodeId)
-      : undefined
+  const openTaskById = props.onOpenTask !== undefined && props.baseDir !== undefined ? (cid: string) => props.onOpenTask?.(cid, props.baseDir!) : undefined
+  const openDelegationTask = props.onOpenTask !== undefined
+    ? (target: { chatId: string; projectPath?: string; nodeId?: string }) => {
+        const proj = target.projectPath ?? props.baseDir ?? ''
+        if (target.nodeId !== undefined) props.onOpenTask?.(target.chatId, proj, target.nodeId)
+        else props.onOpenTask?.(target.chatId, proj)
+      }
+    : undefined
+  const stopDelegationTask = props.onStopTask !== undefined
+    ? (target: { chatId: string; nodeId?: string }) => props.onStopTask?.(target.chatId, target.nodeId)
+    : undefined
 
   if (!props.online) {
     return (
@@ -249,8 +246,6 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
   const lastEntrySeq = props.entries[props.entries.length - 1]?.seq
   const quickPrompts = props.scopeKind === 'device' ? DEVICE_QUICK_PROMPTS : PROJECT_QUICK_PROMPTS
   const hasLiveBoard = props.activeTasks !== undefined
-  const liveNormalizedTools = fromLiveTools(props.liveTools)
-  const { delegationTools: liveDelegationTools, regularTools: liveRegularTools } = partitionHostTools(liveNormalizedTools)
   const hasRunningLiveTool = liveNormalizedTools.some(t => t.status === 'running')
   const reasoningDraft = props.streamingText.length === 0 && liveNormalizedTools.length === 0
   const hasActiveInlineSpinner = (props.streamingReasoning.length > 0 && reasoningDraft) || hasRunningLiveTool
@@ -258,7 +253,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
 
   return (
     <div className="cmessages" role="log" aria-live="polite">
-      {props.hasMore ? (
+      {props.hasMore && windowSlice.hiddenCount === 0 ? (
         <div ref={props.olderSentinelRef} className={styles.historyBar}>
           <button
             type="button"
@@ -275,16 +270,8 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
         <div className={styles.msgError} role="alert">
           <div className={styles.msgErrorBody}>{props.errorMsg}</div>
           <div className={styles.msgErrorActions}>
-            {props.onRetryLast !== undefined ? (
-              <button type="button" className="btn sm" onClick={props.onRetryLast}>
-                重试上一条
-              </button>
-            ) : null}
-            {props.onDismissError !== undefined ? (
-              <button type="button" className="btn sm ghost" onClick={props.onDismissError}>
-                关闭
-              </button>
-            ) : null}
+            {props.onRetryLast !== undefined ? <button type="button" className="btn sm" onClick={props.onRetryLast}>重试上一条</button> : null}
+            {props.onDismissError !== undefined ? <button type="button" className="btn sm ghost" onClick={props.onDismissError}>关闭</button> : null}
           </div>
         </div>
       ) : null}
@@ -322,7 +309,21 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
         </div>
       ) : null}
 
-      {groupedBlocks.map(block => {
+      {windowSlice.hiddenCount > 0 ? (
+        <div className={styles.historyBar}>
+          <button
+            type="button"
+            className={styles.historyBtn}
+            data-testid="host-agent-window-expand"
+            onClick={expandMore}
+          >
+            显示更早 {windowSlice.hiddenCount} 条消息
+          </button>
+        </div>
+      ) : null}
+
+      {visibleBlocks.map((block, visibleIdx) => {
+        const cvClass = visibleIdx < visibleBlocks.length - 10 ? ' m-cv-item' : ''
         if (block.kind === 'activities') {
           return (
             <ActivityStrip
@@ -336,47 +337,38 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
         const isHighlighted = props.highlightedSeq === entry.seq
         if (entry.kind === 'user') {
           const imgs = (entry.attachments ?? []).filter(a => a.kind === 'image')
+          const files = (entry.attachments ?? []).filter(a => a.kind === 'attachment')
           const copyId = `u-${entry.seq}`
           return (
             <div
               key={entry.seq}
               data-entry-seq={entry.seq}
-              className={`cmsg user${isHighlighted ? ` ${styles.entryHighlighted}` : ''}`}
+              className={`cmsg user${cvClass}${isHighlighted ? ` ${styles.entryHighlighted}` : ''}`}
             >
-              {entry.replyTo !== undefined ? (
-                <button
-                  type="button"
-                  className={styles.quoteBlock}
-                  data-testid={`host-quote-ref-${entry.seq}`}
-                  title={`点击定位原消息 #${entry.replyTo.replyToSeq}`}
-                  onClick={() => props.onJumpToSeq?.(entry.replyTo!.replyToSeq)}
-                >
-                  <span className={styles.quoteHead}>
-                    <span>↩ 回复 #{entry.replyTo.replyToSeq}</span>
-                    {entry.replyTo.taskRef !== undefined ? (
-                      <span className={styles.quoteTaskPill}>
-                        {entry.replyTo.taskRef.deviceHostname !== undefined || entry.replyTo.taskRef.deviceId !== undefined
-                          ? `[${entry.replyTo.taskRef.deviceHostname ?? entry.replyTo.taskRef.deviceId}] `
-                          : ''}
-                        {basename(entry.replyTo.taskRef.projectPath)} · {entry.replyTo.taskRef.title}
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className={styles.quoteExcerpt}>{entry.replyTo.quotedExcerpt}</span>
-                </button>
-              ) : null}
-              {imgs.length > 0 ? (
-                <div className="cimages">
-                  {imgs.map((att, idx) => (
-                    <HostUserImage
-                      key={`${att.path}-${idx}`}
-                      attachment={att}
-                      {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
-                      onPreview={handlePreviewImage}
-                    />
-                  ))}
-                </div>
-              ) : null}
+              {entry.replyTo !== undefined ? (() => {
+                const { replyToSeq, taskRef, quotedExcerpt } = entry.replyTo
+                const quoteInner = (
+                  <>
+                    <span className={styles.quoteHead}>
+                      <span>{replyToSeq !== undefined ? `↩ 回复 #${replyToSeq}` : '↩ 引用任务'}</span>
+                      {taskRef !== undefined ? (
+                        <span className={styles.quoteTaskPill}>
+                          {taskRef.deviceHostname !== undefined || taskRef.deviceId !== undefined ? `[${taskRef.deviceHostname ?? taskRef.deviceId}] ` : ''}
+                          {basename(taskRef.projectPath)} · {taskRef.title}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className={styles.quoteExcerpt}>{quotedExcerpt}</span>
+                  </>
+                )
+                return replyToSeq !== undefined ? (
+                  <button type="button" className={styles.quoteBlock} data-testid={`host-quote-ref-${entry.seq}`} title={`点击定位原消息 #${replyToSeq}`} onClick={() => props.onJumpToSeq?.(replyToSeq)}>{quoteInner}</button>
+                ) : (
+                  <div className={styles.quoteBlock} data-testid={`host-quote-ref-${entry.seq}`}>{quoteInner}</div>
+                )
+              })() : null}
+              {imgs.length > 0 ? <div className="cimages">{imgs.map((att, idx) => <HostUserImage key={`${att.path}-${idx}`} attachment={att} {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})} onPreview={handlePreviewImage} />)}</div> : null}
+              {files.length > 0 ? <div className="cfiles">{files.map((att, idx) => <FileAttachmentCard key={`${att.path}-${idx}`} name={att.name ?? basename(att.path)} path={att.path} {...(att.sizeBytes !== undefined ? { sizeBytes: att.sizeBytes } : {})} {...(att.mimeType !== undefined ? { mimeType: att.mimeType } : {})} {...(props.onOpenFile !== undefined ? { onOpenFile: p => props.onOpenFile?.(p) } : {})} {...(props.onDownloadAttachment !== undefined ? { onDownload: props.onDownloadAttachment } : {})} />)}</div> : null}
               {entry.text.trim().length > 0 ? (
                 <div className="cbubble">{entry.text}</div>
               ) : null}
@@ -428,7 +420,8 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
         const hasReasoning = entry.reasoning !== undefined && entry.reasoning.trim().length > 0
         const hasRegularTools = regularTools.length > 0
         const usageBadge = formatUsageBadge(entry.usage)
-        const isLatestAssistant = entry.seq === lastEntrySeq && !props.isRunning
+        const isLatestAssistant = entry.seq === lastEntrySeq && (!props.isRunning || props.queueSupported === true)
+        const continueQueued = props.queuedIds?.has(`continue:${entry.seq}`) === true
         const copyId = `a-${entry.seq}`
 
         const workSection =
@@ -461,7 +454,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
           <div
             key={entry.seq}
             data-entry-seq={entry.seq}
-            className={`cmsg assistant ${styles.msgAssistant}${isHighlighted ? ` ${styles.entryHighlighted}` : ''}`}
+            className={`cmsg assistant ${styles.msgAssistant}${cvClass}${isHighlighted ? ` ${styles.entryHighlighted}` : ''}`}
           >
             {workSection !== null ? <div className={styles.workWrap}>{workSection}</div> : null}
             {delegationTools.length > 0 ? (
@@ -477,24 +470,26 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
               />
             ) : null}
             <MarkdownView
-              text={entry.text} imageCacheScope={props.deviceId}
+              text={entry.text} imageCacheScope={props.deviceId} onPreviewImage={handlePreviewImage}
+              preferPreviewImage={props.onPreviewImage !== undefined}
               {...(props.baseDir !== undefined ? { baseDir: props.baseDir } : {})}
               {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
               {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
             />
             {entry.stopKind !== undefined && entry.stopKind !== 'normal' ? (
               <HostAgentStopBanner
-                stopKind={entry.stopKind}
-                showContinue={isLatestAssistant}
-                disabled={props.ready === false}
-                {...(props.onContinueTurn !== undefined ? { onContinue: props.onContinueTurn } : {})}
+                stopKind={entry.stopKind} showContinue={isLatestAssistant} queued={continueQueued}
+                disabled={props.ready === false || (props.isRunning && props.queueSupported !== true)}
+                {...(entry.stopDetail !== undefined ? { stopDetail: entry.stopDetail } : {})}
+                {...(entry.usage !== undefined ? { usage: entry.usage } : {})}
+                {...(props.onContinueTurn !== undefined ? { onContinue: sk => props.onContinueTurn?.(sk, entry.seq) } : {})}
               />
             ) : null}
             {props.confirmationActions !== undefined ? (
               <HostAgentConfirmationActions
-                entry={entry}
-                bundle={props.confirmationActions}
-                disabled={props.isRunning || props.ready === false}
+                entry={entry} bundle={props.confirmationActions}
+                disabled={props.ready === false}
+                sendDisabled={props.ready === false || (props.isRunning && props.queueSupported !== true)}
               />
             ) : null}
             {relatedTasks.length > 0 ? (
@@ -606,7 +601,8 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
 
           {props.streamingText ? (
             <MarkdownView
-              text={props.streamingText} imageCacheScope={props.deviceId}
+              text={props.streamingText} imageCacheScope={props.deviceId} onPreviewImage={handlePreviewImage}
+              preferPreviewImage={props.onPreviewImage !== undefined}
               {...(props.baseDir !== undefined ? { baseDir: props.baseDir } : {})}
               {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
               {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}

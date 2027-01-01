@@ -34,11 +34,6 @@ export {
   type UpsertMemoryTopicInput,
 } from './store.js'
 export {
-  mergeDeduplicatedLines,
-  migrateLegacyMemoryOnce,
-  type LegacyMemoryMigrationReport,
-} from './migration.js'
-export {
   isTaintedInboxEntry,
   isTaintedText,
   isTaintedTranscriptEntry,

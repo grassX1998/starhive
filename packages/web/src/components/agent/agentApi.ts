@@ -36,7 +36,6 @@ import type {
   EngineVersionsCheckResponse,
   EngineVersionsPutRequest,
   EngineVersionsPutResponse,
-  SystemEngine,
   UsageAuthMode,
   UsageQueryResponse,
   UsageRange,

@@ -16,11 +16,13 @@ import {
   type BotUiHistoryResponse,
   type BotUiListPagesResponse,
   type BotUiPageDefinition,
+  type BotUiPageKind,
   type BotUiPagesManifest,
   type BotUiRollbackPayload,
   type BotUiRollbackResponse,
   type EngineName,
   type HostAgentStreamEvent,
+  type SourceTrust,
   type TaskRecyclePolicy,
 } from '@starhive/protocol'
 
@@ -32,6 +34,7 @@ import {
   resolveWithNearestExistingRealpath,
 } from '../shared/sensitivePaths.js'
 import { isBotUiWorkspaceDir } from './storeHelpers.js'
+import { mergeTaskSourceTrust } from './taskBridgeHelpers.js'
 import type { DelegatedCreatedTask, DelegatedTurnContext } from './types.js'
 
 export { isBotUiWorkspaceDir }
@@ -56,6 +59,8 @@ export interface BotUiWritePageInput {
   files: Record<string, string>
   title?: string
   icon?: string
+  kind?: BotUiPageKind
+  proxyTargets?: string[]
   entry?: string
   order?: number
   pinned?: boolean
@@ -76,6 +81,8 @@ export interface BotUiTabUpdateInput {
   id: string
   title?: string
   icon?: string | null
+  kind?: BotUiPageKind | null
+  proxyTargets?: string[] | null
   order?: number
   pinned?: boolean
   badgeDataKey?: string | null
@@ -143,6 +150,8 @@ export interface CreateHostBotUiBridgeDeps {
       recyclePolicy?: TaskRecyclePolicy
       engine?: EngineName
       model?: string
+      sourceTrust?: SourceTrust
+      taintSources?: string[]
       delegation?: DelegatedTurnContext
     }): Promise<BotUiCreateTaskResult>
   }
@@ -278,6 +287,12 @@ export function createHostBotUiBridge(deps: CreateHostBotUiBridgeDeps): HostBotU
         entry: input.entry ?? existing?.entry ?? 'index.html',
         order: nextOrder,
         ...(input.icon !== undefined ? { icon: input.icon } : existing?.icon !== undefined ? { icon: existing.icon } : {}),
+        ...(input.kind !== undefined ? { kind: input.kind } : existing?.kind !== undefined ? { kind: existing.kind } : {}),
+        ...(input.proxyTargets !== undefined
+          ? { proxyTargets: input.proxyTargets }
+          : existing?.proxyTargets !== undefined
+            ? { proxyTargets: existing.proxyTargets }
+            : {}),
         ...(input.pinned !== undefined ? { pinned: input.pinned } : existing?.pinned !== undefined ? { pinned: existing.pinned } : {}),
         ...(input.badgeDataKey !== undefined
           ? { badgeDataKey: input.badgeDataKey }
@@ -331,10 +346,19 @@ export function createHostBotUiBridge(deps: CreateHostBotUiBridgeDeps): HostBotU
       let nextPages: BotUiPageDefinition[]
 
       if (input.pages !== undefined) {
+        const existingById = new Map<string, BotUiPageDefinition>(current.pages.map(p => [p.id, p]))
         for (const p of input.pages) assertNotReservedPageId(p.id)
-        nextPages = input.pages.map((p, idx) =>
-          botUiPageDefinitionSchema.parse({ ...p, order: p.order ?? idx }),
-        )
+        nextPages = input.pages.map((p, idx) => {
+          const existing = existingById.get(p.id)
+          return botUiPageDefinitionSchema.parse({
+            ...(existing?.kind !== undefined && p.kind === undefined ? { kind: existing.kind } : {}),
+            ...(existing?.proxyTargets !== undefined && p.proxyTargets === undefined
+              ? { proxyTargets: existing.proxyTargets }
+              : {}),
+            ...p,
+            order: p.order ?? idx,
+          })
+        })
       } else if (input.updates !== undefined && input.updates.length > 0) {
         const byId = new Map<string, BotUiPageDefinition>(current.pages.map(p => [p.id, { ...p }]))
         for (const upd of input.updates) {
@@ -351,6 +375,10 @@ export function createHostBotUiBridge(deps: CreateHostBotUiBridgeDeps): HostBotU
           }
           if (upd.icon === null) delete merged.icon
           else if (upd.icon !== undefined) merged.icon = upd.icon
+          if (upd.kind === null) delete merged.kind
+          else if (upd.kind !== undefined) merged.kind = upd.kind
+          if (upd.proxyTargets === null) delete merged.proxyTargets
+          else if (upd.proxyTargets !== undefined) merged.proxyTargets = upd.proxyTargets
           if (upd.badgeDataKey === null) delete merged.badgeDataKey
           else if (upd.badgeDataKey !== undefined) merged.badgeDataKey = upd.badgeDataKey
           if (upd.dataSubscriptions === null) delete merged.dataSubscriptions
@@ -425,6 +453,9 @@ export function createHostBotUiBridge(deps: CreateHostBotUiBridgeDeps): HostBotU
 
     async createUiTask(input: BotUiCreateTaskInput): Promise<BotUiCreateTaskResult> {
       const ensuredDir = await workspace.ensureWorkspace(deps.botId)
+      const mergedTrust = mergeTaskSourceTrust({
+        ...(deps.delegationContext !== undefined ? { delegation: deps.delegationContext } : {}),
+      })
       const created = await deps.taskBridge.createTask({
         projectPath: ensuredDir,
         title: input.title,
@@ -435,6 +466,7 @@ export function createHostBotUiBridge(deps: CreateHostBotUiBridgeDeps): HostBotU
         recyclePolicy: 'on_idle_grace',
         ...(input.engine !== undefined ? { engine: input.engine } : {}),
         ...(input.model !== undefined ? { model: input.model } : {}),
+        ...mergedTrust,
         ...(deps.delegationContext !== undefined ? { delegation: deps.delegationContext } : {}),
       })
       deps.onTaskCreated?.({

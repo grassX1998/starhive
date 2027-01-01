@@ -777,5 +777,45 @@ describe('GitManager worktree lifecycle & guards', () => {
 
     await gitMgr.worktreeRemove({ root: repo, path: degraded.path, force: true })
     expect((await gitMgr.worktreeList({ root: repo })).worktrees).toHaveLength(1)
+
+    // strictFetch: true 禁用静默降级，远端不可达时必须直接抛错
+    await expect(
+      gitMgr.worktreeCreate({ root: repo, baseRef: 'main', detached: true, fetchRemote: true, strictFetch: true }),
+    ).rejects.toThrow()
+  })
+
+  it('isAncestor & aheadOfBase accurately recognize reset-to-origin no-op even when hasCommits is true', async () => {
+    const repo = await createRepo()
+    const bare = await newDir('starhive-wt-bare-noop-')
+    const other = await newDir('starhive-wt-other-noop-')
+    const wtRoot = await newDir('starhive-wt-noop-')
+
+    await git(bare, ['init', '--bare', '-b', 'main'])
+    await git(repo, ['remote', 'add', 'origin', bare])
+    await git(repo, ['push', '-u', 'origin', 'main'])
+
+    const gitMgr = createGitManager({ home: repo, worktreesDir: wtRoot, logger: silentLogger })
+    const wt = await gitMgr.worktreeCreate({ root: repo, baseRef: 'main', branch: 'task/fix-noop' })
+
+    // Remote advances by 1 commit
+    await git(other, ['clone', bare, '.'])
+    await git(other, ['config', 'user.email', 'test@example.com'])
+    await git(other, ['config', 'user.name', 'Test'])
+    await writeFile(join(other, 'README.md'), '# wave-merged\n', 'utf8')
+    await git(other, ['add', 'README.md'])
+    await git(other, ['commit', '-m', 'wave merged'])
+    await git(other, ['push', 'origin', 'main'])
+    const waveSha = (await git(other, ['rev-parse', 'HEAD'])).trim()
+
+    await git(wt.path, ['fetch', 'origin', 'main'])
+    await git(wt.path, ['reset', '--hard', 'origin/main'])
+
+    expect(await gitMgr.isAncestor!(repo, waveSha, 'refs/remotes/origin/main')).toBe(true)
+    const mc = await gitMgr.mergeCheck({ root: wt.path, branch: 'task/fix-noop', baseRef: 'main' })
+    expect(mc.hasCommits).toBe(true)
+    expect(mc.dirtyFiles).toBe(0)
+    const ahead = await gitMgr.aheadOfBase!(wt.path, 'main', 'task/fix-noop')
+    expect(ahead.aheadOfBase).toBe(0)
+    expect(ahead.isAncestorOfBase).toBe(true)
   })
 })

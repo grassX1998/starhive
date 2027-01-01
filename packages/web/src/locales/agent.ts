@@ -1,6 +1,12 @@
 // Agent 配置中心（Phase C W2）
 // 界面文案单一来源；不得出现 cwd / caps / chatId / rev 等字段名。
 import { AGENT_RUNTIME_UI } from './agentRuntime'
+import { formatEngineVersionLabel } from './engineVersion'
+
+const fmtVer = (version: string, prefix: string, suffix = ''): string => {
+  const label = formatEngineVersionLabel(version)
+  return label === '' ? `${prefix}${suffix}` : `${prefix} ${label}${suffix}`
+}
 
 export const AGENT_UI = {
   viewLabel: 'Agent 配置',
@@ -29,13 +35,14 @@ export const AGENT_UI = {
   },
 
   sections: {
-    providers: 'Provider',
-    engines: 'Agents',
-    instructions: '统一 AGENTS.md',
+    providers: '模型服务',
+    engines: '引擎',
+    capabilities: '能力',
+    instructions: '全局指令',
     skills: 'Skills',
-    mcp: 'MCP 服务',
+    mcp: 'MCP',
     agents: 'Subagents',
-    usage: '用量与费用',
+    usage: '用量',
   },
 
   sectionGroups: {
@@ -109,7 +116,7 @@ export const AGENT_UI = {
       'openai-chat': '/v1/chat/completions',
     },
     protocolEngines: {
-      'anthropic-messages': 'Claude · OpenCode',
+      'anthropic-messages': 'DSH · Host Agent',
       'openai-responses': 'Codex',
       'openai-chat': '兼容对话',
     },
@@ -179,18 +186,25 @@ export const AGENT_UI = {
     checkError: '检查最新版本失败',
     applyVersion: '设为目标版本并同步',
     applyingVersion: '正在解析三平台锁表并同步…',
-    applyDone: (engine: string, version: string): string =>
-      `${engine} 目标版本已更新为 v${version.replace(/^v/i, '')}，在线设备已开始同步`,
+    applyDone: (engine: string, version: string): string => {
+      const label = formatEngineVersionLabel(version)
+      return label === ''
+        ? `${engine} 目标版本已更新，在线设备已开始同步`
+        : `${engine} 目标版本已更新为 ${label}，在线设备已开始同步`
+    },
     resetDone: (engine: string, version: string): string =>
-      `${engine} 已恢复内置锁定版本 v${version.replace(/^v/i, '')}，在线设备已开始同步`,
+      fmtVer(version, `${engine} 已恢复内置锁定版本`, '，在线设备已开始同步'),
     applyFailed: '更新目标版本失败',
-    currentLock: (version: string): string => `当前目标版本 v${version.replace(/^v/i, '')}`,
-    builtinLock: (version: string): string => `内置锁 v${version.replace(/^v/i, '')}`,
-    latestNpm: (version: string): string => `官方最新 v${version.replace(/^v/i, '')}`,
+    currentLock: (version: string): string => fmtVer(version, '当前目标版本'),
+    builtinLock: (version: string): string => fmtVer(version, '内置锁'),
+    latestNpm: (version: string): string => fmtVer(version, '官方最新'),
     upToDate: '已是最新',
     updateAvailable: '有新版本',
     resetToBuiltin: '恢复内置锁版本',
-    upgradeToLatest: (version: string): string => `升级到 v${version.replace(/^v/i, '')} 并同步`,
+    upgradeToLatest: (version: string): string => {
+      const label = formatEngineVersionLabel(version)
+      return label === '' ? '升级到最新并同步' : `升级到 ${label} 并同步`
+    },
     authTitle: '鉴权通道与默认模型',
     authLead: '为每个引擎选择走共享 Provider（同 Key 统一计费）或设备本机官方订阅登录；Antigravity 固定走官方订阅。',
     modeProvider: '走 Provider',
@@ -226,12 +240,16 @@ export const AGENT_UI = {
     agyUpdateAll: '同步全部在线设备',
     agyUpdatingAll: '正在下发…',
     noOnlineInstalled: (label = 'Agent'): string => `所有在线设备的 ${label} 均已是目标版本`,
-    agyVersionSummary: (version: string, ready: number, online: number): string =>
-      `v${version.replace(/^v/i, '')} · ${ready}/${online} 在线已装`,
-    agyOfflineVersionSummary: (version: string, count: number): string =>
-      `v${version.replace(/^v/i, '')} · ${count} 台已装`,
+    agyVersionSummary: (version: string, ready: number, online: number): string => {
+      const label = formatEngineVersionLabel(version)
+      return label === '' ? `${ready}/${online} 在线已装` : `${label} · ${ready}/${online} 在线已装`
+    },
+    agyOfflineVersionSummary: (version: string, count: number): string => {
+      const label = formatEngineVersionLabel(version)
+      return label === '' ? `${count} 台已装` : `${label} · ${count} 台已装`
+    },
     agyMultiVersion: (versions: readonly string[]): string =>
-      `多版本 (${versions.map(v => `v${v.replace(/^v/i, '')}`).join(' / ')})`,
+      `多版本 (${versions.map(v => formatEngineVersionLabel(v)).filter(Boolean).join(' / ')})`,
     agyUpdatingCount: (count: number): string => `正在安装/更新 ${count} 台设备`,
     agyNotDetected: '在线设备尚未安装',
     updateAllDone: (count: number, label = 'Agent'): string =>
@@ -298,7 +316,7 @@ export const AGENT_UI = {
     name: '名称',
     namePlaceholder: '例如 magpie',
     address: '地址',
-    addressHint: 'Claude、OpenCode 和 Codex 共用这个地址，接口方式自动适配。',
+    addressHint: 'Codex、DSH 等托管引擎共用这个地址，接口方式自动适配。',
     addressError: '地址需要以 http:// 或 https:// 开头',
     secret: '密钥',
     secretHintGlobal: '保存后不再显示原文',
@@ -493,9 +511,9 @@ export const AGENT_UI = {
     envKeyErrorDuplicate: '变量名重复',
     builtinBannerTitle: 'Starhive 全局内置 Skill（只读）',
     builtinBannerBody:
-      '系统自动注入到所有已启用引擎（Claude、Codex、OpenCode、Antigravity），无需手动配置，也不可编辑或删除。',
+      '系统自动注入到所有已启用引擎（Antigravity、Codex、DSH），无需手动配置，也不可编辑或删除。',
     builtinEnginesLabel: '生效引擎',
-    builtinEnginesValue: 'Claude · Codex · OpenCode · Antigravity（自动注入）',
+    builtinEnginesValue: 'Antigravity · Codex · DSH（自动注入）',
   },
 
   mcp: {
@@ -519,7 +537,7 @@ export const AGENT_UI = {
     cwd: '工作目录',
     cwdSub: '服务启动时所在的文件夹',
     cwdPlaceholder: '可留空',
-    cwdHint: 'Claude 不支持单独的工作目录：填写后，Claude 对话里会忽略这一项。',
+    cwdHint: '留空时默认在当前项目目录启动。',
     env: '环境变量',
     envPlaceholder: '例如 API_TOKEN',
     envSub: '令牌请设为「密钥」',
@@ -568,13 +586,6 @@ export const AGENT_UI = {
     toolsLimitHint: 'Codex 无法限制工具。选「仅限所选」后，需要确认它在 Codex 里怎么处理。',
     prompt: '指令',
     promptPlaceholder: '它的角色、做事方式和边界',
-    omoSection: 'OpenCode（oh-my-opencode-slim）扩展',
-    omoSkills: '允许的 Skills',
-    omoSkillsHint: '逗号分隔，留空表示不额外授权（例如 simplify）',
-    omoMcps: '允许的 MCP',
-    omoMcpsHint: '逗号分隔，留空表示不额外授权（例如 context7, gh_grep）',
-    omoEditDeny: '禁止编辑文件（只读诊断）',
-    omoEditDenyHint: '为该角色写入 permission.edit = deny（适合 debugger）',
   },
 
   tools: {
@@ -600,14 +611,9 @@ export const AGENT_UI = {
     codexConfirmChosen: 'Codex 里仅指令生效：工具与权限限制无法带过去',
     codexOffChosen: '已选择在 Codex 中停用',
     reasons: {
-      'codex.agent.tool-restriction':
-        'Codex 无法限制这个 Subagent 能用的工具。限制失效可能让它做超出预期的修改，确认前暂不在 Codex 中提供。',
-      'claude.mcp.cwd-ignored': 'Claude 不支持单独的工作目录，Claude 对话里会忽略这一项',
       'codex.mcp.sse-unsupported': 'Codex 不支持旧式 SSE 连接，这个服务在 Codex 对话里不可用',
-      'opencode.mcp.sse-unsupported': 'OpenCode 不支持旧式 SSE 连接，这个服务在 OpenCode 对话里不可用',
       'dsh.mcp.sse-unsupported': 'DeepSeek Harness 不支持旧式 SSE 连接，这个服务在 DeepSeek Harness 对话里不可用',
       'agy.mcp.sse-unsupported': 'Antigravity 不支持旧式 SSE 连接，这个服务在 Antigravity 对话里不可用',
-      'agy.unsupported': 'Antigravity 对话暂不使用这一项',
     } as Record<string, string>,
   },
 

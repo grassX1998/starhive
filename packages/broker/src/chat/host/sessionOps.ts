@@ -121,7 +121,7 @@ export class HostSessionOps {
     )
   }
 
-  /** V9 `chat.rewindFiles`：Claude 文件检查点回退（支持 opId 幂等）。 */
+  /** V9 `chat.rewindFiles`：文件检查点回退（支持 opId 幂等）。 */
   async opRewindFiles(body: unknown): Promise<ChatRewindFilesResponse> {
     const meta = this.ctx.getMeta()
     const state = this.ctx.getState()
@@ -144,15 +144,8 @@ export class HostSessionOps {
     }
 
     this.requireDestructiveIdle()
-    const { anchor } = this.requireValidUserAnchor(parsed.data.messageId)
-    if (anchor.claude?.userUuid === undefined || anchor.claude.userUuid.length === 0) {
-      throw new ChatOpError('CONFLICT', '该消息缺少文件检查点锚点')
-    }
-
-    const result = await adapter.rewindFiles({ userUuid: anchor.claude.userUuid })
-    meta.opRecords = { ...(meta.opRecords ?? {}), [parsed.data.opId]: result }
-    await this.ctx.persistMetaInBarrier()
-    return result
+    this.requireValidUserAnchor(parsed.data.messageId)
+    throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持回退文件')
   }
 
   /** V9 `chat.revert`：OpenCode 暂存 / 取消 / 提交回退（支持 opId 幂等与 version 递增）。 */
@@ -184,11 +177,8 @@ export class HostSessionOps {
       if (parsed.data.messageId === undefined) {
         throw new ChatOpError('BAD_REQUEST', 'revert stage 需要指定 messageId')
       }
-      const { anchor } = this.requireValidUserAnchor(parsed.data.messageId)
-      if (anchor.opencode?.messageId === undefined || anchor.opencode.messageId.length === 0) {
-        throw new ChatOpError('CONFLICT', '该消息缺少 OpenCode 原生锚点')
-      }
-      nativeMessageId = anchor.opencode.messageId
+      this.requireValidUserAnchor(parsed.data.messageId)
+      nativeMessageId = parsed.data.messageId
     } else {
       if (currentRevert?.staged !== true) {
         throw new ChatOpError('CONFLICT', '当前没有暂存回退')
@@ -356,35 +346,9 @@ export class HostSessionOps {
 
     const adapter = this.ctx.getAdapter()
     if (adapter?.diff !== undefined) {
-      const anchor =
-        parsed.data.messageId !== undefined
-          ? this.ctx.events.getAnchor(parsed.data.messageId)
-          : undefined
-      let nextMessageId: string | undefined
-      if (parsed.data.scope === 'turn' && parsed.data.messageId !== undefined) {
-        const idx = state.messages.findIndex(item => item.id === parsed.data.messageId)
-        if (idx >= 0) {
-          for (let cursor = idx + 1; cursor < state.messages.length; cursor += 1) {
-            const candidate = state.messages[cursor]
-            if (candidate?.role === 'user' && candidate.id !== undefined) {
-              nextMessageId = this.ctx.events.getAnchor(candidate.id)?.opencode?.messageId
-              break
-            }
-          }
-        }
-      }
       const res = await adapter.diff({
         scope: parsed.data.scope,
         ...(parsed.data.messageId !== undefined ? { messageId: parsed.data.messageId } : {}),
-        ...(anchor?.claude !== undefined ? { claude: anchor.claude } : {}),
-        ...(anchor?.opencode !== undefined
-          ? {
-              opencode: {
-                messageId: anchor.opencode.messageId,
-                ...(nextMessageId !== undefined ? { nextMessageId } : {}),
-              },
-            }
-          : {}),
       })
       const truncated = res.truncated === true || res.patch.length > MAX_CHAT_TEXT_CHARS
       return {

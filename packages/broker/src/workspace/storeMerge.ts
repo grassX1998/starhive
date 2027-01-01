@@ -49,8 +49,6 @@ export interface MergeResult {
   missingBlobs: string[]
   rejectedReasons: string[]
   pendingNs2Entries: Ns2Entry[]
-  /** 兼容旧节点（不带 keyIndex.epochs）：当入站低 epoch 条目被本机更高 epoch 覆盖时，回推本机高 epoch 条目打破脑裂。 */
-  supersededDelta?: WorkspaceDelta
 }
 
 export function isDeltaEmpty(delta: WorkspaceDelta): boolean {
@@ -124,8 +122,6 @@ export function mergeWorkspaceDelta(input: {
   const missingBlobs = new Set<string>()
   const rejectedReasons: string[] = []
   const pendingNs2Entries: Ns2Entry[] = []
-  const supersededNs1: Ns1Delta = {}
-  const supersededNs2: Ns2Entry[] = []
 
   const observeOrReject = (hlc: Hlc, label: string): boolean => {
     const res = clock.observe(hlc)
@@ -167,35 +163,29 @@ export function mergeWorkspaceDelta(input: {
       }
     }
 
-    // 先处理 Root 签发的吊销（优先撤权被吊销的次级 Trusted），普通 Trusted 吊销在 members 合并后处理，
-    // 确保同帧到达的 (member + trusted revoke) 可完成目标成员归属核验并保持冷启动完整性。
-    const deferredNonRootRevokes: NonNullable<Ns1Delta['revoked']> = []
+    // 吊销记录仅认 WorkspaceRootKey 签名，优先于 members/checkpoint 生效（Revoke-Wins）。
     for (const rev of delta.ns1.revoked ?? []) {
-      if (isSignedByRoot(state.ns1, WORKSPACE_DOMAIN_SEP.revoke, rev.data, rev.signature)) {
-        if (!verifyRevokeRecord(state.ns1, rev)) {
-          rejectedReasons.push(`ns1.revoke:${rev.data.deviceId}:invalid_sig`)
-          continue
+      if (!verifyRevokeRecord(state.ns1, rev)) {
+        rejectedReasons.push(`ns1.revoke:${rev.data.deviceId}:invalid_sig`)
+        continue
+      }
+      if (!observeOrReject(rev.data.hlc, `ns1.revoke:${rev.data.deviceId}`)) continue
+      const existingRev = state.ns1.revoked[rev.data.deviceId]
+      const existingSignedByRoot =
+        existingRev !== undefined &&
+        isSignedByRoot(
+          state.ns1,
+          WORKSPACE_DOMAIN_SEP.revoke,
+          existingRev.data,
+          existingRev.signature,
+        )
+      if (existingRev === undefined || !existingSignedByRoot) {
+        state.ns1.revoked[rev.data.deviceId] = structuredClone(rev)
+        ns1Out.revoked = [...(ns1Out.revoked ?? []), structuredClone(rev)]
+        if (existingRev === undefined) {
+          kickedDevices.push(rev.data.deviceId)
+          delete state.ns4[rev.data.deviceId]
         }
-        if (!observeOrReject(rev.data.hlc, `ns1.revoke:${rev.data.deviceId}`)) continue
-        const existingRev = state.ns1.revoked[rev.data.deviceId]
-        const existingSignedByRoot =
-          existingRev !== undefined &&
-          isSignedByRoot(
-            state.ns1,
-            WORKSPACE_DOMAIN_SEP.revoke,
-            existingRev.data,
-            existingRev.signature,
-          )
-        if (existingRev === undefined || !existingSignedByRoot) {
-          state.ns1.revoked[rev.data.deviceId] = structuredClone(rev)
-          ns1Out.revoked = [...(ns1Out.revoked ?? []), structuredClone(rev)]
-          if (existingRev === undefined) {
-            kickedDevices.push(rev.data.deviceId)
-            delete state.ns4[rev.data.deviceId]
-          }
-        }
-      } else {
-        deferredNonRootRevokes.push(rev)
       }
     }
 
@@ -210,8 +200,6 @@ export function mergeWorkspaceDelta(input: {
         state.ns1.checkpoint = structuredClone(cp)
         ns1Out.checkpoint = structuredClone(cp)
         checkpointAdvanced = true
-      } else if (cp.data.epoch < state.ns1.checkpoint.data.epoch) {
-        supersededNs1.checkpoint = structuredClone(state.ns1.checkpoint)
       }
     }
 
@@ -253,20 +241,6 @@ export function mergeWorkspaceDelta(input: {
       }
     }
 
-    for (const rev of deferredNonRootRevokes) {
-      if (!verifyRevokeRecord(state.ns1, rev)) {
-        rejectedReasons.push(`ns1.revoke:${rev.data.deviceId}:invalid_sig`)
-        continue
-      }
-      if (!observeOrReject(rev.data.hlc, `ns1.revoke:${rev.data.deviceId}`)) continue
-      if (state.ns1.revoked[rev.data.deviceId] === undefined) {
-        state.ns1.revoked[rev.data.deviceId] = structuredClone(rev)
-        ns1Out.revoked = [...(ns1Out.revoked ?? []), structuredClone(rev)]
-        kickedDevices.push(rev.data.deviceId)
-        delete state.ns4[rev.data.deviceId]
-      }
-    }
-
     if (delta.ns1.webAuth !== undefined) {
       const wa = delta.ns1.webAuth
       if (!verifyWebAuthRecord(state.ns1, wa)) {
@@ -279,8 +253,6 @@ export function mergeWorkspaceDelta(input: {
       ) {
         state.ns1.webAuth = structuredClone(wa)
         ns1Out.webAuth = structuredClone(wa)
-      } else if (wa.data.epoch < state.ns1.webAuth.data.epoch) {
-        supersededNs1.webAuth = structuredClone(state.ns1.webAuth)
       }
     }
 
@@ -311,10 +283,6 @@ export function mergeWorkspaceDelta(input: {
     for (const entry of delta.ns2) {
       if (!verifyNs2Entry(state.ns1, entry)) {
         rejectedReasons.push(`ns2:${entry.data.key}:invalid_sig_or_epoch`)
-        const prev = state.ns2[entry.data.key]
-        if (prev !== undefined && entry.data.epoch < prev.data.epoch) {
-          supersededNs2.push(structuredClone(prev))
-        }
         continue
       }
       if (!observeOrReject(entry.data.hlc, `ns2:${entry.data.key}`)) continue
@@ -329,12 +297,7 @@ export function mergeWorkspaceDelta(input: {
         prev === undefined ||
         entry.data.epoch > prev.data.epoch ||
         (entry.data.epoch === prev.data.epoch && compareHlc(entry.data.hlc, prev.data.hlc) > 0)
-      if (!wins) {
-        if (prev !== undefined && entry.data.epoch < prev.data.epoch) {
-          supersededNs2.push(structuredClone(prev))
-        }
-        continue
-      }
+      if (!wins) continue
 
       const entryMissing: string[] = []
       if (!entry.data.deleted && entry.data.blobRefs !== undefined) {
@@ -418,12 +381,6 @@ export function mergeWorkspaceDelta(input: {
     if (ns4Out.length > 0) changed.ns4 = ns4Out
   }
 
-  const supersededDelta: WorkspaceDelta = {}
-  if (supersededNs1.checkpoint !== undefined || supersededNs1.webAuth !== undefined) {
-    supersededDelta.ns1 = supersededNs1
-  }
-  if (supersededNs2.length > 0) supersededDelta.ns2 = supersededNs2
-
   return {
     changedDelta: changed,
     hasChanges: !isDeltaEmpty(changed),
@@ -431,7 +388,6 @@ export function mergeWorkspaceDelta(input: {
     missingBlobs: [...missingBlobs],
     rejectedReasons,
     pendingNs2Entries,
-    ...(isDeltaEmpty(supersededDelta) ? {} : { supersededDelta }),
   }
 }
 

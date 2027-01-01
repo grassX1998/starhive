@@ -36,6 +36,19 @@ export const DESKTOP_SHELL_API_VERSION = 1
  * 低于此版本的旧壳检查更新时会自动触发 requires-shell-update 并平滑回退整包壳升级。
  */
 export const DEFAULT_MIN_SHELL_VERSION = '0.40.1'
+/**
+ * 热更新包要求的最低 Android 原生壳版本：
+ * - v0.170.0 具备 Ed25519 验签、Web OTA 槽位加载与双轨降级能力；
+ * - v0.185.0 引入无 FCM 防休眠兜底、`starhive_urgent_v2` 高优横幅渠道、通知链路诊断与测试通知桥接；
+ * - v0.189.2 修复同版本 Web OTA 锁死 APK 换壳问题并补齐后台轻量 WS `chat.v2` 订阅；
+ * - v0.192.0 补齐 `VIBRATE` 权限、迁移 `starhive_urgent_v3` 显式震动/声音高优渠道并清理旧渠道；
+ * - v0.198.3 修复后台 `turn_end.replyPreview` / `lastAssistantReply` 回复补发、移除 `DEFAULT_ALL` 冲突、
+ *   补齐声音/静音诊断、可重入状态键撤回清理、`chat.list` 重连时序与 `onResume` 权限复检；
+ * - v0.206.4 内置 Firebase/GMS FCM 推送配置、修复后台 `/ws/ui` 特性协商、打破 Android 12+ FGS/Watchdog 死锁、
+ *   对齐 5s 退后台冻结与 fg WS 优雅断开、补齐配对/网络就绪 FCM 自动注册与 24h 续期及唤醒失败补偿。
+ * 低于此版本的旧 Android 壳检查更新时会自动平滑降级走 APK 整包升级。
+ */
+export const DEFAULT_MIN_ANDROID_SHELL_VERSION = '0.206.4'
 export const DESKTOP_BUNDLE_MANIFEST_FILE = 'latest-desktop-bundle.json'
 export const DESKTOP_BUNDLE_SIG_FILE = 'latest-desktop-bundle.json.sig'
 
@@ -81,6 +94,7 @@ export function parseDesktopBundleArgs(argv) {
     keyExplicit: false,
     shellApiVersion: DESKTOP_SHELL_API_VERSION,
     minShellVersion: DEFAULT_MIN_SHELL_VERSION,
+    minAndroidShellVersion: DEFAULT_MIN_ANDROID_SHELL_VERSION,
     skipWebBuild: false,
   }
   for (let i = 0; i < argv.length; i += 1) {
@@ -119,6 +133,12 @@ export function parseDesktopBundleArgs(argv) {
         throw new Error(`invalid --min-shell-version value: ${val}`)
       }
       opts.minShellVersion = cleaned
+    } else if (flag === '--min-android-shell-version') {
+      const cleaned = val.trim().replace(/^v/i, '')
+      if (!SEMVER_PATTERN.test(cleaned)) {
+        throw new Error(`invalid --min-android-shell-version value: ${val}`)
+      }
+      opts.minAndroidShellVersion = cleaned
     } else {
       throw new Error(`unknown option: ${arg}`)
     }
@@ -150,11 +170,18 @@ export async function buildDesktopBundleFromDirs({
   privateKeyPem,
   shellApiVersion = DESKTOP_SHELL_API_VERSION,
   minShellVersion = DEFAULT_MIN_SHELL_VERSION,
+  minAndroidShellVersion = DEFAULT_MIN_ANDROID_SHELL_VERSION,
   builtAt = new Date().toISOString(),
   packTarGzImpl,
 }) {
   if (!SEMVER_PATTERN.test(version)) {
     throw new Error(`invalid bundle version: ${version}`)
+  }
+  if (!SEMVER_PATTERN.test(minShellVersion)) {
+    throw new Error(`invalid minShellVersion: ${minShellVersion}`)
+  }
+  if (!SEMVER_PATTERN.test(minAndroidShellVersion)) {
+    throw new Error(`invalid minAndroidShellVersion: ${minAndroidShellVersion}`)
   }
   if (!existsSync(join(webDir, 'index.html'))) {
     throw new Error(`missing web/index.html under ${webDir}`)
@@ -196,6 +223,7 @@ export async function buildDesktopBundleFromDirs({
       version,
       shellApiVersion,
       minShellVersion,
+      minAndroidShellVersion,
       artifactFile,
       sha256,
       sizeBytes,
@@ -264,6 +292,7 @@ export async function runDesktopBundleBuild(options) {
     privateKeyPem,
     shellApiVersion: options.shellApiVersion,
     minShellVersion: options.minShellVersion,
+    minAndroidShellVersion: options.minAndroidShellVersion,
   })
 }
 
@@ -277,7 +306,7 @@ if (isCli) {
       const parsed = parseDesktopBundleArgs(process.argv.slice(2))
       if (parsed === undefined) {
         process.stdout.write(
-          `Usage: node scripts/build-desktop-bundle.mjs [--version <semver>] [--out dist/desktop-bundle] [--key <private.pem>] [--shell-api-version 1] [--min-shell-version ${DEFAULT_MIN_SHELL_VERSION}] [--skip-web-build]\n`,
+          `Usage: node scripts/build-desktop-bundle.mjs [--version <semver>] [--out dist/desktop-bundle] [--key <private.pem>] [--shell-api-version 1] [--min-shell-version ${DEFAULT_MIN_SHELL_VERSION}] [--min-android-shell-version ${DEFAULT_MIN_ANDROID_SHELL_VERSION}] [--skip-web-build]\n`,
         )
         return
       }

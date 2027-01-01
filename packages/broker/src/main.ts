@@ -1,6 +1,5 @@
 import { createPrivateKey, generateKeyPairSync, randomBytes, sign as cryptoSign, X509Certificate, type KeyObject } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { hostname as osHostname } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -13,7 +12,6 @@ import { runTaskMcpServer } from './chat/taskMcpServer.js'
 import {
   DEFAULT_ROOT, parseCliArgs, printUsage, type CliCommand, type CliIo,
 } from './cli/args.js'
-import { enrollDevice, updateGatewayUrl } from './enroll.js'
 import { createBroker } from './index.js'
 import { createConsoleLogger, installStdioErrorGuards, type Logger } from './log.js'
 import { sendControlCommand } from './mesh/controlSocket.js'
@@ -22,15 +20,13 @@ import { repairStarhiveSystemdUserUnits } from './shared/systemdUserUnitFix.js'
 import { runSudoCommand, runSudodCommand } from './cli/sudoCli.js'
 import { runNetFrontCommand } from './tailnet/netFrontCli.js'
 import { addTrustKeyFile } from './trust.js'
-import { loadPendingUpdateReceipt, markUpdateReceiptReported } from './update-receipt.js'
 import { applyMemberBundle, exportMemberBundleFromRoot } from './workspace/memberBundle.js'
 import { WorkspaceRuntime } from './workspace/runtime.js'
+import { WindowsConPtySessionManager } from './win/conptySessionManager.js'
 import { resolvePtyHostEndpoint, WindowsPtyHostServer } from './win/ptyHost.js'
-import { repairStarhiveWindowsScheduledTasks } from './win/scheduledTaskFix.js'
+import { createWindowsPtyHostRecoveryController, ensureWindowsPtyHostOnStartup } from './win/ptyHostRecovery.js'
 
 export { DEFAULT_ROOT, parseCliArgs, type CliCommand, type CliIo }
-
-const MAX_TOKEN_STDIN_BYTES = 1024 * 1024
 
 function derLen(len: number): Buffer {
   if (len < 0x80) return Buffer.from([len])
@@ -245,17 +241,6 @@ export function runTlsIssueCommand(
   return 0
 }
 
-async function readTokenFromStdin(stream: NodeJS.ReadableStream): Promise<string> {
-  let text = ''
-  for await (const chunk of stream as AsyncIterable<string | Buffer>) {
-    text += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
-    if (text.length > MAX_TOKEN_STDIN_BYTES) {
-      throw new Error('stdin token is too large')
-    }
-  }
-  return text.trim()
-}
-
 /** CLI 入口；返回进程退出码。run 模式启动后由信号处理退出。 */
 export async function main(argv: string[], io: CliIo = {}): Promise<number> {
   if (argv[0] === 'net-front') return runNetFrontCommand(argv)
@@ -319,26 +304,27 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
       printUsage()
       return 2
     }
-    // agent-host 由 broker 在 tmux 内拉起；运行时（含密钥）只经私有 socket 下发，
-    // 这里绝不读取凭据、也不访问 gateway。
+    // agent-host 由 broker 在 tmux 内拉起；运行时（含密钥）只经私有 socket 下发，绝不读凭据或访问 gateway。
     const host = startAgentHost({ chatId: command.chatId, root: command.root, logger })
+    let shutdownPromise: Promise<void> | null = null
     const onSignal = (): void => {
-      host.hardStop()
+      if (shutdownPromise !== null) return
+      const keepAlive = setInterval(() => {}, 1_000)
+      const hardTimer = setTimeout(() => { clearInterval(keepAlive); process.exit(0) }, 4_000)
+      shutdownPromise = host.shutdown(3_500).finally(() => {
+        clearTimeout(hardTimer); clearInterval(keepAlive)
+      })
     }
-    process.once('SIGTERM', onSignal)
-    process.once('SIGINT', onSignal)
-    process.once('SIGHUP', onSignal)
-    void host.done
-      .catch(error => {
-        logger.error(`agent-host exited: ${(error as Error).message}`)
-        process.exitCode = 1
-      })
-      .finally(() => {
-        process.off('SIGTERM', onSignal)
-        process.off('SIGINT', onSignal)
-        process.off('SIGHUP', onSignal)
-      })
-    return 0
+    process.once('SIGTERM', onSignal); process.once('SIGINT', onSignal); process.once('SIGHUP', onSignal)
+    let exitCode = 0
+    try { await host.done } catch (error) {
+      logger.error(`agent-host exited: ${(error as Error).message}`)
+      exitCode = 1
+    } finally {
+      process.off('SIGTERM', onSignal); process.off('SIGINT', onSignal); process.off('SIGHUP', onSignal)
+    }
+    if (shutdownPromise !== null) await shutdownPromise
+    return exitCode
   }
 
   if (command.name === 'trust') {
@@ -454,7 +440,7 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
         const target = command.workspaceTargetDeviceId ?? ''
         const rawOutPath = command.workspaceBundleFile ?? ''
         const opts = {
-          deviceId: target, label: command.workspaceLabel ?? target, role: command.workspaceRole ?? 'untrusted',
+          deviceId: target, label: command.workspaceLabel ?? target, role: command.workspaceRole ?? 'member',
           outPath: rawOutPath !== '' ? resolve(rawOutPath) : '',
           ...(command.workspaceForce === true ? { force: true } : {}),
         } as const
@@ -474,103 +460,25 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
     }
   }
 
-  if (command.name === 'set-gateway') {
-    if (command.gatewayUrl === undefined) {
-      logger.error('set-gateway requires a URL')
-      printUsage()
-      return 2
-    }
-    try {
-      const credentials = await updateGatewayUrl(command.root, command.gatewayUrl)
-      stdout.write(`gateway updated: ${credentials.gatewayUrl}\n`)
-      return 0
-    } catch (error) {
-      logger.error(`set-gateway failed: ${(error as Error).message}`)
-      return 1
-    }
-  }
-
-  if (command.name === 'enroll') {
-    if (command.gatewayUrl === undefined) {
-      logger.error('enroll requires --gateway')
-      printUsage()
-      return 2
-    }
-
-    let token: string
-    try {
-      token =
-        command.tokenStdin === true
-          ? await readTokenFromStdin(io.stdin ?? process.stdin)
-          : (command.token ?? '')
-    } catch (error) {
-      logger.error(`failed to read token from stdin: ${(error as Error).message}`)
-      return 2
-    }
-    if (token.length === 0) {
-      logger.error('enroll requires --token-stdin or --token')
-      printUsage()
-      return 2
-    }
-
-    let ca: string | undefined
-    try {
-      const protocol = new URL(command.gatewayUrl).protocol
-      if (command.caFile !== undefined) {
-        ca = await readFile(command.caFile, 'utf8')
-      } else if (protocol === 'https:') {
-        logger.error('enroll with an https gateway requires --ca <ca.pem>')
-        return 2
-      }
-    } catch (error) {
-      logger.error(`invalid gateway URL or CA file: ${(error as Error).message}`)
-      return 2
-    }
-
-    try {
-      const credentials = await enrollDevice({
-        gatewayUrl: command.gatewayUrl,
-        token,
-        root: command.root,
-        ...(ca !== undefined ? { ca } : {}),
-      })
-      if (command.trustKeyFile !== undefined) {
-        const trust = await addTrustKeyFile(command.root, command.trustKeyFile)
-        logger.info(`trusted release key ${trust.fingerprint}`)
-      }
-      // 不回显 deviceSecret，也不回显 token。
-      stdout.write(`enrolled ${credentials.deviceId}\n`)
-      return 0
-    } catch (error) {
-      logger.error(`enroll failed: ${(error as Error).message}`)
-      return 1
-    }
-  }
-
   let readySent = false
+  let ptyHostRecovery: ReturnType<typeof createWindowsPtyHostRecoveryController> | undefined
   if (process.platform === 'linux' && command.tmuxManaged === true) repairStarhiveSystemdUserUnits({ logger })
-  else if (process.platform === 'win32') void repairStarhiveWindowsScheduledTasks({ root: command.root, logger })
-  const pendingUpdateReceipt = loadPendingUpdateReceipt(command.root)
+  else if (process.platform === 'win32') {
+    ptyHostRecovery = createWindowsPtyHostRecoveryController({ root: command.root, logger })
+    const probeMgr = new WindowsConPtySessionManager({ root: command.root, logger })
+    void ensureWindowsPtyHostOnStartup({ root: command.root, logger, recovery: ptyHostRecovery, checkPtyHostReady: () => probeMgr.hasServer() })
+  }
   const broker = createBroker({
     root: command.root,
     ...(command.tmuxSocket !== undefined ? { tmuxSocket: command.tmuxSocket } : {}),
     ...(command.tmuxManaged !== undefined ? { tmuxManaged: command.tmuxManaged } : {}),
-    ...(command.caFile !== undefined ? { caPath: command.caFile } : {}),
-    ...(command.drainTimeoutMs !== undefined
-      ? { updaterTimeouts: { drainMs: command.drainTimeoutMs } }
-      : {}),
-    ...(pendingUpdateReceipt !== null ? { pendingUpdateReceipt } : {}),
+    ...(ptyHostRecovery !== undefined ? { ptyHostRecovery } : {}),
+    ...(command.drainTimeoutMs !== undefined ? { updaterTimeouts: { drainMs: command.drainTimeoutMs } } : {}),
     mesh: {
-      peerEnabled: true,
-      webSupported: true,
-      controlSocket: true,
-      autoDetectTailnetProvider: true,
-      releaseAutoCheck: true,
-      ...(command.zeroHub === true ? { zeroHub: true } : {}),
+      peerEnabled: true, webSupported: true, controlSocket: true, autoDetectTailnetProvider: true, releaseAutoCheck: true,
       ...(command.peerPort !== undefined ? { peerPort: command.peerPort } : {}),
       ...(command.webDir !== undefined ? { webDir: command.webDir } : {}),
     },
-    onUpdateReceiptReported: txnId => markUpdateReceiptReported(command.root, txnId),
     logger: io.logger ?? createConsoleLogger(),
     onReady: () => {
       if (readySent) return
@@ -586,11 +494,6 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
       }
       logger.info(`broker ready (notified launcher gen ${gen})`)
     },
-    onHandshakeRejected: error => {
-      logger.error(
-        `hello rejected (${error.code}); not reporting ready, launcher will roll back on confirm timeout`,
-      )
-    },
   })
 
   try {
@@ -605,11 +508,14 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
     if (shuttingDown) return
     shuttingDown = true
     logger.info(`received ${signal}, shutting down`)
-    try {
-      await broker.stop()
-    } catch (error) {
-      logger.warn(`shutdown error: ${(error as Error).message}`)
-    }
+    const hardTimer = setTimeout(() => {
+      logger.warn(`graceful shutdown on ${signal} timed out after 12000ms; forcing exit 1`)
+      process.exit(1)
+    }, 12_000)
+    hardTimer.unref?.()
+    try { await broker.stop() }
+    catch (error) { logger.warn(`shutdown error: ${(error as Error).message}`) }
+    finally { clearTimeout(hardTimer) }
     process.exit(0)
   }
   process.on('SIGTERM', () => void shutdown('SIGTERM'))

@@ -5,7 +5,6 @@ import {
   workspaceSyncMessageSchema,
   type Ns2BucketName,
   type Ns2Entry,
-  type SignedPeerPresence,
   type SyncNamespace,
   type WorkspaceDelta,
   type WorkspaceSnapshot,
@@ -32,8 +31,6 @@ export interface SyncTransport {
   listOnlinePeers(): string[]
   send(peerId: string, message: WorkspaceSyncMessage): void | Promise<void>
   disconnectPeer(peerId: string, reason: string): void
-  /** 可选：返回已建连对端在握手头协商出的特性集合，用于兼容旧版严格枚举 NS4 校验节点。 */
-  getPeerFeatures?(peerId: string): ReadonlySet<string> | undefined
 }
 
 export interface SyncEngineCallbacks {
@@ -66,7 +63,6 @@ export class WorkspaceSyncEngine {
   private readonly pendingSnapshotReqPeers = new Map<string, number>()
   private readonly requestedBlobsByPeer = new Map<string, Set<string>>()
   private readonly stalePeers = new Set<string>()
-  private readonly legacyKeyIndexPeers = new Set<string>()
 
   constructor(options: SyncEngineOptions) {
     this.store = options.store
@@ -89,47 +85,21 @@ export class WorkspaceSyncEngine {
     }
   }
 
-  /** 与新建立连接的 Peer 立即启动一次反熵握手。 */
+  /** 与新建立连接的 Peer 立即启动一次反熵握手，并补推本机自签名 NS4 Presence 防启动期空推与 NS1 饿死。 */
   async onPeerConnected(peerId: string): Promise<void> {
     if (this.store.isRevoked(peerId)) {
       this.transport.disconnectPeer(peerId, 'device_revoked')
       return
     }
     await this.transport.send(peerId, this.buildHello())
-  }
-
-  /** 兼容未声明 `tasks.v2` 的旧版节点，避免推送其无法解析的 NS4 特性位导致断链循环。 */
-  private isNs4CompatibleWithPeer(peerId: string, presence: SignedPeerPresence): boolean {
-    const peerFeatures = this.transport.getPeerFeatures?.(peerId)
-    if (peerFeatures === undefined || peerFeatures.size === 0 || peerFeatures.has('tasks.v2')) {
-      return true
-    }
-    return presence.data.features.every(feature => peerFeatures.has(feature))
-  }
-
-  private filterDeltaForPeer(peerId: string, delta: WorkspaceDelta): WorkspaceDelta | null {
-    if (delta.ns4 === undefined) return delta
-    const compatibleNs4 = delta.ns4.filter(item => this.isNs4CompatibleWithPeer(peerId, item))
-    if (compatibleNs4.length === delta.ns4.length) return delta
-    const { ns4: _dropped, ...rest } = delta
-    const next: WorkspaceDelta = compatibleNs4.length > 0 ? { ...rest, ns4: compatibleNs4 } : rest
-    const empty =
-      next.ns1 === undefined && next.ns2 === undefined && next.ns3 === undefined && next.ns4 === undefined
-    return empty ? null : next
-  }
-
-  private filterSnapshotForPeer(peerId: string, snapshot: WorkspaceSnapshot): WorkspaceSnapshot {
-    const peerFeatures = this.transport.getPeerFeatures?.(peerId)
-    if (peerFeatures === undefined || peerFeatures.size === 0 || peerFeatures.has('tasks.v2')) {
-      return snapshot
-    }
-    const filteredNs4: Record<string, SignedPeerPresence> = {}
-    for (const [deviceId, presence] of Object.entries(snapshot.ns4)) {
-      if (this.isNs4CompatibleWithPeer(peerId, presence)) {
-        filteredNs4[deviceId] = presence
-      }
-    }
-    return { ...snapshot, ns4: filteredNs4 }
+    if (!this.store.isMember(this.store.identity.deviceId)) return
+    const selfPresence = this.store.getPeerPresence(this.store.identity.deviceId)
+    if (selfPresence === undefined) return
+    await this.transport.send(peerId, {
+      type: 'sync.delta',
+      workspaceId: this.store.workspaceId,
+      delta: { ns4: [selfPresence] },
+    })
   }
 
   /** 本地产生新变更后触发 Eager Push，推送给当前所有在线直连 Peer。 */
@@ -162,51 +132,32 @@ export class WorkspaceSyncEngine {
       return
     }
     const parsed = workspaceSyncMessageSchema.safeParse(raw)
-    if (!parsed.success) return
+    if (!parsed.success) {
+      this.callbacks.onRejected?.(fromPeerId, ['sync_frame:invalid_schema'])
+      return
+    }
     const msg = parsed.data
     if (msg.workspaceId !== this.store.workspaceId) return
 
     switch (msg.type) {
-      case 'sync.hello':
-        await this.handleHello(fromPeerId, msg)
-        return
-      case 'sync.delta':
-        await this.handleIncomingDelta(fromPeerId, msg.delta, false)
-        return
-      case 'sync.bucketDiffReq':
-        await this.handleBucketDiffReq(fromPeerId, msg.buckets)
-        return
-      case 'sync.bucketDiffRes':
-        await this.handleBucketDiffRes(fromPeerId, msg.differingBuckets)
-        return
-      case 'sync.keyIndexReq':
-        await this.handleKeyIndexReq(fromPeerId, msg.namespace, msg.buckets)
-        return
-      case 'sync.keyIndexRes':
-        await this.handleKeyIndexRes(fromPeerId, msg.namespace, msg.index, msg.buckets, msg.epochs)
-        return
-      case 'sync.getEntriesReq':
-        await this.handleGetEntriesReq(fromPeerId, msg.namespace, msg.keys)
-        return
-      case 'sync.getEntriesRes':
-        await this.handleIncomingDelta(fromPeerId, msg.delta, msg.namespace === 'ns1')
-        return
-      case 'sync.getBlobsReq':
-        await this.handleGetBlobsReq(fromPeerId, msg.sha256s)
-        return
-      case 'sync.getBlobsRes':
-        await this.handleGetBlobsRes(fromPeerId, msg.blobs)
-        return
+      case 'sync.hello': await this.handleHello(fromPeerId, msg); return
+      case 'sync.delta': await this.handleIncomingDelta(fromPeerId, msg.delta, false); return
+      case 'sync.bucketDiffReq': await this.handleBucketDiffReq(fromPeerId, msg.buckets); return
+      case 'sync.bucketDiffRes': await this.handleBucketDiffRes(fromPeerId, msg.differingBuckets); return
+      case 'sync.keyIndexReq': await this.handleKeyIndexReq(fromPeerId, msg.namespace, msg.buckets); return
+      case 'sync.keyIndexRes': await this.handleKeyIndexRes(fromPeerId, msg.namespace, msg.index, msg.buckets, msg.epochs); return
+      case 'sync.getEntriesReq': await this.handleGetEntriesReq(fromPeerId, msg.namespace, msg.keys); return
+      case 'sync.getEntriesRes': await this.handleIncomingDelta(fromPeerId, msg.delta, msg.namespace === 'ns1'); return
+      case 'sync.getBlobsReq': await this.handleGetBlobsReq(fromPeerId, msg.sha256s); return
+      case 'sync.getBlobsRes': await this.handleGetBlobsRes(fromPeerId, msg.blobs); return
       case 'sync.snapshotReq':
         await this.transport.send(fromPeerId, {
           type: 'sync.snapshotRes',
           workspaceId: this.store.workspaceId,
-          snapshot: this.filterSnapshotForPeer(fromPeerId, this.store.getSnapshot()),
+          snapshot: this.store.getSnapshot(),
         })
         return
-      case 'sync.snapshotRes':
-        await this.handleSnapshotRes(fromPeerId, msg.snapshot)
-        return
+      case 'sync.snapshotRes': await this.handleSnapshotRes(fromPeerId, msg.snapshot); return
     }
   }
 
@@ -309,17 +260,7 @@ export class WorkspaceSyncEngine {
   ): Promise<void> {
     const index = this.store.getKeyIndex(namespace, buckets)
     const epochs = this.store.getKeyEpochs(namespace, buckets)
-    const includeEpochs =
-      !this.legacyKeyIndexPeers.has(fromPeerId) && Object.keys(epochs).length > 0
-    if (namespace === 'ns4') {
-      const ns4Map = this.store.getSnapshot().ns4
-      for (const key of Object.keys(index)) {
-        const presence = ns4Map[key]
-        if (presence !== undefined && !this.isNs4CompatibleWithPeer(fromPeerId, presence)) {
-          delete index[key]
-        }
-      }
-    }
+    const includeEpochs = Object.keys(epochs).length > 0
     await this.transport.send(fromPeerId, {
       type: 'sync.keyIndexRes',
       workspaceId: this.store.workspaceId,
@@ -337,13 +278,6 @@ export class WorkspaceSyncEngine {
     buckets?: readonly Ns2BucketName[],
     remoteEpochs?: Record<string, number>,
   ): Promise<void> {
-    if (namespace === 'ns1' || namespace === 'ns2') {
-      if (remoteEpochs === undefined && Object.keys(remoteIndex).length > 0) {
-        this.legacyKeyIndexPeers.add(fromPeerId)
-      } else if (remoteEpochs !== undefined) {
-        this.legacyKeyIndexPeers.delete(fromPeerId)
-      }
-    }
     const localIndex = this.store.getKeyIndex(namespace, buckets)
     const localEpochs = this.store.getKeyEpochs(namespace, buckets)
     const needFromRemote: string[] = []
@@ -386,17 +320,12 @@ export class WorkspaceSyncEngine {
 
     // 双向收敛：把本机更新的条目主动推给对端（仅在对方非超长离线态时）。
     if (pushToRemote.length > 0 && !this.stalePeers.has(fromPeerId)) {
-      const delta = this.filterDeltaForPeer(
-        fromPeerId,
-        this.store.exportEntriesByKeys(namespace, pushToRemote),
-      )
-      if (delta !== null) {
-        await this.transport.send(fromPeerId, {
-          type: 'sync.delta',
-          workspaceId: this.store.workspaceId,
-          delta,
-        })
-      }
+      const delta = this.store.exportEntriesByKeys(namespace, pushToRemote)
+      await this.transport.send(fromPeerId, {
+        type: 'sync.delta',
+        workspaceId: this.store.workspaceId,
+        delta,
+      })
     }
   }
 
@@ -405,8 +334,7 @@ export class WorkspaceSyncEngine {
     namespace: SyncNamespace,
     keys: readonly string[],
   ): Promise<void> {
-    const raw = this.store.exportEntriesByKeys(namespace, keys)
-    const delta = this.filterDeltaForPeer(fromPeerId, raw) ?? {}
+    const delta = this.store.exportEntriesByKeys(namespace, keys)
     await this.transport.send(fromPeerId, {
       type: 'sync.getEntriesRes',
       workspaceId: this.store.workspaceId,
@@ -454,18 +382,6 @@ export class WorkspaceSyncEngine {
       this.callbacks.onStateChanged?.(res.changedDelta, fromPeerId)
       // Anti-Loop 转发：仅转发实际引发本地状态跃迁的 delta 给除来源外的在线 Peer。
       await this.forwardDeltaExcept(fromPeerId, res.changedDelta)
-    }
-
-    if (
-      res.supersededDelta !== undefined &&
-      !this.stalePeers.has(fromPeerId) &&
-      !this.store.isRevoked(fromPeerId)
-    ) {
-      await this.transport.send(fromPeerId, {
-        type: 'sync.delta',
-        workspaceId: this.store.workspaceId,
-        delta: res.supersededDelta,
-      })
     }
 
     // 若刚完成 NS1 收敛，立即重发 hello 继续追齐 NS2/NS3/NS4。
@@ -630,12 +546,10 @@ export class WorkspaceSyncEngine {
     for (const peerId of this.transport.listOnlinePeers()) {
       if (peerId === sourcePeerId) continue
       if (this.store.isRevoked(peerId)) continue
-      const filtered = this.filterDeltaForPeer(peerId, delta)
-      if (filtered === null) continue
       await this.transport.send(peerId, {
         type: 'sync.delta',
         workspaceId: this.store.workspaceId,
-        delta: filtered,
+        delta,
       })
     }
   }

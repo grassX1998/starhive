@@ -24,17 +24,17 @@ export type RemoteFlowRpcAction =
 
 export interface BotFlowToolContext {
   botId: string
-  /** 当前 Bot 类型（仅创世总控 `bot:starhive` 且在受信任节点上允许跨 Bot 治理）。 */
+  /** 当前 Bot 类型（仅创世总控 `bot:starhive` 且在活跃入域节点上允许跨 Bot 治理）。 */
   botKind?: BotKind
-  /** 当前节点是否具备 Root / Trusted 管理角色（`untrusted` 节点绝不允许跨 Bot 治理）。 */
+  /** 当前节点是否具备活跃入域成员管理权限（未入域/已吊销节点绝不允许跨 Bot 治理）。 */
   isTrustedNode?: boolean
   store: ScenarioFlowStore
   engine: ScenarioFlowEngine
-  /** 列出集群内所有活跃 Bot（含内置 Host Bot），供 `bot:starhive` 跨 Bot 核查与目标解析。 */
+  /** 列出集群内所有活跃 Bot，供 `bot:starhive` 跨 Bot 核查与目标解析。 */
   listAllBots?: () => readonly BotDefinition[]
   /** 本机 deviceId（用于判断目标 Bot 是否宿主在远端节点）。 */
   selfDeviceId?: string
-  /** 跨节点 Flow RPC 转发器（仅由 Root/Trusted 节点的 `bot:starhive` 经 `bot.rpc` 调用远端宿主）。 */
+  /** 跨节点 Flow RPC 转发器（由活跃入域节点的 `bot:starhive` 经 `bot.rpc` 调用远端宿主）。 */
   dispatchRemoteFlowRpc?: (
     targetBot: BotDefinition,
     action: RemoteFlowRpcAction,
@@ -75,6 +75,13 @@ const FLOW_WRITE_TOOLS = new Set<BotFlowToolName>([
   'run_flow_now',
 ])
 
+/** 判断 Flow 是否包含长耗时等待步骤（需强制降级为异步后台启动，避免阻塞同步调用）。 */
+export function hasLongRunningFlowStep(flow: ScenarioFlow): boolean {
+  return flow.steps.some(
+    step => step.kind === 'dispatch_task' && step.awaitCompletion === true,
+  )
+}
+
 /** 判断当前上下文是否具备创世总控 Bot（`bot:starhive`）的跨 Bot Flow 治理权限。 */
 export function canManageCrossBotFlows(
   ctx: Pick<BotFlowToolContext, 'botId' | 'botKind' | 'isTrustedNode'>,
@@ -110,13 +117,19 @@ function mergeFlowsById(localFlows: readonly ScenarioFlow[], remoteFlows: readon
   return [...map.values()]
 }
 
-function isRemoteBot(ctx: BotFlowToolContext, targetBot: BotDefinition | undefined): targetBot is BotDefinition {
+function isRemoteHostedBot(
+  ctx: BotFlowToolContext,
+  targetBot: BotDefinition | undefined,
+): targetBot is BotDefinition {
   return (
     targetBot !== undefined &&
     ctx.selfDeviceId !== undefined &&
-    targetBot.hostDeviceId !== ctx.selfDeviceId &&
-    ctx.dispatchRemoteFlowRpc !== undefined
+    targetBot.hostDeviceId !== ctx.selfDeviceId
   )
+}
+
+function isRemoteBot(ctx: BotFlowToolContext, targetBot: BotDefinition | undefined): targetBot is BotDefinition {
+  return isRemoteHostedBot(ctx, targetBot) && ctx.dispatchRemoteFlowRpc !== undefined
 }
 
 type TargetResolution =
@@ -350,6 +363,28 @@ export async function executeBotFlowTool(
       ...flowArgs,
       createdBy: flowArgs.createdBy ?? 'bot_conversation',
     })
+    if (isRemoteHostedBot(ctx, target.targetBot)) {
+      if (ctx.dispatchRemoteFlowRpc === undefined) {
+        return {
+          ok: false,
+          error: `目标 Bot "${target.targetBotId}" 宿主在远端节点 "${target.targetBot.hostDeviceId}"，但当前未配置跨节点 Flow RPC 转发器，已中止以避免误写本机存储`,
+        }
+      }
+      try {
+        const res = (await ctx.dispatchRemoteFlowRpc(target.targetBot, 'flow.upsert', {
+          flow: parsed,
+        })) as { flow?: ScenarioFlow }
+        if (res?.flow === undefined) {
+          return {
+            ok: false,
+            error: `远端节点 "${target.targetBot.hostDeviceId}" 未返回保存后的 Flow 结果`,
+          }
+        }
+        return { ok: true, botId: target.targetBotId, flow: res.flow, remoteSynced: true }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
     const saved = await ctx.store.upsertFlow(target.targetBotId, parsed)
     return { ok: true, botId: target.targetBotId, flow: saved }
   }
@@ -427,15 +462,13 @@ export async function executeBotFlowTool(
       flowId,
       ...(requestedWait ? { wait: true } : {}),
     })) as Record<string, unknown>
-    return { ok: true, botId: target.targetBotId, ...res }
+    return { ok: res.accepted !== false, botId: target.targetBotId, ...res }
   }
   const flow = ctx.store.getFlow(target.targetBotId, flowId)
   if (flow === undefined) {
     return { ok: false, error: `未找到 Flow "${flowId}"` }
   }
-  const hasLongRunningStep = flow.steps.some(
-    step => step.kind === 'dispatch_task' && step.awaitCompletion === true,
-  )
+  const hasLongRunningStep = hasLongRunningFlowStep(flow)
   if (requestedWait && !hasLongRunningStep) {
     const run = await ctx.engine.runFlowNow(target.targetBotId, flowId, { forceNotify: false })
     return { ok: true, botId: target.targetBotId, async: false, run }

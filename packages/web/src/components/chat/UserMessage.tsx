@@ -3,24 +3,27 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CHAT_UI, formatDateTime, formatMessageRelativeTime } from '../../copy'
 import { Icon } from '../../icons'
-import { FloatingMenu, type FloatingRectAnchor } from '../../layout'
+import { FloatingMenu, OverlayPortal, type FloatingRectAnchor } from '../../layout'
 import { copyTextToClipboard } from '../../lib/clipboard'
 import type { ChatUserItem } from '../../state/chatStore'
 import { Button, IconButton } from '../../ui'
+import { FileAttachmentCard, type FileAttachmentCardTarget } from './FileAttachmentCard'
 
 function attachmentName(path: string): string {
   return path.split('/').pop() ?? path
 }
 
-/** 用户消息里的图片缩略图：按设备路径懒加载；优先交给右侧展示区预览，无展示区时退回新窗口查看。 */
+/** 用户消息里的图片缩略图：按设备路径懒加载；优先交给右侧展示区预览，无展示区时走受控 Lightbox（绝不使用 `<a href={blobUrl} target="_blank">` 防 XSS）。 */
 function MessageImage({
   attachment,
   loadImage,
   onOpenFile,
+  onPreviewLightbox,
 }: {
   attachment: ChatAttachment
   loadImage?: (path: string, mimeType: string) => Promise<string>
   onOpenFile?: (path: string, line?: number) => void
+  onPreviewLightbox: (url: string, path: string) => void
 }): ReactNode {
   const [url, setUrl] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
@@ -53,22 +56,18 @@ function MessageImage({
       </span>
     )
   }
-  if (onOpenFile !== undefined) {
-    return (
-      <button
-        type="button"
-        className="cimage clickable"
-        title={attachment.path}
-        onClick={() => onOpenFile(attachment.path)}
-      >
-        <img src={url} alt={name} />
-      </button>
-    )
-  }
   return (
-    <a className="cimage" href={url} target="_blank" rel="noreferrer" title={attachment.path}>
+    <button
+      type="button"
+      className="cimage clickable"
+      title={attachment.path}
+      onClick={() => {
+        if (onOpenFile !== undefined) onOpenFile(attachment.path)
+        else onPreviewLightbox(url, attachment.path)
+      }}
+    >
       <img src={url} alt={name} />
-    </a>
+    </button>
   )
 }
 
@@ -111,6 +110,7 @@ export interface UserMessageProps {
   now?: number
   loadImage?: (path: string, mimeType: string) => Promise<string>
   onOpenFile?: (path: string, line?: number) => void
+  onDownloadAttachment?: (target: FileAttachmentCardTarget) => Promise<void> | void
   onUserAction?: (item: ChatUserItem, action: ChatMessageAction) => void
 }
 
@@ -122,16 +122,21 @@ export function UserMessage({
   now,
   loadImage,
   onOpenFile,
+  onDownloadAttachment,
   onUserAction,
 }: UserMessageProps): ReactNode {
   const [menuAnchor, setMenuAnchor] = useState<FloatingRectAnchor | null>(null)
   const [confirmAction, setConfirmAction] = useState<'rewindFiles' | 'forkAndRewind' | null>(null)
+  const [lightbox, setLightbox] = useState<{ url: string; path: string } | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuOpen = menuAnchor !== null
 
   const attachments = item.attachments ?? []
   const images = attachments.filter(attachment => attachment.kind === 'image')
-  const others = attachments.filter(attachment => attachment.kind !== 'image')
+  const uploadedFiles = attachments.filter(attachment => attachment.kind === 'attachment')
+  const others = attachments.filter(
+    attachment => attachment.kind !== 'image' && attachment.kind !== 'attachment',
+  )
   const allowedActions = filterAllowedUserActions(item.actions, features, v3)
   const hasBashWarn =
     allowedActions.includes('rewindFiles') || allowedActions.includes('forkAndRewind')
@@ -232,9 +237,7 @@ export function UserMessage({
                       onClick={() => triggerAction('fork')}
                     >
                       <b>{CHAT_UI.msgFork}</b>
-                      <span>
-                        {engine === 'opencode' ? CHAT_UI.msgForkOcDesc : CHAT_UI.msgForkDesc}
-                      </span>
+                      <span>{CHAT_UI.msgForkDesc}</span>
                     </button>
                   ) : null}
                   {allowedActions.includes('rewindFiles') ? (
@@ -285,6 +288,22 @@ export function UserMessage({
               attachment={attachment}
               loadImage={loadImage}
               {...(onOpenFile === undefined ? {} : { onOpenFile })}
+              onPreviewLightbox={(url, path) => setLightbox({ url, path })}
+            />
+          ))}
+        </div>
+      )}
+      {uploadedFiles.length === 0 ? null : (
+        <div className="cfiles">
+          {uploadedFiles.map((attachment, index) => (
+            <FileAttachmentCard
+              key={`${attachment.path}-${index}`}
+              name={attachment.name ?? attachmentName(attachment.path)}
+              path={attachment.path}
+              {...(attachment.sizeBytes !== undefined ? { sizeBytes: attachment.sizeBytes } : {})}
+              {...(attachment.mimeType !== undefined ? { mimeType: attachment.mimeType } : {})}
+              {...(onOpenFile !== undefined ? { onOpenFile: p => onOpenFile(p) } : {})}
+              {...(onDownloadAttachment !== undefined ? { onDownload: onDownloadAttachment } : {})}
             />
           ))}
         </div>
@@ -304,6 +323,53 @@ export function UserMessage({
           ))}
         </div>
       )}
+      {lightbox !== null ? (
+        <OverlayPortal>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="图片预览"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 90,
+              background: 'rgba(0,0,0,0.68)',
+              display: 'grid',
+              placeItems: 'center',
+              padding: 24,
+            }}
+            onClick={() => setLightbox(null)}
+          >
+            <div
+              style={{
+                maxWidth: 'min(90vw, 960px)',
+                maxHeight: '88vh',
+                background: 'var(--card)',
+                borderRadius: 10,
+                padding: 12,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+              onClick={event => event.stopPropagation()}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <span style={{ fontSize: 12, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {lightbox.path}
+                </span>
+                <Button size="sm" onClick={() => setLightbox(null)}>
+                  关闭
+                </Button>
+              </div>
+              <img
+                src={lightbox.url}
+                alt={attachmentName(lightbox.path)}
+                style={{ maxWidth: '100%', maxHeight: '76vh', objectFit: 'contain' }}
+              />
+            </div>
+          </div>
+        </OverlayPortal>
+      ) : null}
       {item.text === '' ? null : item.text.startsWith('[Starhive 自动托管') ? (
         <div className="cbubble autopilot">
           <div className="cmsg-autopilot-tag">

@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type {
-  ChatSummary,
-  DeviceSummary,
-  MissionGetResponse,
-  MissionStage,
+import {
+  DEFAULT_ENGINE,
+  type ChatSummary,
+  type DeviceSummary,
+  type MissionGetResponse,
+  type MissionStage,
 } from '@starhive/protocol'
 
 import type { UiConnection } from '../../conn/UiConnection'
+import { HostControlPanel } from '../hostAgent/HostControlPanel'
 import { SidebarTaskQueue } from '../sidebar/SidebarTaskQueue'
 import { selectSidebarTaskQueue } from '../sidebar/taskQueue'
 import {
@@ -18,6 +20,11 @@ import {
   formatStageDuration,
   MissionBoard,
 } from './MissionBoard'
+import {
+  formatStageWorkspaceLocation,
+  getStageWorkspaceTargetBadge,
+  isCrossWorkspaceMission,
+} from './missionBoardHelpers'
 
 afterEach(cleanup)
 
@@ -148,7 +155,7 @@ describe('Mission UI: vertical DAG layout, stage drawer & MissionBoard controls'
   it('renders mission progress badge in sidebar and promotes paused/failed mission to attention', () => {
     const pausedMission: ChatSummary = {
       chatId: 'mission-paused-1',
-      engine: 'claude',
+      engine: DEFAULT_ENGINE,
       cwd: '/repo/starhive',
       mode: 'auto',
       turnState: 'idle',
@@ -351,6 +358,7 @@ describe('Mission UI: vertical DAG layout, stage drawer & MissionBoard controls'
     expect(onOpenStageTask).toHaveBeenCalledWith({
       chatId: 'task-s2',
       projectPath: '/repo/starhive',
+      workspaceTarget: 'project',
     })
 
     // 点击节点 s1 切换抽屉并展示变更文件与打开子任务会话按钮
@@ -362,6 +370,7 @@ describe('Mission UI: vertical DAG layout, stage drawer & MissionBoard controls'
     expect(onOpenStageTask).toHaveBeenCalledWith({
       chatId: 'task-s1',
       projectPath: '/repo/starhive',
+      workspaceTarget: 'project',
     })
 
     // 关闭抽屉后再点击节点重新展开
@@ -493,5 +502,493 @@ describe('Mission UI: vertical DAG layout, stage drawer & MissionBoard controls'
     expect(screen.queryByTestId('mission-phase-badge')).toBeNull()
     expect(screen.queryByTestId('mission-btn-refresh')).toBeNull()
     expect(screen.getByTestId('mission-dag-layers')).toBeTruthy()
+  })
+
+  it('renders time_gate clock badge/waiting hint and INPLACE_LOCKED backoff details without unknown-kind errors', () => {
+    const initial: MissionGetResponse = {
+      chatId: 'mission-tg-ui',
+      title: '时间门禁与写锁退避展示',
+      projectPath: '/repo/starhive',
+      ledger: {
+        schemaVersion: 1,
+        goal: '验证 time_gate 与 INPLACE_LOCKED 只读展示',
+        phase: 'waiting_trigger',
+        waitingReason: '时间门禁等待至 2026-12-26T14:00:00.000Z',
+        milestones: [],
+        stages: [
+          makeStage('gate-1', '夜间窗口门禁', [], {
+            kind: 'time_gate',
+            status: 'running',
+            advanceOn: 'completed',
+            timeGate: {
+              notBefore: '2026-12-26T14:00:00.000Z',
+              allowedWindow: { startHour: 22, endHour: 6, timezone: 'Asia/Shanghai' },
+              reason: '等待夜间低峰发布窗口',
+            },
+            waitingUntil: '2026-12-26T14:00:00.000Z',
+          }),
+          makeStage('s-lock', '非 Git 原地更新', ['gate-1'], {
+            status: 'pending',
+            workspaceMode: 'inplace',
+            advanceOn: 'completed',
+            waitingHolderChatId: 'holder-chat-88',
+            waitingUntil: '2026-12-26T12:05:00.000Z',
+          }),
+        ],
+        budget: {
+          maxAutoTurns: 10,
+          autoTurnsUsed: 0,
+          maxChildTasks: 12,
+          childTasksCreated: 0,
+          autoAdvanceEnabled: true,
+        },
+        updatedAt: NOW,
+      },
+      progress: {
+        phase: 'waiting_trigger',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 0,
+        autoAdvanceEnabled: true,
+        doneStages: 0,
+        totalStages: 2,
+        runningStages: 1,
+      },
+    }
+
+    render(
+      <MissionBoard
+        connection={null}
+        connectionOpen={false}
+        deviceOnline={false}
+        deviceId="dev-1"
+        chatId="mission-tg-ui"
+        initialData={initial}
+      />,
+    )
+
+    expect(screen.getByTestId('mission-stage-time-gate-tag-gate-1').textContent).toBe('时间门禁')
+    expect(screen.getByTestId('mission-stage-time-gate-wait-gate-1').textContent).toContain('等待至')
+    expect(screen.queryByTestId('mission-stage-open-task-gate-1')).toBeNull()
+    expect(screen.getByTestId('mission-stage-backoff-tag-s-lock').textContent).toBe('写锁退避等待')
+
+    fireEvent.click(screen.getByTestId('mission-stage-gate-1'))
+    expect(screen.getByTestId('mission-drawer-time-gate-kind').textContent).toBe('时间门禁')
+    expect(screen.getByTestId('mission-drawer-time-gate').textContent).toContain('等待夜间低峰发布窗口')
+    expect(screen.getByTestId('mission-drawer-time-gate-notask').textContent).toContain('0-Token 时间门禁')
+
+    fireEvent.click(screen.getByTestId('mission-stage-s-lock'))
+    expect(screen.getByTestId('mission-drawer-backoff-badge').textContent).toBe('写锁退避等待')
+    expect(screen.getByTestId('mission-drawer-inplace-backoff').textContent).toContain('holder-chat-88')
+  })
+
+  it.each([
+    {
+      name: 'single-project stage hides project badge',
+      stage: makeStage('p1', '单项目', [], { workspaceTarget: 'project', projectPath: '/repo/starhive' }),
+      cross: false,
+      badge: null,
+      location: 'starhive',
+    },
+    {
+      name: 'cross-workspace project stage shows compact project name',
+      stage: makeStage('p2', '主项目', [], { workspaceTarget: 'project', projectPath: '/repo/starhive' }),
+      cross: true,
+      badge: { label: 'starhive', tone: 'project', title: '业务项目：starhive' },
+      location: 'starhive',
+    },
+    {
+      name: 'device_workspace masks <brokerRoot>/state physical path',
+      stage: makeStage('d1', '设备配置', [], {
+        workspaceTarget: 'device_workspace',
+        projectPath: '/home/dev/.local/share/starhive-broker2/state/device-workspace',
+      }),
+      cross: true,
+      badge: { label: '设备工作区', tone: 'deviceWs', title: '设备工作区（托管内部目录）' },
+      location: '设备工作区（托管内部目录）',
+    },
+    {
+      name: 'bot_ui masks <brokerRoot>/bot-workspaces physical path',
+      stage: makeStage('b1', '面板页面', [], {
+        workspaceTarget: 'bot_ui',
+        projectPath: '/home/dev/.local/share/starhive-broker2/bot-workspaces/bot-alpha',
+      }),
+      cross: true,
+      badge: { label: 'Bot UI', tone: 'botUi', title: 'Bot UI 工作区（归属 Bot 私有目录）' },
+      location: 'Bot UI 工作区（归属 Bot 私有目录）',
+    },
+  ])('workspace helpers: $name', ({ stage, cross, badge, location }) => {
+    expect(getStageWorkspaceTargetBadge(stage, cross)).toEqual(badge)
+    expect(formatStageWorkspaceLocation(stage)).toBe(location)
+    expect(location).not.toContain('/state/')
+    expect(location).not.toContain('/bot-workspaces/')
+  })
+
+  it('renders cross-workspace badges, masks internal paths, and forwards workspaceTarget on drilldown', () => {
+    const devPath = '/home/dev/.local/share/starhive-broker2/state/device-workspace'
+    const botUiPath = '/home/dev/.local/share/starhive-broker2/bot-workspaces/bot-alpha'
+    const stages: MissionStage[] = [
+      makeStage('s-proj', '主仓接口', [], {
+        workspaceTarget: 'project',
+        projectPath: '/repo/starhive',
+        status: 'merged',
+        chatId: 'chat-proj',
+      }),
+      makeStage('s-dev', '设备脚本同步', ['s-proj'], {
+        workspaceTarget: 'device_workspace',
+        workspaceMode: 'inplace',
+        advanceOn: 'completed',
+        projectPath: devPath,
+        status: 'completed',
+        chatId: 'chat-dev',
+      }),
+      makeStage('s-ui', 'Bot 看板页面', ['s-proj'], {
+        workspaceTarget: 'bot_ui',
+        workspaceMode: 'inplace',
+        advanceOn: 'completed',
+        projectPath: botUiPath,
+        status: 'running',
+        chatId: 'chat-ui',
+      }),
+      makeStage('__verify__', '终态验收', ['s-dev', 's-ui'], {
+        kind: 'verify',
+        workspaceTarget: 'project',
+        advanceOn: 'completed',
+        projectPath: '/repo/starhive',
+        status: 'pending',
+      }),
+    ]
+    expect(isCrossWorkspaceMission(stages)).toBe(true)
+
+    const initial: MissionGetResponse = {
+      chatId: 'mission-xws',
+      title: '跨工作区编排验证',
+      projectPath: '/repo/starhive',
+      ledger: {
+        schemaVersion: 1,
+        goal: '验证 project / device_workspace / bot_ui 跨工作区徽标与下钻',
+        phase: 'running',
+        milestones: [],
+        stages,
+        budget: {
+          maxAutoTurns: 10,
+          autoTurnsUsed: 0,
+          maxChildTasks: 12,
+          childTasksCreated: 3,
+          autoAdvanceEnabled: true,
+        },
+        updatedAt: NOW,
+      },
+      progress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: 2,
+        totalStages: 4,
+        runningStages: 1,
+      },
+    }
+
+    const onOpenStageTask = vi.fn()
+    const { container } = render(
+      <MissionBoard
+        connection={null}
+        connectionOpen={false}
+        deviceOnline={false}
+        deviceId="dev-1"
+        chatId="mission-xws"
+        initialData={initial}
+        onOpenStageTask={onOpenStageTask}
+      />,
+    )
+
+    expect(screen.getByTestId('mission-cross-workspace-badge').textContent).toBe('跨工作区')
+    expect(screen.getByTestId('mission-stage-s-proj').getAttribute('data-workspace-target')).toBe('project')
+    expect(screen.getByTestId('mission-stage-s-dev').getAttribute('data-workspace-target')).toBe('device_workspace')
+    expect(screen.getByTestId('mission-stage-s-ui').getAttribute('data-workspace-target')).toBe('bot_ui')
+
+    expect(screen.getByTestId('mission-stage-workspace-badge-s-proj').textContent).toBe('starhive')
+    expect(screen.getByTestId('mission-stage-workspace-badge-s-dev').textContent).toBe('设备工作区')
+    expect(screen.getByTestId('mission-stage-workspace-badge-s-ui').textContent).toBe('Bot UI')
+
+    // 默认聚焦 running 节点 s-ui：抽屉展示脱敏路径、执行模式与 Bot UI 会话按钮
+    expect(screen.getByTestId('mission-drawer-workspace-badge').textContent).toBe('Bot UI')
+    expect(screen.getByTestId('mission-drawer-workspace-location').textContent).toBe('Bot UI 工作区（归属 Bot 私有目录）')
+    expect(screen.getByTestId('mission-drawer-exec-mode').textContent).toBe('inplace · completed')
+    expect(screen.getByTestId('mission-drawer-open-task').textContent).toBe('打开 Bot UI 会话')
+
+    fireEvent.click(screen.getByTestId('mission-drawer-open-task'))
+    expect(onOpenStageTask).toHaveBeenCalledWith({
+      chatId: 'chat-ui',
+      projectPath: botUiPath,
+      workspaceTarget: 'bot_ui',
+    })
+
+    // 切换至 device_workspace 节点并触发下钻
+    fireEvent.click(screen.getByTestId('mission-stage-s-dev'))
+    expect(screen.getByTestId('mission-drawer-workspace-badge').textContent).toBe('设备工作区')
+    expect(screen.getByTestId('mission-drawer-workspace-location').textContent).toBe('设备工作区（托管内部目录）')
+    expect(screen.getByTestId('mission-drawer-open-task').textContent).toBe('打开设备任务会话')
+    fireEvent.click(screen.getByTestId('mission-stage-open-task-s-dev'))
+    expect(onOpenStageTask).toHaveBeenCalledWith({
+      chatId: 'chat-dev',
+      projectPath: devPath,
+      workspaceTarget: 'device_workspace',
+    })
+
+    // DOM 中绝不裸露内部物理路径
+    expect(container.textContent).not.toContain('/state/device-workspace')
+    expect(container.textContent).not.toContain('/bot-workspaces/')
+  })
+
+  it('renders overlay drawer scrim in narrow board and closes drawer on scrim click', () => {
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({
+        x: 0,
+        y: 0,
+        width: 680,
+        height: 600,
+        top: 0,
+        right: 680,
+        bottom: 600,
+        left: 0,
+        toJSON: () => ({}),
+      })
+    try {
+      const initial: MissionGetResponse = {
+        chatId: 'mission-narrow-scrim',
+        title: '窄栏抽屉遮罩回归',
+        projectPath: '/repo/starhive',
+        ledger: {
+          schemaVersion: 1,
+          goal: '验证窄栏叠加抽屉遮罩点击收起',
+          phase: 'running',
+          milestones: [],
+          stages: [
+            makeStage('s1', '前端修复', [], { status: 'running', chatId: 'task-s1' }),
+          ],
+          budget: {
+            maxAutoTurns: 10,
+            autoTurnsUsed: 0,
+            maxChildTasks: 12,
+            childTasksCreated: 1,
+            autoAdvanceEnabled: true,
+          },
+          updatedAt: NOW,
+        },
+        progress: {
+          phase: 'running',
+          doneMilestones: 0,
+          totalMilestones: 0,
+          activeChildCount: 1,
+          autoAdvanceEnabled: true,
+          doneStages: 0,
+          totalStages: 1,
+          runningStages: 1,
+        },
+      }
+
+      render(
+        <MissionBoard
+          connection={null}
+          connectionOpen={false}
+          deviceOnline={false}
+          deviceId="dev-1"
+          chatId="mission-narrow-scrim"
+          initialData={initial}
+        />,
+      )
+
+      expect(screen.getByTestId('mission-board').getAttribute('data-overlay-drawer')).toBe('true')
+      expect(screen.getByTestId('mission-stage-drawer').getAttribute('data-open')).toBe('true')
+      const scrim = screen.getByTestId('mission-drawer-scrim')
+      expect(scrim.getAttribute('aria-hidden')).toBe('true')
+
+      fireEvent.click(scrim)
+      expect(screen.getByTestId('mission-stage-drawer').getAttribute('data-open')).toBe('false')
+      expect(screen.queryByTestId('mission-drawer-scrim')).toBeNull()
+
+      fireEvent.click(screen.getByTestId('mission-stage-s1'))
+      expect(screen.getByTestId('mission-stage-drawer').getAttribute('data-open')).toBe('true')
+      expect(screen.getByTestId('mission-drawer-scrim')).toBeTruthy()
+    } finally {
+      rectSpy.mockRestore()
+    }
+  })
+
+  it('formatMissionBadge 区分 waiting_trigger，桌面端 HostControlPanel 展示真实阶段数、waitingReason 并按需展开全量阶段', async () => {
+    expect(
+      formatMissionBadge({
+        phase: 'waiting_trigger',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 0,
+        autoAdvanceEnabled: true,
+        doneStages: 0,
+        totalStages: 6,
+        runningStages: 1,
+      }),
+    ).toEqual({ label: '等待触发 0/6', tone: 'run' })
+
+    const missionStages = [
+      makeStage('s1', '已完成阶段 1', [], { status: 'completed', chatId: 'arch-s1' }),
+      makeStage('s2', '执行中阶段 2', ['s1'], { status: 'running', chatId: 'child-s2' }),
+      makeStage('s3', '待派发阶段 3', ['s2'], { status: 'pending' }),
+    ]
+    const gateStages = [
+      makeStage('gate_1530', '等待 15:30 盘后门禁', [], {
+        kind: 'time_gate',
+        status: 'running',
+        waitingUntil: '2026-12-30T07:30:00.000Z',
+        timeGate: { notBefore: '2026-12-30T07:30:00.000Z', reason: '等待收盘后放行' },
+      }),
+      makeStage('fix_batch_1', '盘后修复批次 1', ['gate_1530'], { status: 'pending' }),
+    ]
+    const loadMission = vi.fn(async (missionChatId: string): Promise<MissionGetResponse> => ({
+      chatId: missionChatId,
+      title: missionChatId,
+      projectPath: '/repo/starhive',
+      ledger: {
+        schemaVersion: 1,
+        goal: missionChatId,
+        phase: missionChatId === 'm-run' ? 'running' : 'waiting_trigger',
+        milestones: [],
+        stages: missionChatId === 'm-run' ? missionStages : gateStages,
+        budget: {
+          maxAutoTurns: 10,
+          autoTurnsUsed: 0,
+          maxChildTasks: 12,
+          childTasksCreated: 1,
+          autoAdvanceEnabled: true,
+        },
+        updatedAt: NOW,
+      },
+      progress: {
+        phase: missionChatId === 'm-run' ? 'running' : 'waiting_trigger',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: missionChatId === 'm-run' ? 1 : 0,
+        autoAdvanceEnabled: true,
+        doneStages: missionChatId === 'm-run' ? 1 : 0,
+        totalStages: missionChatId === 'm-run' ? 3 : 2,
+        runningStages: 1,
+      },
+    }))
+
+    render(
+      <HostControlPanel
+        tasks={[
+          {
+            chatId: 'plan-run',
+            title: '联合编排方案',
+            engine: 'agy',
+            projectPath: '/repo/starhive',
+            turnState: 'idle',
+            taskIntent: 'plan',
+            managedMissionId: 'm-run',
+            updatedAt: NOW,
+          },
+          {
+            chatId: 'm-run',
+            title: '联合编排 Mission',
+            engine: 'agy',
+            projectPath: '/repo/starhive',
+            turnState: 'idle',
+            taskKind: 'orchestrator',
+            ownerPlanChatId: 'plan-run',
+            missionProgress: {
+              phase: 'running',
+              doneMilestones: 0,
+              totalMilestones: 0,
+              activeChildCount: 1,
+              autoAdvanceEnabled: true,
+              doneStages: 1,
+              totalStages: 3,
+              runningStages: 1,
+            },
+            updatedAt: NOW,
+          },
+          {
+            chatId: 'child-s2',
+            title: '执行中阶段 2',
+            engine: 'agy',
+            projectPath: '/repo/starhive',
+            turnState: 'running',
+            orchestrator: {
+              deviceId: 'dev-1',
+              hostId: 'bot:trade',
+              parentTaskId: 'm-run',
+              milestoneId: 's2',
+              boundAt: NOW,
+            },
+            updatedAt: NOW,
+          },
+          {
+            chatId: 'plan-gate',
+            title: '盘后修复方案',
+            engine: 'agy',
+            projectPath: '/repo/starhive',
+            turnState: 'idle',
+            taskIntent: 'plan',
+            managedMissionId: 'm-gate',
+            updatedAt: NOW,
+          },
+          {
+            chatId: 'm-gate',
+            title: '盘后修复 Mission',
+            engine: 'agy',
+            projectPath: '/repo/starhive',
+            turnState: 'idle',
+            taskKind: 'orchestrator',
+            ownerPlanChatId: 'plan-gate',
+            missionProgress: {
+              phase: 'waiting_trigger',
+              doneMilestones: 0,
+              totalMilestones: 0,
+              activeChildCount: 0,
+              waitingReason: '等待 15:30 盘后时间门禁',
+              autoAdvanceEnabled: true,
+              doneStages: 0,
+              totalStages: 2,
+              runningStages: 1,
+            },
+            updatedAt: NOW,
+          },
+        ]}
+        decisions={[]}
+        activeCanvasId=""
+        disabled={false}
+        loadMission={loadMission}
+        onFocusDecision={vi.fn()}
+        onPreviewTask={vi.fn()}
+        onEnterTask={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId('host-mission-toggle-plan-run')).toHaveTextContent('▸ 阶段 1/3')
+    expect(screen.getByTestId('host-mission-toggle-plan-gate')).toHaveTextContent('▸ 阶段 0/2')
+    expect(screen.getByTestId('host-control-task-primary-plan-gate')).toHaveTextContent('等待触发')
+    expect(screen.getByTestId('host-control-mission-badge-plan-gate')).toHaveTextContent('等待触发 0/2')
+    expect(screen.getByTestId('host-control-waiting-reason-plan-gate')).toHaveTextContent(
+      '等待 15:30 盘后时间门禁',
+    )
+
+    fireEvent.click(screen.getByTestId('host-mission-toggle-plan-run'))
+    await waitFor(() => {
+      expect(loadMission).toHaveBeenCalledWith('m-run', undefined)
+      expect(screen.getByTestId('host-mission-stage-s1')).toHaveTextContent('已完成')
+      expect(screen.getByTestId('host-mission-stage-s2')).toHaveTextContent('执行中阶段 2')
+      expect(screen.getByTestId('host-mission-stage-s3')).toHaveTextContent('待派发')
+    })
+
+    fireEvent.click(screen.getByTestId('host-mission-toggle-plan-gate'))
+    await waitFor(() => {
+      expect(loadMission).toHaveBeenCalledWith('m-gate', undefined)
+      expect(screen.getByTestId('host-mission-stage-gate_1530')).toHaveTextContent('等待触发')
+      expect(screen.getByTestId('host-mission-stage-fix_batch_1')).toHaveTextContent('待派发')
+    })
   })
 })

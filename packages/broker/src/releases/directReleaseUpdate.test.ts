@@ -190,8 +190,6 @@ describe('Zero-Hub direct release download, proxy & status feedback', () => {
     const exited = new Promise<number>(resolve => {
       const updater = createUpdater({
         root,
-        gatewayUrl: '',
-        credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
         platform: hostPlatform,
         getDirectReleaseToken: () => svc.getDirectToken(),
         getDirectReleaseApiBaseUrl: () => svc.getDirectApiBaseUrl(),
@@ -297,8 +295,6 @@ describe('Zero-Hub direct release download, proxy & status feedback', () => {
     let runtimeRef: DeviceRuntime | null = null
     const updater = createUpdater({
       root,
-      gatewayUrl: '',
-      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
       send: {
         progress: body => {
           runtimeRef?.fanoutUpdateProgress(body)

@@ -15,6 +15,7 @@ import { parseProjectKey } from '../../state/projects'
 import type { ActiveSelection, WorkspaceState } from '../../state/workspaceState'
 import { IconButton } from '../../ui'
 import { DeviceIcon } from '../DeviceIcon'
+import { DeviceMetricsStrip } from '../DeviceMetricsStrip'
 import { ProjectStatusDot, type ProjectMark } from '../ProjectStatusDot'
 import {
   formatDeviceVersion,
@@ -194,6 +195,13 @@ export function SidebarDevicesList({
           <div className="hq-snip-row">
             <span className="hq-snip">{metaParts.join(' · ')}</span>
           </div>
+
+          <DeviceMetricsStrip
+            metrics={item.device.metrics}
+            offline={item.offline}
+            variant="sidebar"
+            testId={`sidebar-device-metrics-${item.deviceId}`}
+          />
         </div>
 
         {item.projects.length > 0 ? (

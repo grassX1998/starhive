@@ -95,13 +95,9 @@ function requireService(deps: SkillSourcesAdminDeps): WorkspaceAgentConfigServic
 }
 
 function makeAllEngines(enabled: boolean): EngineUseMap {
-  return {
-    claude: { enabled },
-    codex: { enabled },
-    opencode: { enabled },
-    agy: { enabled },
-    dsh: { enabled },
-  }
+  return Object.fromEntries(
+    ENGINE_NAMES.map(engine => [engine, { enabled }]),
+  ) as EngineUseMap
 }
 
 function mergeDefaultEngines(
@@ -112,20 +108,19 @@ function mergeDefaultEngines(
   const seed: EngineUseMap =
     enabledAll !== undefined
       ? makeAllEngines(enabledAll)
-      : {
-          claude: { ...base.claude },
-          codex: { ...base.codex },
-          opencode: { ...base.opencode },
-          agy: base.agy !== undefined ? { ...base.agy } : { enabled: true },
-          dsh: base.dsh !== undefined ? { ...base.dsh } : { enabled: true },
-        }
+      : (Object.fromEntries(
+          ENGINE_NAMES.map(engine => [
+            engine,
+            base[engine] !== undefined ? { ...base[engine]! } : { enabled: true },
+          ]),
+        ) as EngineUseMap)
   if (overrides === undefined) return seed
-  const next: EngineUseMap = {
-    claude: { ...seed.claude },
-    codex: { ...seed.codex },
-    opencode: { ...seed.opencode },
-    agy: seed.agy !== undefined ? { ...seed.agy } : { enabled: true },
-  }
+  const next: EngineUseMap = Object.fromEntries(
+    ENGINE_NAMES.map(engine => [
+      engine,
+      seed[engine] !== undefined ? { ...seed[engine]! } : { enabled: true },
+    ]),
+  ) as EngineUseMap
   for (const engine of ENGINE_NAMES) {
     const val = overrides[engine]
     if (typeof val === 'boolean') {
@@ -244,7 +239,7 @@ export function listSkillSourcesAdmin(deps: SkillSourcesAdminDeps): ListSkillSou
     updatedAt: config.updatedAt,
     canWrite: service.canWrite(),
     currentDeviceId: service.deviceId,
-    pullModeNote: 'Zero-Hub 架构下由任意 Root/Trusted 管理节点拉取仓库并经 NS2 CRDT 自动同步至全网设备',
+    pullModeNote: 'Zero-Hub 架构下由任意活跃入域成员节点拉取仓库并经 NS2 CRDT 自动同步至全网设备',
     sources: (config.skillSources ?? []).map(toSkillSourceView),
   }
 }
@@ -256,7 +251,7 @@ export async function upsertSkillSourceAdmin(
   const service = requireService(deps)
   if (!service.canWrite()) {
     throw new Error(
-      '当前节点非管理角色（untrusted），无权修改 Skills 订阅源；请在 Root / Trusted 管理节点执行',
+      '当前节点已吊销或未入域，无权修改 Skills 订阅源；请在活跃入域成员节点执行',
     )
   }
 
@@ -495,7 +490,7 @@ export async function deleteSkillSourceAdmin(
   const service = requireService(deps)
   if (!service.canWrite()) {
     throw new Error(
-      '当前节点非管理角色（untrusted），无权删除 Skills 订阅源；请在 Root / Trusted 管理节点执行',
+      '当前节点已吊销或未入域，无权删除 Skills 订阅源；请在活跃入域成员节点执行',
     )
   }
   const cleanId = sourceId.trim()

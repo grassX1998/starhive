@@ -1,6 +1,4 @@
 import {
-  DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES,
-  DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES,
   DEFAULT_FLOW_AUTO_REPAIR_GUARDRAILS,
   type ScenarioFlow,
   type ScenarioFlowRunRecord,
@@ -135,7 +133,7 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
         }}
       >
         <span style={{ fontWeight: 600, fontSize: 12 }}>
-          Unified Flows ({enabledCount}/{flows.length})
+          自动化规则 ({enabledCount}/{flows.length})
         </span>
         <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
           <Button
@@ -143,7 +141,7 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
             onClick={() => setEditorMode(cur => (cur === 'create' ? 'closed' : 'create'))}
             data-testid="flow-new-btn"
           >
-            {editorMode === 'create' ? '取消' : '+ 新建 Flow'}
+            {editorMode === 'create' ? '取消' : '+ 新建规则'}
           </Button>
         </div>
       </div>
@@ -195,8 +193,8 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
       {filteredFlows.length === 0 ? (
         <div style={{ fontSize: 12, opacity: 0.72, padding: '8px 2px', lineHeight: 1.5 }}>
           {flows.length === 0
-            ? '暂无 Unified Flow。支持定时巡检、GitHub Issue 分诊、主分支 CI/CD 监控与事件自动化，点击上方「+ 新建 Flow」快速配置。'
-            : '当前筛选分类下暂无 Flow。'}
+            ? '暂无自动化规则。支持定时巡检、GitHub Issue 分诊、主分支 CI/CD 监控与事件自动化，点击上方「+ 新建规则」快速配置。'
+            : '当前筛选分类下暂无自动化规则。'}
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
@@ -386,15 +384,7 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
                     ) : null}
                     {flow.approvalPolicy?.mode === 'auto_if_trusted' ? (
                       <div data-testid={`flow-detail-guardrails-${flow.id}`}>
-                        自动修复护栏：
-                        {flow.approvalPolicy.deliveryOverride?.maxAutoMergeFiles === 0
-                          ? '文件不限'
-                          : `≤${flow.approvalPolicy.deliveryOverride?.maxAutoMergeFiles ?? DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES} 文件`}
-                        {' / '}
-                        {flow.approvalPolicy.deliveryOverride?.maxAutoMergeDiffLines === 0
-                          ? 'Diff 不限'
-                          : `≤${flow.approvalPolicy.deliveryOverride?.maxAutoMergeDiffLines ?? DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES} 行`}
-                        {' · 连续熔断 '}
+                        自动修复护栏：连续熔断{' '}
                         {flow.approvalPolicy.autoRepairGuardrails?.maxConsecutiveAutoRepairs ??
                           DEFAULT_FLOW_AUTO_REPAIR_GUARDRAILS.maxConsecutiveAutoRepairs}
                         {' 次 · 冷却 '}

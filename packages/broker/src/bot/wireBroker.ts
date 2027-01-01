@@ -1,4 +1,5 @@
 import {
+  DEFAULT_ENGINE,
   STARHIVE_BOT_ID,
   type BrokerEvtBody,
   type FlowRemoteCheckResponse,
@@ -8,7 +9,7 @@ import {
 import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
-import { waitForTaskCompletion } from '../cron/scoutRunner.js'
+import { waitForTaskCompletion } from '../flow/taskCompletion.js'
 import { ScenarioFlowEngine } from '../flow/engine.js'
 import {
   buildAutoDispatchFindingMeta,
@@ -131,6 +132,8 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
             registry.getBot(bot.id)?.attentionPolicy.eventAutonomy ??
             bot.attentionPolicy.eventAutonomy ??
             'l0',
+          getDefaultEngine: () =>
+            registry.getBot(bot.id)?.defaultEngine ?? bot.defaultEngine ?? DEFAULT_ENGINE,
         },
         onBotMemoryMutated: async mutatedBotId => {
           if (!registry.canWrite()) return
@@ -190,7 +193,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
             ? {
                 botId: bot.id,
                 botKind: bot.kind,
-                isTrustedNode: input.workspace.isTrusted,
+                isTrustedNode: input.workspace.canWrite,
                 store: flowStoreRef,
                 engine: flowEngineRef,
                 listAllBots: () =>
@@ -292,6 +295,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         brokerRoot: input.root,
         projectPath: targetProjectPath,
         finding,
+        defaultEngine: registry.getBot(bot.id)?.defaultEngine ?? bot.defaultEngine ?? DEFAULT_ENGINE,
         dedupeStore: findingDedupeStore,
         createTask: taskInput => runtime.getTaskBridge().createTask(taskInput),
         confirmations: runtime.confirmations,
@@ -305,7 +309,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         ...(isExternal ? { triggerOrigin: 'external' as const } : {}),
       })
       if (res.skipped !== false) return null
-      runtime.invalidateStateBoardCache()
+      runtime.notifyBoardMutated()
       return { chatId: res.chatId, reused: res.reused, projectPath: res.projectPath }
     },
     onAutoDispatchFinding: async ({ bot, flow, run, finding, deliveryOverride }) => {
@@ -346,6 +350,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
           ? { triggerOrigin: 'external' as const }
           : {}),
       })
+      runtime.notifyBoardMutated()
       return { taskChatId: created.chatId }
     },
     onNotify: ({ bot, flow, run }) => {
@@ -409,34 +414,6 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   flowStoreRef = flowStore
   flowEngineRef = flowEngine
 
-  void flowStore
-    .migrateLegacyCronJobs(input.selfDeviceId, {
-      resolveBotId: job => {
-        if (job.botId !== undefined && !job.botId.startsWith('bot:host:')) {
-          const target = registry.getBot(job.botId)
-          if (target !== undefined && target.archived !== true) return target.id
-        }
-        return STARHIVE_BOT_ID
-      },
-    })
-    .catch(err => {
-      input.logger.warn(`legacy cron migration skipped: ${String(err)}`)
-    })
-    .finally(() => {
-      const botIds = manager.listHostedBots().map(b => b.id)
-      void flowStore
-        .migrateLegacyProposalFlows(botIds)
-        .then(res => {
-          if (res.migratedFlowIds.length > 0) {
-            input.logger.info(
-              `migrated ${res.migratedFlowIds.length} legacy proposal flow(s) to json-findings/Plan Task: ${res.migratedFlowIds.join(', ')}`,
-            )
-          }
-        })
-        .catch(err => {
-          input.logger.warn(`legacy proposal flow migration skipped: ${String(err)}`)
-        })
-    })
   flowEngine.start()
   const githubIssuePoller = new GitHubIssuePoller({
     store: flowStore,
@@ -554,7 +531,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
       if (targetBot === undefined || targetBot.archived === true || targetBot.hostDeviceId !== input.selfDeviceId) return null
       try {
         const runtime = manager.getOrCreateRuntime(targetBot.id)
-        return { botId: targetBot.id, createTask: taskInput => runtime.getTaskBridge().createTask(taskInput), confirmations: runtime.confirmations, onPlanTaskMutated: () => runtime.invalidateStateBoardCache() }
+        return { botId: targetBot.id, createTask: taskInput => runtime.getTaskBridge().createTask(taskInput), confirmations: runtime.confirmations, onPlanTaskMutated: () => runtime.notifyBoardMutated() }
       } catch {
         return null
       }
@@ -562,7 +539,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   }
   const resolveDeviceWorkspace = () => ensureDeviceWorkspace(input.root, input.git)
   const telemetryRpc = new BotTelemetryRpcHandler({ brokerRoot: input.root, inboxStore: findingInboxStore, dedupeStore: findingDedupeStore, resolveLocalBotTarget: telemetryRoutingContext.resolveLocalBotTarget, resolveDeviceWorkspace })
-  const telemetryAggregator = new TelemetryClusterAggregator({ brokerRoot: input.root, selfDeviceId: input.selfDeviceId, isTrustedNode: () => input.workspace.isTrusted, getPeerRole: id => input.workspace.getRoleOf(id), getPeerPool: input.getPeerPool, listBots: telemetryRoutingContext.listBots, resolveLocalBotTarget: telemetryRoutingContext.resolveLocalBotTarget, inboxStore: findingInboxStore, dedupeStore: findingDedupeStore, memoryStore: manager.memoryStore, resolveDeviceWorkspace, logger: input.logger })
+  const telemetryAggregator = new TelemetryClusterAggregator({ brokerRoot: input.root, selfDeviceId: input.selfDeviceId, isTrustedNode: () => input.workspace.canWrite, getPeerRole: id => input.workspace.getRoleOf(id), getPeerPool: input.getPeerPool, listBots: telemetryRoutingContext.listBots, resolveLocalBotTarget: telemetryRoutingContext.resolveLocalBotTarget, inboxStore: findingInboxStore, dedupeStore: findingDedupeStore, memoryStore: manager.memoryStore, resolveDeviceWorkspace, logger: input.logger })
   manager.attachTelemetryRuntime(telemetryRpc, telemetryAggregator)
 
   return {

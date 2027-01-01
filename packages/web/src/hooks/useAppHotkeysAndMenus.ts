@@ -4,17 +4,18 @@ import type { Dispatch, MouseEvent as ReactMouseEvent, MutableRefObject } from '
 import type { MenuState } from '../components/ContextMenu'
 import type { ProjectWorkspaceHandle } from '../components/project/ProjectWorkspace'
 import { buildDeviceMenu, buildProjectMenu, buildShellMenu } from '../components/shell/appMenus'
+import type { SidebarTab } from '../components/sidebar/taskQueue'
 import { PROJECT_UI } from '../copy'
 import type { Action, AppState, PrefsPane } from '../state/appState'
 import { parseProjectKey } from '../state/projects'
 import { keyForProject, type WorkspaceV2State } from '../state/workspaceState'
 import { useHotkeys } from './useHotkeys'
-import type { SessionHotkeyEntry } from './useWorkspaceViewModel'
 
 export interface UseAppHotkeysAndMenusParams {
   state: AppState
+  sidebarTab: SidebarTab
+  botOrder: readonly string[]
   projectOrder: readonly string[]
-  sessionEntries: readonly SessionHotkeyEntry[]
   menu: MenuState | null
   setMenu: (menu: MenuState | null) => void
   canWrite: boolean
@@ -24,7 +25,7 @@ export interface UseAppHotkeysAndMenusParams {
   availableVersionFor: (device: DeviceSummary) => string | undefined
   getActiveHandle: () => ProjectWorkspaceHandle | undefined
   activateProject: (key: string) => void
-  onActivateProjectChat?: (key: string, chatId: string) => void
+  onActivateBot?: (botId: string) => void
   onNextAttention?: () => void
   closeLayers: () => void
   openPalette: () => void
@@ -46,8 +47,9 @@ export interface UseAppHotkeysAndMenusParams {
 /** 交互层 Hook：注册全局快捷键并构建设备 / 项目 / 终端右键菜单处理器。 */
 export function useAppHotkeysAndMenus({
   state,
+  sidebarTab,
+  botOrder,
   projectOrder,
-  sessionEntries,
   menu,
   setMenu,
   canWrite,
@@ -57,7 +59,7 @@ export function useAppHotkeysAndMenus({
   availableVersionFor,
   getActiveHandle,
   activateProject,
-  onActivateProjectChat,
+  onActivateBot,
   onNextAttention,
   closeLayers,
   openPalette,
@@ -78,16 +80,13 @@ export function useAppHotkeysAndMenus({
     onPalette: openPalette,
     onSettings: () => openSettings('general'),
     onSelectProject: index => {
-      const target = sessionEntries[index]
-      if (target !== undefined) {
-        if (onActivateProjectChat !== undefined) onActivateProjectChat(target.projectKey, target.chatId)
-        else activateProject(target.projectKey)
+      if (sidebarTab === 'scenarios') {
+        const botId = botOrder[index]
+        if (botId !== undefined) onActivateBot?.(botId)
         return
       }
-      if (sessionEntries.length === 0) {
-        const key = projectOrder[index]
-        if (key !== undefined) activateProject(key)
-      }
+      const key = projectOrder[index]
+      if (key !== undefined) activateProject(key)
     },
     onToggleSidebar: () => dispatch({ type: 'sidebar', visible: !stateRef.current.sidebar }),
     onToggleChat: () => getActiveHandle()?.toggleChat(),
@@ -136,7 +135,6 @@ export function useAppHotkeysAndMenus({
         device,
         online: device.status === 'online' && state.connection === 'open',
         canWrite,
-        gatewayUpdating: state.gatewayUpdating,
         availableVersion: availableVersionFor(device),
         onNewSession: () => onNewSession(deviceId),
         onOpenFolder: () => openFolderDialog(deviceId),

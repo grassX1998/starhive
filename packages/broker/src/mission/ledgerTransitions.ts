@@ -11,8 +11,15 @@ export function countActiveMissionStages(ledger: MissionLedger): number {
   return (ledger.stages ?? []).filter(s => s.status === 'running' || s.status === 'pr_open').length
 }
 
+/** 统计实际活跃的子任务数（排除无 chatId 的 0-Token `time_gate` 等待阶段）。 */
+export function countActiveMissionChildTasks(ledger: MissionLedger): number {
+  return (ledger.stages ?? []).filter(
+    s => (s.status === 'running' || s.status === 'pr_open') && !(s.kind === 'time_gate' && !s.chatId),
+  ).length
+}
+
 export function computeMissionProgress(ledger: MissionLedger): MissionProgress {
-  return buildMissionProgress(ledger, countActiveMissionStages(ledger))
+  return buildMissionProgress(ledger, countActiveMissionChildTasks(ledger))
 }
 
 export function mapMissionStage(
@@ -49,6 +56,9 @@ export function applyStageDone(
         updatedAt: nowIso,
       }
       delete next.errorReason
+      delete next.waitingUntil
+      delete next.waitingHolderChatId
+      delete next.waitingAttempt
       return next
     },
     nowIso,
@@ -100,23 +110,33 @@ export function applyMissionPaused(
   },
 ): MissionLedger {
   const stages =
-    stageUpdate === undefined
-      ? prev.stages
-      : (prev.stages ?? []).map(s =>
-          s.id === stageUpdate.stageId
-            ? {
-                ...s,
-                status: stageUpdate.status,
-                ...(stageUpdate.failureCount !== undefined
-                  ? { failureCount: stageUpdate.failureCount }
-                  : {}),
-                errorReason: reason.slice(0, 1000),
-                ...(stageUpdate.artifacts !== undefined ? { artifacts: stageUpdate.artifacts } : {}),
-                ...(stageUpdate.summary !== undefined ? { summary: stageUpdate.summary } : {}),
-                updatedAt: nowIso,
-              }
-            : s,
-        )
+    prev.stages === undefined
+      ? undefined
+      : prev.stages.map(s => {
+          if (stageUpdate !== undefined && s.id === stageUpdate.stageId) {
+            const nextStage: MissionStage = {
+              ...s,
+              status: stageUpdate.status,
+              ...(stageUpdate.failureCount !== undefined
+                ? { failureCount: stageUpdate.failureCount }
+                : {}),
+              errorReason: reason.slice(0, 1000),
+              ...(stageUpdate.artifacts !== undefined ? { artifacts: stageUpdate.artifacts } : {}),
+              ...(stageUpdate.summary !== undefined ? { summary: stageUpdate.summary } : {}),
+              updatedAt: nowIso,
+            }
+            delete nextStage.waitingUntil
+            delete nextStage.waitingHolderChatId
+            delete nextStage.waitingAttempt
+            return nextStage
+          }
+          if (s.waitingAttempt !== undefined) {
+            const cleaned: MissionStage = { ...s, updatedAt: nowIso }
+            delete cleaned.waitingAttempt
+            return cleaned
+          }
+          return s
+        })
   return {
     ...prev,
     phase: 'paused',
@@ -132,11 +152,31 @@ export function resetStageToPending(stage: MissionStage, nowIso: string): Missio
   const reset: MissionStage = { ...stage, status: 'pending', failureCount: 0, updatedAt: nowIso }
   delete reset.errorReason
   delete reset.chatId
+  delete reset.waitingUntil
+  delete reset.waitingHolderChatId
+  delete reset.waitingAttempt
+  delete reset.verdictRepairAttempts
   delete reset.startedAt
   delete reset.completedAt
   delete reset.artifacts
   delete reset.summary
   return reset
+}
+
+/** 原子单调扩容 `budget.maxChildTasks`（严格保持 `childTasksCreated` 单调审计计数不变）。 */
+export function applyMissionBudgetExpanded(
+  prev: MissionLedger,
+  nextMaxChildTasks: number,
+  nowIso: string,
+): MissionLedger {
+  return {
+    ...prev,
+    budget: {
+      ...prev.budget,
+      maxChildTasks: nextMaxChildTasks,
+    },
+    updatedAt: nowIso,
+  }
 }
 
 export function applyMissionResumed(prev: MissionLedger, nowIso: string): MissionLedger {
@@ -163,15 +203,73 @@ export function applyMissionCancelled(
   reason: string,
   nowIso: string,
 ): MissionLedger {
-  const nextStages = (prev.stages ?? []).map(s =>
-    s.status === 'running' || s.status === 'pr_open' || s.status === 'paused'
-      ? { ...s, status: 'skipped' as const, errorReason: reason.slice(0, 1000), updatedAt: nowIso }
-      : s,
-  )
+  const nextStages = (prev.stages ?? []).map(s => {
+    if (s.status === 'running' || s.status === 'pr_open' || s.status === 'paused') {
+      const skipped: MissionStage = {
+        ...s,
+        status: 'skipped' as const,
+        errorReason: reason.slice(0, 1000),
+        updatedAt: nowIso,
+      }
+      delete skipped.waitingUntil
+      delete skipped.waitingHolderChatId
+      delete skipped.waitingAttempt
+      return skipped
+    }
+    if (
+      s.waitingUntil !== undefined ||
+      s.waitingHolderChatId !== undefined ||
+      s.waitingAttempt !== undefined
+    ) {
+      const cleaned: MissionStage = { ...s, updatedAt: nowIso }
+      delete cleaned.waitingUntil
+      delete cleaned.waitingHolderChatId
+      delete cleaned.waitingAttempt
+      return cleaned
+    }
+    return s
+  })
   const draft: MissionLedger = { ...prev, phase: 'cancelled', stages: nextStages, updatedAt: nowIso }
   delete draft.waitingReason
   draft.finalSummary = buildMissionFinalSummary(draft, 'cancelled', nowIso, reason)
   return draft
+}
+
+/** 跳过指定阶段并清理等待态；若原为 waiting_trigger 且已无其他等待阶段则恢复 running。 */
+export function applyStageSkipped(
+  prev: MissionLedger,
+  stageId: string,
+  reason: string,
+  artifacts: MissionStage['artifacts'] | undefined,
+  nowIso: string,
+  stillWaiting: (ledger: MissionLedger) => boolean,
+): MissionLedger {
+  const mapped = mapMissionStage(
+    prev,
+    stageId,
+    s => {
+      const nextStage: MissionStage = {
+        ...s,
+        status: 'skipped' as const,
+        ...(artifacts !== undefined ? { artifacts } : {}),
+        summary: reason.slice(0, 2000),
+        errorReason: reason.slice(0, 1000),
+        completedAt: nowIso,
+        updatedAt: nowIso,
+      }
+      delete nextStage.waitingUntil
+      delete nextStage.waitingHolderChatId
+      delete nextStage.waitingAttempt
+      return nextStage
+    },
+    nowIso,
+  )
+  if (mapped.phase === 'waiting_trigger' && !stillWaiting(mapped)) {
+    const resumed: MissionLedger = { ...mapped, phase: 'running', updatedAt: nowIso }
+    delete resumed.waitingReason
+    return resumed
+  }
+  return mapped
 }
 
 /** 阶段任务创建成功后更新账本阶段绑定与子任务计数。 */
@@ -185,17 +283,23 @@ export function applyStageDispatched(
     ...mapMissionStage(
       prev,
       stageId,
-      s => ({
-        ...s,
-        status: 'running' as const,
-        chatId: created.chatId,
-        ...(created.deviceId !== undefined ? { deviceId: created.deviceId } : {}),
-        ...(created.branch !== undefined
-          ? { artifacts: { ...s.artifacts, branch: created.branch } }
-          : {}),
-        startedAt: nowIso,
-        updatedAt: nowIso,
-      }),
+      s => {
+        const dispatched: MissionStage = {
+          ...s,
+          status: 'running' as const,
+          chatId: created.chatId,
+          ...(created.deviceId !== undefined ? { deviceId: created.deviceId } : {}),
+          ...(created.branch !== undefined
+            ? { artifacts: { ...s.artifacts, branch: created.branch } }
+            : {}),
+          startedAt: nowIso,
+          updatedAt: nowIso,
+        }
+        delete dispatched.waitingUntil
+        delete dispatched.waitingHolderChatId
+        delete dispatched.waitingAttempt
+        return dispatched
+      },
       nowIso,
     ),
     budget: { ...prev.budget, childTasksCreated: prev.budget.childTasksCreated + 1 },

@@ -16,7 +16,7 @@ function makeTaskMeta(chatId: string, overrides: Partial<ChatMeta> = {}): ChatMe
   return {
     chatId,
     kind: 'task',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/tmp',
     mode: 'bypassPermissions',
     createdAt: '2026-12-21T00:00:00.000Z',

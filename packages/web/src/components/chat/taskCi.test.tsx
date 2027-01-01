@@ -1,10 +1,8 @@
-import type { ChatSummary, Project, TaskRemoteStatus } from '@starhive/protocol'
+import type { ChatSummary, TaskRemoteStatus } from '@starhive/protocol'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { UiConnection } from '../../conn/UiConnection'
-import { makeDevice } from '../../test/fixtures'
-import { SidebarProjectItem } from '../sidebar/SidebarProjectItem'
 import { SessionStatusIcon, isAutoMergeWaitingCi, sessionStatusDetail, sessionStatusOf } from './SessionStatusIcon'
 import { TaskArchiveDialog } from './TaskArchiveDialog'
 import { TaskContextBar } from './TaskContextBar'
@@ -57,7 +55,7 @@ function makeRemoteStatus(overrides: Partial<TaskRemoteStatus> = {}): TaskRemote
 function makeTask(remoteStatus?: TaskRemoteStatus): ChatSummary {
   return {
     chatId: 't-ci-1',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/wt/starhive/ci-ui',
     mode: 'default',
     title: 'CI 状态栏开发',
@@ -317,59 +315,6 @@ describe('Phase 3 Web: TaskContextBar、Checks 面板、合并门禁与侧栏徽
     fireEvent.click(screen.getByRole('button', { name: '归档并回收工作区' }))
     await waitFor(() => expect(connection.archiveTask).toHaveBeenCalledWith('d-1', 't-ci-1', false))
     expect(onArchived).toHaveBeenCalled()
-  })
-
-  it('SidebarProjectItem 为已合并与失败 CI 的 Task 展示「可回收」与 CI 徽标', () => {
-    const project: Project = {
-      deviceId: 'd-1',
-      path: '/repo/starhive',
-      addedAt: '2026-11-25T00:00:00.000Z',
-    }
-    const device = makeDevice({ deviceId: 'd-1', status: 'online' })
-    const failedChat = makeTask(makeRemoteStatus())
-    const mergedChat = makeTask(
-      makeRemoteStatus({
-        mergedIntoBase: true,
-        pr: {
-          number: 99,
-          title: 'Merged',
-          url: 'https://github.com/org/starhive/pull/99',
-          state: 'merged',
-          draft: false,
-        },
-      }),
-    )
-    mergedChat.chatId = 't-ci-2'
-
-    const onArchiveProjectChat = vi.fn()
-    render(
-      <SidebarProjectItem
-        item={{ key: 'd-1:/repo/starhive', path: '/repo/starhive', project, sessions: [] }}
-        device={device}
-        offline={false}
-        selected={true}
-        duplicate={false}
-        marks={[]}
-        chats={[failedChat, mergedChat]}
-        expanded={true}
-        activeChatId={null}
-        canCreateSession={true}
-        altPrefix="Alt+"
-        sessionOrder={undefined}
-        onSetExpanded={vi.fn()}
-        onActivateProject={vi.fn()}
-        onArchiveProjectChat={onArchiveProjectChat}
-        onProjectMenu={vi.fn()}
-      />,
-    )
-
-    expect(screen.getByText('#42')).toBeInTheDocument()
-    expect(screen.getByText('CI✕')).toBeInTheDocument()
-    expect(screen.getByText('可回收')).toBeInTheDocument()
-    const recycleBtn = screen.getByRole('button', { name: /已合并 · 点击手动回收 Worktree/ })
-    expect(recycleBtn).toHaveClass('recyclable')
-    fireEvent.click(recycleBtn)
-    expect(onArchiveProjectChat).toHaveBeenCalledWith(mergedChat)
   })
 
   it('TaskContextBar 展示冲突徽标与交付托管浮层，并可调用 taskDeliveryUpdate 暂停/配置托管', async () => {

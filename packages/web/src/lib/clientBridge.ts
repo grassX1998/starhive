@@ -1,103 +1,31 @@
 /**
  * 统一宿主桥接层：屏蔽 Electron 桌面壳（`window.__STARHIVE_DESKTOP__`）、
- * Android Capacitor 原生层（`window.__STARHIVE_ANDROID__`）与普通浏览器的运行差异。
+ * Android 原生壳（`window.__STARHIVE_ANDROID__`）与普通浏览器的运行差异。
  */
+import type {
+  AndroidNotificationChannel,
+  AndroidPowerMode,
+  AutoUpdatePolicy,
+  ClientBridge,
+  ClientHostKind,
+  ClientVersionInfo,
+  DesktopAttentionNotificationPayload,
+  DesktopNotificationTarget,
+  DesktopUpdateState,
+  NativeLocalFilePayload,
+  NativeNotificationSettings,
+  NativeNotificationSettingsPatch,
+  NativeOpenLocalFileResult,
+  NativePowerModeState,
+  NativeSaveLocalFileResult,
+  RawAndroidBridge,
+  RawDesktopBridge,
+  TailnetProbeInfo,
+  TestNotificationOptions,
+  TestNotificationResult,
+} from './clientBridgeTypes'
 
-export type ClientHostKind = 'desktop' | 'android' | 'browser'
-
-export interface DesktopUpdateState {
-  status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'error'
-  version?: string
-  progress?: number
-  error?: string
-  /** 更新方式：`hot` 为免重装纯 JS 热更新，`shell` 为整包客户端安装更新。 */
-  mode?: 'hot' | 'shell'
-}
-
-export type DesktopNotificationTarget =
-  | { kind: 'chat'; projectKey: string; chatId: string }
-  | { kind: 'host'; deviceId: string; projectKey?: string }
-  | { kind: 'bot'; botId: string }
-  | { kind: 'workspace-settings' }
-
-export interface DesktopAttentionNotificationPayload {
-  id: string
-  title: string
-  body: string
-  target?: DesktopNotificationTarget
-  badgeCount?: number
-}
-
-export interface TailnetProbeInfo {
-  checked: boolean
-  reachable: boolean
-  tailnetIp?: string
-  activeNodeLabel?: string
-  latencyMs?: number
-  hint?: string
-}
-
-interface RawDesktopBridge {
-  platform: string
-  arch: string
-  getBackendInfo(): Promise<{
-    platform: string
-    arch: string
-    version: string
-    shellVersion?: string
-    bundleSource?: 'builtin' | 'bundle'
-    isPackaged: boolean
-    wsBaseUrl: string | null
-    proxyOrigin?: string | null
-    mode: 'unpaired' | 'paired' | 'attached'
-    localBrokerAvailable: boolean
-  }>
-  openExternal(url: string): Promise<boolean>
-  probeLocalBroker(): Promise<{
-    available: boolean
-    brokerRoot: string
-    deviceId?: string
-  }>
-  attachLocalBroker(brokerRoot?: string): Promise<{ ok: boolean; error?: string }>
-  restartHost(): Promise<{ ok: boolean; error?: string }>
-  getUpdateState?(): Promise<DesktopUpdateState>
-  checkForUpdates(): Promise<DesktopUpdateState>
-  installUpdate(): Promise<void>
-  onUpdateState?(listener: (state: DesktopUpdateState) => void): () => void
-  onHostRevoked?(listener: (reason: string) => void): () => void
-  setAttentionBadge?(count: number): Promise<number>
-  showNotification?(payload: DesktopAttentionNotificationPayload): Promise<boolean>
-  notifyAttention?(
-    payload: DesktopAttentionNotificationPayload,
-  ): Promise<{ notified: boolean; badgeCount?: number }>
-  onNotificationClick?(listener: (target?: DesktopNotificationTarget) => void): () => void
-}
-
-interface RawAndroidBridge {
-  platform: 'android'
-  getBackendInfo(): Promise<{
-    version: string
-    wsBaseUrl: string | null
-    mode: 'unpaired' | 'paired'
-    activeNodeLabel?: string
-  }>
-  scanQrCode(): Promise<{ text: string } | null>
-  probeTailnet(): Promise<TailnetProbeInfo>
-  openTailscaleApp?(): Promise<boolean>
-  openExternal(url: string): Promise<boolean>
-  syncStatusBarTheme?(theme: 'light' | 'dark'): Promise<void>
-  haptic?(kind: 'light' | 'medium' | 'success' | 'warning'): Promise<void>
-  checkForUpdates(): Promise<DesktopUpdateState>
-  installUpdate(): Promise<void>
-  notifyAttention?(
-    payload: DesktopAttentionNotificationPayload,
-  ): Promise<{ notified: boolean; badgeCount?: number }>
-  onNotificationClick?(listener: (target?: DesktopNotificationTarget) => void): () => void
-  onBackButton?(listener: () => boolean): () => void
-  onAppResume?(listener: () => void): () => void
-  onHostRevoked?(listener: (reason: string) => void): () => void
-  exitApp?(): void
-}
+export type * from './clientBridgeTypes'
 
 declare global {
   interface Window {
@@ -106,34 +34,56 @@ declare global {
   }
 }
 
-export interface ClientBridge {
-  readonly kind: ClientHostKind
-  readonly supportsQrScan: boolean
-  readonly supportsLocalBrokerAttach: boolean
-  readonly supportsNativeUpdates: boolean
-  resolveWsUrl(): Promise<string>
-  resolveProxyOrigin(): Promise<string | null>
-  openExternal(url: string): Promise<void>
-  scanQrCode(): Promise<string | null>
-  probeTailnet(): Promise<TailnetProbeInfo>
-  openTailscaleApp(): Promise<void>
-  probeLocalBroker(): Promise<{ available: boolean; brokerRoot?: string; deviceId?: string }>
-  attachLocalBroker(brokerRoot?: string): Promise<{ ok: boolean; error?: string }>
-  getAppVersion(): Promise<string | undefined>
-  getUpdateState(): Promise<DesktopUpdateState>
-  checkForUpdates(): Promise<DesktopUpdateState>
-  installUpdate(): Promise<void>
-  onUpdateState(listener: (state: DesktopUpdateState) => void): () => void
-  syncStatusBarTheme(theme: 'light' | 'dark'): void
-  haptic(kind: 'light' | 'medium' | 'success' | 'warning'): void
-  onBackButton(listener: () => boolean): () => void
-  onAppResume(listener: () => void): () => void
-  onHostRevoked(listener: (reason: string) => void): () => void
-  setAttentionBadge(count: number): void
-  showNotification(payload: DesktopAttentionNotificationPayload): void
-  notifyAttention(payload: DesktopAttentionNotificationPayload): void
-  onNotificationClick(listener: (target?: DesktopNotificationTarget) => void): () => void
-  exitApp(): void
+const WEB_NOTIFICATION_SETTINGS_KEY = 'starhive:web-notification-settings:v1'
+
+function readWebNotificationSettings(): NativeNotificationSettings {
+  let confirmationsEnabled = true
+  let decisionsEnabled = true
+  let repliesEnabled = true
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(WEB_NOTIFICATION_SETTINGS_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<NativeNotificationSettings>
+        if (typeof parsed.confirmationsEnabled === 'boolean') confirmationsEnabled = parsed.confirmationsEnabled
+        if (typeof parsed.decisionsEnabled === 'boolean') decisionsEnabled = parsed.decisionsEnabled
+        if (typeof parsed.repliesEnabled === 'boolean') repliesEnabled = parsed.repliesEnabled
+      }
+    } catch { /* ignore */ }
+  }
+  const permissionGranted = typeof Notification !== 'undefined' && Notification.permission === 'granted'
+  return {
+    backgroundSyncEnabled: false,
+    confirmationsEnabled,
+    decisionsEnabled,
+    repliesEnabled,
+    permissionGranted,
+    batteryOptimizationIgnored: false,
+    serviceRunning: false,
+  }
+}
+
+function writeWebNotificationSettings(patch: NativeNotificationSettingsPatch): NativeNotificationSettings {
+  const current = readWebNotificationSettings()
+  const next: NativeNotificationSettings = {
+    ...current,
+    confirmationsEnabled: patch.confirmationsEnabled ?? current.confirmationsEnabled,
+    decisionsEnabled: patch.decisionsEnabled ?? current.decisionsEnabled,
+    repliesEnabled: patch.repliesEnabled ?? current.repliesEnabled,
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(
+        WEB_NOTIFICATION_SETTINGS_KEY,
+        JSON.stringify({
+          confirmationsEnabled: next.confirmationsEnabled,
+          decisionsEnabled: next.decisionsEnabled,
+          repliesEnabled: next.repliesEnabled,
+        }),
+      )
+    } catch { /* ignore */ }
+  }
+  return next
 }
 
 function defaultWsUrlFromLocation(): string {
@@ -174,6 +124,16 @@ export function getClientBridge(): ClientBridge {
     supportsNativeUpdates:
       (kind === 'desktop' && typeof desktop?.checkForUpdates === 'function') ||
       (kind === 'android' && typeof android?.checkForUpdates === 'function'),
+    supportsBackgroundSync:
+      kind === 'android' &&
+      typeof android?.getNotificationSettings === 'function' &&
+      typeof android?.setNotificationSettings === 'function',
+    supportsNotificationDiagnostics:
+      kind === 'android' && typeof android?.sendTestNotification === 'function',
+    supportsNativeFileOpen:
+      kind === 'android' && typeof android?.openLocalFile === 'function',
+    supportsNativeFileSave:
+      kind === 'android' && typeof android?.saveLocalFile === 'function',
 
     async resolveWsUrl(): Promise<string> {
       if (desktop !== undefined) {
@@ -218,6 +178,20 @@ export function getClientBridge(): ClientBridge {
       window.open(url, '_blank', 'noopener,noreferrer')
     },
 
+    async openLocalFile(payload: NativeLocalFilePayload): Promise<NativeOpenLocalFileResult> {
+      if (android !== undefined && typeof android.openLocalFile === 'function') {
+        return android.openLocalFile(payload)
+      }
+      return { opened: false, reason: kind === 'android' ? 'shell_outdated' : 'unsupported' }
+    },
+
+    async saveLocalFile(payload: NativeLocalFilePayload): Promise<NativeSaveLocalFileResult> {
+      if (android !== undefined && typeof android.saveLocalFile === 'function') {
+        return android.saveLocalFile(payload)
+      }
+      return { saved: false, reason: kind === 'android' ? 'shell_outdated' : 'unsupported' }
+    },
+
     async scanQrCode(): Promise<string | null> {
       if (android === undefined || typeof android.scanQrCode !== 'function') return null
       const res = await android.scanQrCode()
@@ -258,29 +232,49 @@ export function getClientBridge(): ClientBridge {
     },
 
     async getAppVersion(): Promise<string | undefined> {
+      const info = await this.getVersionInfo()
+      return info.version
+    },
+
+    async getVersionInfo(): Promise<ClientVersionInfo> {
       if (desktop !== undefined) {
         try {
           const info = await desktop.getBackendInfo()
-          return info.version || undefined
+          return {
+            ...(info.version ? { version: info.version } : {}),
+            ...(info.shellVersion ? { shellVersion: info.shellVersion } : {}),
+            ...(info.bundleSource ? { bundleSource: info.bundleSource } : {}),
+          }
         } catch {
-          return undefined
+          return {}
         }
       }
       if (android !== undefined) {
         try {
           const info = await android.getBackendInfo()
-          return info.version || undefined
+          return {
+            ...(info.version ? { version: info.version } : {}),
+            ...(info.shellVersion ? { shellVersion: info.shellVersion } : {}),
+            ...(info.bundleSource ? { bundleSource: info.bundleSource } : {}),
+          }
         } catch {
-          return undefined
+          return {}
         }
       }
-      return undefined
+      return {}
     },
 
     async getUpdateState(): Promise<DesktopUpdateState> {
       if (desktop?.getUpdateState !== undefined) {
         try {
           return await desktop.getUpdateState()
+        } catch {
+          return { status: 'idle' }
+        }
+      }
+      if (android?.getUpdateState !== undefined) {
+        try {
+          return await android.getUpdateState()
         } catch {
           return { status: 'idle' }
         }
@@ -299,8 +293,23 @@ export function getClientBridge(): ClientBridge {
       else if (android !== undefined) await android.installUpdate()
     },
 
+    async setAutoUpdatePolicy(policy: AutoUpdatePolicy): Promise<DesktopUpdateState> {
+      if (android?.setAutoUpdatePolicy !== undefined) {
+        return android.setAutoUpdatePolicy(policy)
+      }
+      return { status: 'idle', policy }
+    },
+
+    async dismissUpdateVersion(version: string): Promise<DesktopUpdateState> {
+      if (android?.dismissUpdateVersion !== undefined) {
+        return android.dismissUpdateVersion(version)
+      }
+      return { status: 'idle', dismissedVersion: version }
+    },
+
     onUpdateState(listener: (state: DesktopUpdateState) => void): () => void {
       if (desktop?.onUpdateState !== undefined) return desktop.onUpdateState(listener)
+      if (android?.onUpdateState !== undefined) return android.onUpdateState(listener)
       return () => undefined
     },
 
@@ -359,6 +368,88 @@ export function getClientBridge(): ClientBridge {
       }
       if (payload.badgeCount !== undefined) void desktop?.setAttentionBadge?.(payload.badgeCount)
       void desktop?.showNotification?.(payload)
+    },
+
+    cancelAttentionNotification(id: string): void {
+      const trimmed = id.trim()
+      if (trimmed.length === 0) return
+      if (android?.cancelAttentionNotification !== undefined) {
+        void android.cancelAttentionNotification(trimmed)
+        return
+      }
+      void desktop?.cancelAttentionNotification?.(trimmed)
+    },
+
+    async getNotificationSettings(): Promise<NativeNotificationSettings> {
+      if (android?.getNotificationSettings !== undefined) {
+        return android.getNotificationSettings()
+      }
+      return readWebNotificationSettings()
+    },
+
+    async setNotificationSettings(
+      patch: NativeNotificationSettingsPatch,
+    ): Promise<NativeNotificationSettings> {
+      if (android?.setNotificationSettings !== undefined) return android.setNotificationSettings(patch)
+      return writeWebNotificationSettings(patch)
+    },
+    async sendTestNotification(options?: TestNotificationOptions): Promise<TestNotificationResult> {
+      if (android !== undefined) {
+        if (typeof android.sendTestNotification === 'function') {
+          return options ? android.sendTestNotification(options) : android.sendTestNotification()
+        }
+        return { sent: false, reason: 'shell_outdated' }
+      }
+      if (typeof Notification === 'undefined') return { sent: false, reason: 'unsupported' }
+      if (Notification.permission !== 'granted') return { sent: false, reason: 'permission_denied' }
+      try {
+        new Notification('Starhive 测试通知', { body: '浏览器本地通知链路正常' })
+        return { sent: true }
+      } catch {
+        return { sent: false, reason: 'post_failed' }
+      }
+    },
+
+    async getPowerMode(): Promise<NativePowerModeState> {
+      if (android?.getPowerMode !== undefined) {
+        return android.getPowerMode()
+      }
+      return {
+        mode: 'smart',
+        tier: 'L2_FOREGROUND',
+        runningTasksCount: 0,
+        isCharging: false,
+        lanBypassActive: false,
+      }
+    },
+
+    async setPowerMode(mode: AndroidPowerMode): Promise<NativePowerModeState> {
+      if (android?.setPowerMode !== undefined) {
+        return android.setPowerMode(mode)
+      }
+      return {
+        mode,
+        tier: 'L2_FOREGROUND',
+        runningTasksCount: 0,
+        isCharging: false,
+        lanBypassActive: false,
+      }
+    },
+
+    async openBatteryOptimizationSettings(): Promise<boolean> {
+      if (android?.openBatteryOptimizationSettings !== undefined) {
+        return android.openBatteryOptimizationSettings()
+      }
+      return false
+    },
+
+    async openNotificationChannelSettings(
+      channel?: AndroidNotificationChannel,
+    ): Promise<boolean> {
+      if (android?.openNotificationChannelSettings !== undefined) {
+        return android.openNotificationChannelSettings(channel)
+      }
+      return false
     },
 
     onNotificationClick(listener: (target?: DesktopNotificationTarget) => void): () => void {

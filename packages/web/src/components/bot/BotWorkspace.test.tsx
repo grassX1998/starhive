@@ -123,7 +123,7 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         {
           chatId: 't-manual',
           title: '手动创建任务',
-          engine: 'claude',
+          engine: 'agy',
           projectPath: '/srv/caddy',
           deviceId: 'hk-gw',
           turnState: 'idle',
@@ -198,6 +198,44 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     const proxySubtasks = filterBotDispatchedSubtasks(board, proxyBot, allBots)
     expect(starhiveSubtasks.tasks.map(t => t.chatId)).toEqual(['t-other-bot', 't-manual'])
     expect(proxySubtasks.tasks.map(t => t.chatId)).toEqual(['t-own'])
+
+    // 冷启动 allBots 为空时，禁止将任何 Scenario Bot 任务瞬时归入 bot:starhive
+    const coldStartStarhive = filterBotDispatchedSubtasks(board, starhiveBot, [])
+    expect(coldStartStarhive.tasks.map(t => t.chatId)).toEqual(['t-manual'])
+
+    // 跨 Bot 委托任务仅归属执行方 Scenario Bot，不再双份混入 bot:starhive
+    const delegatedBoard: HostAgentStateBoard = {
+      ...board,
+      activeTasks: [
+        ...board.activeTasks,
+        {
+          chatId: 't-delegated',
+          title: '委托给 Proxy Ops 的任务',
+          engine: 'codex',
+          projectPath: '/srv/caddy',
+          deviceId: 'hk-gw',
+          turnState: 'running',
+          updatedAt: '2026-12-09T09:05:00Z',
+          orchestrator: {
+            deviceId: 'hk-gw',
+            hostId: 'bot:scn_proxy',
+            botId: 'bot:scn_proxy',
+            botName: 'Proxy Ops',
+            delegatedFromBotId: STARHIVE_BOT_ID,
+            delegatedFromBotName: 'Starhive',
+            boundAt: '2026-12-09T09:00:00Z',
+          },
+        },
+      ],
+    }
+    expect(filterBotDispatchedSubtasks(delegatedBoard, starhiveBot, allBots).tasks.map(t => t.chatId)).toEqual([
+      't-other-bot',
+      't-manual',
+    ])
+    expect(filterBotDispatchedSubtasks(delegatedBoard, proxyBot, allBots).tasks.map(t => t.chatId)).toEqual([
+      't-own',
+      't-delegated',
+    ])
 
     const dev = makeDevice({ deviceId: 'hk-gw', hostname: 'hk-gw', status: 'online' })
     const baseSummary = (hostId: string, title: string, counts: ReturnType<typeof summarizeBotBoardCounts>): HostAgentSummary => ({
@@ -300,15 +338,9 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
           ],
           confirmations: [],
         }}
-        crons={[]}
-        recentRuns={[]}
         onCompressNow={vi.fn(async () => undefined)}
         onFocusDecision={onFocusDecision}
         onEnterTask={onEnterTask}
-        onUpsertCron={vi.fn(async () => true)}
-        onToggleCron={vi.fn(async () => true)}
-        onDeleteCron={vi.fn(async () => true)}
-        onRunCronNow={vi.fn(async () => true)}
         busyAction={false}
       />,
     )
@@ -345,6 +377,9 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     fireEvent.click(taskCard)
     expect(onEnterTask).toHaveBeenCalledWith('t-cert', '/srv/caddy', 'hk-gw')
 
+    // 默认未开启视觉降噪；当同屏 DecisionDeck 可见时，HostControlPanel 标记中性降噪态
+    expect(screen.getByTestId('host-control-panel')).toHaveAttribute('data-alerts-deemphasized', 'false')
+
     // 点击去拍板联动焦点决策
     fireEvent.click(screen.getByRole('button', { name: '去拍板' }))
     expect(onFocusDecision).toHaveBeenCalledTimes(1)
@@ -374,15 +409,9 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         sidebarVisible={false}
         onShowSidebar={onShowSidebar}
         subtasks={{ tasks: [], decisions: [], confirmations: [] }}
-        crons={[]}
-        recentRuns={[]}
         onCompressNow={vi.fn(async () => undefined)}
         onFocusDecision={onFocusDecision}
         onEnterTask={onEnterTask}
-        onUpsertCron={vi.fn(async () => true)}
-        onToggleCron={vi.fn(async () => true)}
-        onDeleteCron={vi.fn(async () => true)}
-        onRunCronNow={vi.fn(async () => true)}
         busyAction={false}
       />,
     )
@@ -398,20 +427,40 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       name: '运维值守',
       hostDeviceId: 'hk-gw',
     })
-    const onToggleCron = vi.fn(async () => true)
-    const onRunCronNow = vi.fn(async () => true)
-    const cronJob = {
-      id: 'cron-bot-1',
+    const onToggleFlow = vi.fn(async () => true)
+    const onRunFlowNow = vi.fn(async () => true)
+    const flow = {
+      id: 'flow-bot-1',
       botId: scenarioBot.id,
-      scope: { kind: 'project' as const, projectPath: '/srv/caddy' },
       name: '每日回归巡检',
+      description: '',
       enabled: true,
+      sourceTrust: 'trusted' as const,
       trigger: { kind: 'schedule' as const, expr: '0 3 * * *', timezone: 'Asia/Shanghai' },
-      action: { mode: 'plan' as const, engine: 'claude' as const, promptTemplate: '检查核心回归问题' },
+      steps: [
+        {
+          id: 'step-1',
+          kind: 'dispatch_task' as const,
+          target: { deviceId: 'hk-gw', projectPath: '/srv/caddy' },
+          mode: 'readonly_scout' as const,
+          engine: 'agy' as const,
+          promptTemplate: '检查核心回归问题',
+          awaitCompletion: true,
+          autoRecycleWorktree: true,
+        },
+      ],
+      attentionGate: {
+        notifyWhen: 'on_anomaly_or_finding' as const,
+        minSeverity: 'medium' as const,
+        dedupeCooldownMinutes: 60,
+        recordDigestOnSilent: true,
+      },
       guardrails: { maxConcurrent: 1 as const, maxConsecutiveFailures: 2, timeoutMs: 900_000 },
-      createdAt: '2026-04-14T00:00:00.000Z',
-      updatedAt: '2026-04-14T00:00:00.000Z',
+      createdBy: 'user' as const,
+      version: 1,
+      updatedAt: 1,
       consecutiveFailures: 0,
+      silentCount: 0,
     }
 
     render(
@@ -422,31 +471,31 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         projects={[proj]}
         hostOffline={false}
         subtasks={{ tasks: [], decisions: [], confirmations: [] }}
-        crons={[cronJob]}
-        recentRuns={[]}
+        flows={[flow]}
+        flowRuns={[]}
         onCompressNow={vi.fn(async () => {})}
         onFocusDecision={vi.fn()}
         onEnterTask={vi.fn()}
-        onUpsertCron={vi.fn(async () => true)}
-        onToggleCron={onToggleCron}
-        onDeleteCron={vi.fn(async () => true)}
-        onRunCronNow={onRunCronNow}
+        onUpsertFlow={vi.fn(async () => true)}
+        onToggleFlow={onToggleFlow}
+        onDeleteFlow={vi.fn(async () => true)}
+        onRunFlowNow={onRunFlowNow}
         busyAction={false}
       />,
     )
 
-    expect(screen.getByTestId('bot-flow-panel')).toHaveTextContent('Unified Flows (1/1)')
+    expect(screen.getByTestId('bot-flow-panel')).toHaveTextContent('自动化规则 (1/1)')
 
     // 开关与立即运行通过 Unified Flow 面板转发
     fireEvent.click(screen.getByRole('switch', { name: '切换 Flow 每日回归巡检' }))
-    expect(onToggleCron).toHaveBeenCalledWith('cron-bot-1', false)
+    expect(onToggleFlow).toHaveBeenCalledWith('flow-bot-1', false)
 
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
-    expect(onRunCronNow).toHaveBeenCalledWith('cron-bot-1')
+    expect(onRunFlowNow).toHaveBeenCalledWith('flow-bot-1')
 
     // 点击详情展开内联步骤链信息
-    fireEvent.click(screen.getByTestId('flow-detail-cron_cron-bot-1'))
-    expect(screen.getByTestId('flow-detail-body-cron_cron-bot-1')).toHaveTextContent('readonly_scout')
+    fireEvent.click(screen.getByTestId('flow-detail-flow-bot-1'))
+    expect(screen.getByTestId('flow-detail-body-flow-bot-1')).toHaveTextContent('readonly_scout')
 
     // 点击新建按钮打开 Unified Flow 表单
     fireEvent.click(screen.getByTestId('flow-new-btn'))
@@ -542,7 +591,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         return { hostId: 'device:self', acceptedSeq: 2 }
       }),
       listProposals: vi.fn(async () => ({ proposals: [] })),
-      listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
       listFlows: vi.fn(async () => ({ flows: [], recentRuns: [] })),
     }
 
@@ -736,7 +784,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         unsubscribe: vi.fn(async () => ({})),
         history: vi.fn(async () => ({ hostId: 'bot:scn_proxy', entries: [], hasMore: false })),
         listProposals: vi.fn(async () => ({ proposals: [] })),
-        listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
         listFlows: vi.fn(async () => ({ flows: [], recentRuns: [] })),
       },
       subscribe: (fn: (ev: ConnectionEvent) => void) => {

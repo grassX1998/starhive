@@ -5,7 +5,6 @@ import {
   peerProjectsToProjects,
   protocolError,
   sinceMsForUsageRange,
-  type BrokerFeature,
   type BrokerReqBody,
   type BrokerReqOp,
   type BrokerResBody,
@@ -33,6 +32,7 @@ const DEFAULT_TIMEOUT_MS = 10_000
 export class ClientOnlyPeerRouter implements PeerRouter {
   private pool: MtlsPeerPool | null = null
   private selfDeviceIdValue: string | undefined
+  private unsubscribePool?: () => void
   private readonly activeExecs = new Map<string, Set<string>>()
   private readonly cachedProjects = new Map<string, Project[]>()
 
@@ -41,11 +41,20 @@ export class ClientOnlyPeerRouter implements PeerRouter {
   }
 
   attachPool(pool: MtlsPeerPool, selfDeviceId: string): void {
+    this.unsubscribePool?.()
+    this.unsubscribePool = undefined
     this.pool = pool
     this.selfDeviceIdValue = selfDeviceId
+    if (typeof pool.addEventListener === 'function') {
+      this.unsubscribePool = pool.addEventListener({
+        onPeerDisconnected: deviceId => this.clearPeerExecs(deviceId),
+      })
+    }
   }
 
   detachPool(): void {
+    this.unsubscribePool?.()
+    this.unsubscribePool = undefined
     this.pool = null
     this.activeExecs.clear()
     this.cachedProjects.clear()
@@ -57,17 +66,6 @@ export class ClientOnlyPeerRouter implements PeerRouter {
 
   hasCap(deviceId: string, cap: DeviceCap): boolean {
     return this.pool?.hasCap(deviceId, cap) ?? false
-  }
-
-  hasFeature(deviceId: string, feature: BrokerFeature): boolean {
-    return this.pool?.hasFeature(deviceId, feature) ?? false
-  }
-
-  hasEnginesV2(deviceId: string): boolean {
-    return (
-      (this.pool?.hasFeature(deviceId, 'engines.v1') ?? false) &&
-      (this.pool?.hasFeature(deviceId, 'engines.v2') ?? false)
-    )
   }
 
   currentGen(deviceId: string): number | undefined {
@@ -116,12 +114,20 @@ export class ClientOnlyPeerRouter implements PeerRouter {
       await this.pool.request(deviceId, 'exec.start', body, DEFAULT_TIMEOUT_MS)
     } catch (error) {
       set.delete(execId)
+      if (set.size === 0) this.activeExecs.delete(deviceId)
       throw error
     }
   }
 
   markExecExited(deviceId: string, execId: string): void {
-    this.activeExecs.get(deviceId)?.delete(execId)
+    const set = this.activeExecs.get(deviceId)
+    if (set === undefined) return
+    set.delete(execId)
+    if (set.size === 0) this.activeExecs.delete(deviceId)
+  }
+
+  clearPeerExecs(deviceId: string): void {
+    this.activeExecs.delete(deviceId)
   }
 
   hasActiveExec(deviceId: string, execId: string): boolean {
@@ -222,7 +228,7 @@ export class ClientOnlyPeerRouter implements PeerRouter {
       )
       await Promise.all(
         targets.map(async summary => {
-          if (summary.status !== 'online' || !this.pool!.hasFeature(summary.deviceId, 'mesh.v1')) {
+          if (summary.status !== 'online') {
             return
           }
           try {

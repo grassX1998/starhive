@@ -11,7 +11,6 @@ import {
 import { dirname, join } from 'node:path'
 
 import {
-  isSystemEngine,
   usageLedgerRecordSchema,
   type UsageLedgerRecord,
   type UsageReportResponse,
@@ -339,7 +338,7 @@ export function createUsageReporter(options: UsageReporterOptions): UsageReporte
           ? meta.updatedAt
           : meta.createdAt
         const authMode: UsageLedgerRecord['authMode'] =
-          meta.authMode ?? (isSystemEngine(meta.engine) ? 'subscription' : 'unknown')
+          meta.authMode ?? (meta.engine === 'agy' ? 'subscription' : 'unknown')
         for (const line of content.split('\n')) {
           const trimmed = line.trim()
           if (trimmed.length === 0) continue

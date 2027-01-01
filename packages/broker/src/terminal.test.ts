@@ -1,35 +1,23 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 
 import type { SessionInfo } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { FakeConnection, FakeGateway } from './fake-gateway.js'
-import { createBroker, type Broker } from './index.js'
-import { silentLogger } from './log.js'
 import {
-  delay,
-  disposeTmuxServer,
-  tmuxHasSession,
-  uniqueTmuxSocket,
-  waitFor,
-} from './test-helpers.js'
+  createZeroHubTestNode,
+  type ZeroHubPeerClient,
+  type ZeroHubTestNode,
+} from './test/zeroHubTestHarness.js'
+import { delay, tmuxHasSession, waitFor } from './test-helpers.js'
 
 interface TerminalContext {
-  gateway: FakeGateway
-  root: string
+  node: ZeroHubTestNode
   tmuxSocket: string
-  broker: Broker
-  connection: FakeConnection
+  connection: ZeroHubPeerClient
   session: SessionInfo
 }
 
-const brokers: Broker[] = []
-const gateways: FakeGateway[] = []
-const roots: string[] = []
-const sockets: string[] = []
+const nodes: ZeroHubTestNode[] = []
 
 function tmuxValue(socket: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -46,45 +34,21 @@ function tmuxValue(socket: string, args: string[]): Promise<string> {
 }
 
 async function setup(): Promise<TerminalContext> {
-  const gateway = new FakeGateway()
-  gateways.push(gateway)
-  gateway.helloConfig = { rev: 1, params: { heartbeatIntervalMs: 60_000 } }
-  await gateway.start()
-
-  const root = await mkdtemp(join(tmpdir(), 'starhive-broker-term-'))
-  roots.push(root)
-  const tmuxSocket = uniqueTmuxSocket()
-  sockets.push(tmuxSocket)
-
-  const broker = createBroker({
-    credentials: {
-      gatewayUrl: gateway.url,
-      deviceId: gateway.deviceId,
-      deviceSecret: gateway.deviceSecret,
-    },
-    tmuxSocket,
-    logger: silentLogger,
+  const node = await createZeroHubTestNode({
+    prefix: 'starhive-broker-term-',
     timeouts: {
-      reconnectMinMs: 1_000,
-      reconnectMaxMs: 1_000,
       requestTimeoutMs: 3_000,
       execKillGraceMs: 50,
     },
   })
-  brokers.push(broker)
-  await broker.start()
+  nodes.push(node)
 
-  const connection = await gateway.waitForConnection()
-  await connection.waitForHello()
-  const created = await connection.request('session.create', { kind: 'shell', cwd: root })
-  return { gateway, root, tmuxSocket, broker, connection, session: created.session }
+  const created = await node.peer.request('session.create', { kind: 'shell', cwd: node.home })
+  return { node, tmuxSocket: node.tmuxSocket, connection: node.peer, session: created.session }
 }
 
 afterEach(async () => {
-  for (const broker of brokers.splice(0)) await broker.stop().catch(() => undefined)
-  for (const gateway of gateways.splice(0)) await gateway.stop().catch(() => undefined)
-  for (const socket of sockets.splice(0)) await disposeTmuxServer(socket)
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+  for (const node of nodes.splice(0)) await node.dispose()
 })
 
 describe('TerminalManager', () => {

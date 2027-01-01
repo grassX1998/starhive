@@ -11,7 +11,6 @@ import {
 } from './chatSchemas/primitives.js'
 import { filePathSchema, nonEmptyStringSchema, opaqueIdSchema, timestampSchema } from './common.js'
 import { MAX_CHAT_IMAGES_PER_MESSAGE } from './constants.js'
-import { cronJobSchema } from './cron.js'
 import { engineNameSchema } from './engines.js'
 import { scenarioFlowSchema } from './flow.js'
 import { hostAgentReplyContextSchema, hostAgentTaskConfirmationSchema, hostAgentTaskRefSchema } from './hostAgentConfirmations.js'
@@ -133,7 +132,7 @@ export const hostAgentTaskDigestSchema = z
     autoMergeLocal: z.boolean().optional(),
     /** 纯本地 Git 受控自动合并策略（hostAgent.v2，未协商旧端按需剥离）。 */
     autoMergeLocalStrategy: taskLocalMergeStrategySchema.optional(),
-    blockedKind: z.enum(['question', 'approval']).optional(),
+    blockedKind: z.enum(['question', 'approval', 'promotion']).optional(),
     blockedSummary: z.string().max(500).optional(),
     /** hostAgent.remote.v1：任务所在设备 ID（本机任务可省略，远端任务必填）。 */
     deviceId: nonEmptyStringSchema.max(128).optional(),
@@ -184,7 +183,7 @@ export const hostAgentPendingDecisionSchema = z
     taskTitle: z.string().max(200),
     projectPath: filePathSchema,
     branch: z.string().max(200).optional(),
-    kind: z.enum(['question', 'approval']),
+    kind: z.enum(['question', 'approval', 'promotion']),
     requestId: nonEmptyStringSchema.max(128),
     summary: z.string().max(2000),
     options: z.array(z.string().max(500)).max(16).optional(),
@@ -198,6 +197,10 @@ export const hostAgentPendingDecisionSchema = z
     command: z.string().max(4000).optional(),
     target: filePathSchema.optional(),
     choices: chatApprovalChoicesSchema.optional(),
+    promotionTargetMode: z.enum(['worktree', 'copy', 'inplace-write']).optional(),
+    promotionBaseRef: nonEmptyStringSchema.max(200).optional(),
+    promotionBranch: nonEmptyStringSchema.max(200).optional(),
+    promotionSuggestedMessage: z.string().max(2000).optional(),
     /** hostAgent.remote.v1：决策所属设备 ID。 */
     deviceId: nonEmptyStringSchema.max(128).optional(),
     /** hostAgent.remote.v1：决策所属设备展示名。 */
@@ -289,12 +292,46 @@ export const hostAgentCacheDiagnosticsSummarySchema = z
     consecutiveZeroCacheTurns: z.number().int().nonnegative(),
     zeroCacheDegraded: z.boolean(),
     zeroCacheAlertCount: z.number().int().nonnegative(),
+    /** 实测 Token 估算校准系数（usage.lastInputTokens / rawEstimatedTokens 的 EMA 平滑值）。 */
+    tokenCalibrationRatio: z.number().min(0.5).max(2.5).optional(),
+    /** 短间隔（<=5min 热窗）Step-1 Prompt Cache 命中率（百分比）。 */
+    shortIntervalStep1HitRatePct: z.number().int().min(0).max(100).optional(),
+    /** 后台 Shadow Pre-Summary 原子切换累计命中次数。 */
+    shadowSummaryHits: z.number().int().nonnegative().optional(),
+    /** 其中通过前缀边界对齐命中的 Shadow Pre-Summary 次数。 */
+    shadowSummaryAlignedHits: z.number().int().nonnegative().optional(),
+    /** 跨轮单调累计写入前确定性剪枝工具输出次数（不因压缩清理而归零）。 */
+    totalPrunedToolResults: z.number().int().nonnegative().optional(),
   })
   .strict()
 
 export type HostAgentCacheDiagnosticsSummary = z.infer<
   typeof hostAgentCacheDiagnosticsSummarySchema
 >
+
+export const HOST_AGENT_MESSAGE_ORIGINS = ['user', 'event'] as const
+export const hostAgentMessageOriginSchema = z.enum(HOST_AGENT_MESSAGE_ORIGINS)
+export type HostAgentMessageOrigin = z.infer<typeof hostAgentMessageOriginSchema>
+
+export const hostAgentReplyPreviewSchema = z
+  .object({
+    seq: z.number().int().positive(),
+    origin: hostAgentMessageOriginSchema,
+    text: z.string().max(240),
+  })
+  .strict()
+
+export type HostAgentReplyPreview = z.infer<typeof hostAgentReplyPreviewSchema>
+
+export const hostAgentLastAssistantReplySchema = z
+  .object({
+    seq: z.number().int().positive(),
+    origin: hostAgentMessageOriginSchema,
+    preview: z.string().max(240),
+  })
+  .strict()
+
+export type HostAgentLastAssistantReply = z.infer<typeof hostAgentLastAssistantReplySchema>
 
 export const hostAgentSummarySchema = z
   .object({
@@ -319,6 +356,8 @@ export const hostAgentSummarySchema = z
     /** 会话上下文软截断起始水位（clear 后置为当时的 lastSeq，前台与 Prompt 仅加载 seq > contextStartSeq）。 */
     contextStartSeq: z.number().int().nonnegative().optional(),
     previewText: z.string().max(240).optional(),
+    /** 最近一条助手回复轻量摘要（供后台客户端断线重连 / L0 唤醒对账补发遗漏回复通知）。 */
+    lastAssistantReply: hostAgentLastAssistantReplySchema.optional(),
     updatedAt: timestampSchema,
   })
   .strict()
@@ -342,6 +381,7 @@ export type HostAgentToolCallInfo = z.infer<typeof hostAgentToolCallInfoSchema>
 export const HOST_AGENT_STOP_KINDS = [
   'normal',
   'max_steps',
+  'budget_exceeded',
   'loop_broken',
   'max_tokens',
   'empty_fallback',
@@ -359,6 +399,8 @@ export const hostAgentUsageSchema = z
     steps: z.number().int().positive().optional(),
     /** 本轮末步 LLM 请求的上下文输入 Token 数（含缓存读取）。 */
     lastInputTokens: z.number().int().nonnegative().optional(),
+    /** 本轮墙钟总耗时（毫秒）。 */
+    durationMs: z.number().int().nonnegative().optional(),
   })
   .strict()
 
@@ -395,12 +437,14 @@ export const hostAgentTranscriptEntrySchema = z.discriminatedUnion('kind', [
       kind: z.literal('assistant'),
       text: z.string().max(64_000),
       reasoning: z.string().max(32_000).optional(),
-      toolCalls: z.array(hostAgentToolCallInfoSchema).max(64).optional(),
+      toolCalls: z.array(hostAgentToolCallInfoSchema).max(128).optional(),
       usage: hostAgentUsageSchema.optional(),
       origin: z.enum(['user', 'event']),
       relatedTasks: z.array(hostAgentTaskRefSchema).max(16).optional(),
       /** 本轮收尾状态（缺省或 normal 表示正常结束；非 normal 供前端温和提示并支持一键继续）。 */
       stopKind: hostAgentStopKindSchema.optional(),
+      /** 可选：非 normal 终止原因细分说明（如耗时/有效 Token 预算超限、换参停滞或连续空结果等）。 */
+      stopDetail: z.string().max(240).optional(),
     })
     .strict(),
   z
@@ -475,12 +519,6 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
     .strict(),
   z
     .object({
-      type: z.literal('crons_changed'),
-      jobs: z.array(cronJobSchema).max(200),
-    })
-    .strict(),
-  z
-    .object({
       type: z.literal('flows_changed'),
       flows: z.array(scenarioFlowSchema).max(200),
     })
@@ -496,6 +534,7 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
       type: z.literal('turn_end'),
       usage: hostAgentUsageSchema.optional(),
       aborted: z.boolean().optional(),
+      replyPreview: hostAgentReplyPreviewSchema.optional(),
     })
     .strict(),
   z

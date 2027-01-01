@@ -63,7 +63,7 @@ describe('sendmessage 工具识别与入参解析', () => {
     }
   })
 
-  it('兼容解析 AGY / Claude / OpenCode / send_to_subtask 的入参结构', () => {
+  it('兼容解析 AGY / 通用 agent / send_to_subtask 的入参结构', () => {
     expect(
       parseSendMessageInput(
         JSON.stringify({ Recipient: '23e8eb66-6ddd-4672-b3a4-7529946b226d', Message: '请检查测试日志' }),

@@ -37,7 +37,7 @@ export interface UnifiedChatSurfaceProps {
   footer?: ReactNode
   /** 可选右侧状态栏（例如任务预览的 HostTaskStatusSidebar）。 */
   sideRail?: ReactNode
-  /** 悬浮弹层 / Modal（如 CatalogSheet / HostAgentExtrasModal）。 */
+  /** 悬浮弹层 / Modal（如 CatalogSheet）。 */
   overlays?: ReactNode
 }
 

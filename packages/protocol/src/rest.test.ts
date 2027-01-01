@@ -22,8 +22,6 @@ import {
   apiErrorResponseSchema,
   artifactInfoSchema,
   artifactListResponseSchema,
-  artifactUploadRequestSchema,
-  artifactUploadResponseSchema,
   artifactManifestSchema,
   configResponseSchema,
   configUpdateRequestSchema,
@@ -54,7 +52,6 @@ import {
   renameDeviceRequestSchema,
   renameDeviceResponseSchema,
   updateListResponseSchema,
-  updatesQuerySchema,
 } from './index.js'
 
 const createdAt = '2026-11-15T03:00:00.000Z'
@@ -144,11 +141,6 @@ describe('REST DTO', () => {
   })
 
   it('updates 查询', () => {
-    expect(updatesQuerySchema.safeParse({ target: 'gateway', status: 'running', limit: 20 }).success).toBe(
-      true,
-    )
-    expect(updatesQuerySchema.safeParse({ status: 'nope' }).success).toBe(false)
-    expect(updatesQuerySchema.safeParse({ limit: 0 }).success).toBe(false)
     expect(updateListResponseSchema.safeParse({ updates: [update] }).success).toBe(true)
   })
 
@@ -189,16 +181,6 @@ describe('REST DTO', () => {
     expect(artifactInfoSchema.safeParse({ ...artifact, kind: 'runtime' }).success).toBe(true)
     expect(artifactInfoSchema.safeParse({ ...artifact, kind: 'launcher' }).success).toBe(true)
     expect(artifactInfoSchema.safeParse({ ...artifact, kind: 'other' }).success).toBe(false)
-    expect(
-      artifactUploadRequestSchema.safeParse({
-        tgzBase64: 'AA==',
-        manifestBase64: 'e30=',
-        signature: 'c2ln',
-      }).success,
-    ).toBe(true)
-    expect(
-      artifactUploadResponseSchema.safeParse({ artifact }).success,
-    ).toBe(true)
     expect(artifactListResponseSchema.safeParse({ artifacts: [artifact] }).success).toBe(true)
   })
 })
@@ -329,24 +311,27 @@ describe('制品 manifest', () => {
 
 describe('Agent 配置中心 REST DTO', () => {
   const engineUse = {
-    claude: { enabled: true },
     codex: { enabled: true },
-    opencode: { enabled: true },
   }
   const config = {
     rev: 4,
     updatedAt: createdAt,
-    model: {
-      name: 'magpie',
-      baseUrl: 'http://192.0.2.23:3425',
-      keySecret: { secretId: 'magpie-key' },
-      defaultModels: { claude: 'main' },
+    engines: {
+      agy: { enabled: true, authMode: 'subscription' as const },
+      codex: { enabled: true, authMode: 'provider' as const, providerId: 'magpie', defaultModel: 'main' },
+      dsh: { enabled: true, authMode: 'provider' as const, providerId: 'magpie' },
     },
+    providers: [
+      {
+        id: 'magpie',
+        name: 'magpie',
+        baseUrl: 'http://192.0.2.23:3425',
+        keySecret: { secretId: 'magpie-key' },
+      },
+    ],
     instructions: { text: '全局指令' },
     skills: [],
     mcp: [],
-    agents: [],
-    engines: engineUse,
     deviceOverrides: {},
   }
 
@@ -381,15 +366,30 @@ describe('Agent 配置中心 REST DTO', () => {
     expect(agentConfigPutRequestSchema.safeParse({ rev: 3, config }).success).toBe(true)
     expect(agentConfigPutRequestSchema.safeParse({ rev: -1, config }).success).toBe(false)
     expect(
-      agentConfigPutRequestSchema.safeParse({ rev: 4, config: { ...config, model: null } }).success,
+      agentConfigPutRequestSchema.safeParse({ rev: 4, config: { ...config, engines: null } }).success,
     ).toBe(false)
     expect(
       agentConfigPutResponseSchema.safeParse({ rev: 5, updatedAt: createdAt }).success,
     ).toBe(true)
     expect(
-      agentConfigConflictResponseSchema.safeParse({ error: 'CONFLICT', rev: 4 }).success,
+      agentConfigConflictResponseSchema.safeParse({
+        error: { code: 'CONFLICT', message: 'rev mismatch' },
+        rev: 4,
+      }).success,
     ).toBe(true)
-    expect(agentConfigConflictResponseSchema.safeParse({ error: 'OTHER', rev: 4 }).success).toBe(
+    expect(
+      apiErrorResponseSchema.safeParse({
+        error: { code: 'CONFLICT', message: 'rev mismatch' },
+        rev: 4,
+      }).success,
+    ).toBe(true)
+    expect(
+      agentConfigConflictResponseSchema.safeParse({
+        error: { code: 'OTHER', message: 'x' },
+        rev: 4,
+      }).success,
+    ).toBe(false)
+    expect(agentConfigConflictResponseSchema.safeParse({ error: 'CONFLICT', rev: 4 }).success).toBe(
       false,
     )
   })
@@ -487,16 +487,15 @@ describe('Agent 配置中心 REST DTO', () => {
       }).success,
     ).toBe(false)
     expect(agentConfigImportApplyResponseSchema.safeParse({ ok: true }).success).toBe(true)
-    expect(agentConfigImportApplyResponseSchema.safeParse({ ok: true, extra: 1 }).success).toBe(
-      false,
-    )
+    expect(agentConfigImportApplyResponseSchema.parse({ ok: true, extra: 1 })).toEqual({
+      ok: true,
+    })
   })
 
   it('设备引擎安装状态与策略', () => {
     const engines = {
-      claude: { status: 'ready', activeVersion: '2.1.330' },
       codex: { status: 'missing' },
-      opencode: { status: 'installing', targetVersion: '2.2.1', progress: 0.2 },
+      dsh: { status: 'installing', targetVersion: '1.0.0', progress: 0.2 },
     }
     expect(deviceEnginesResponseSchema.safeParse({ policy: 'auto', engines }).success).toBe(true)
     expect(

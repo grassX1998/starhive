@@ -17,7 +17,6 @@ import {
   computeMessageActions,
   ensureChatDir,
   inheritChatBlobs,
-  opencodeFamilyDir,
   writeChatMeta,
   type ChatAnchorEntry,
   type ChatMeta,
@@ -87,62 +86,21 @@ export async function executeHostForkOp(
     anchor,
   } = ctx.requireValidUserAnchor(parsed.data.messageId)
 
-  if (meta.engine === 'claude') {
-    if (anchor.claude?.userUuid === undefined) {
-      throw new ChatOpError('CONFLICT', '该消息缺少 Claude 原生锚点')
-    }
-    if (anchor.claude.prevUuid === undefined || anchor.claude.prevUuid.length === 0) {
-      throw new ChatOpError('BAD_REQUEST', '首条消息之前没有可分叉的历史锚点')
-    }
-  } else if (meta.engine === 'opencode') {
-    if (anchor.opencode?.messageId === undefined || anchor.opencode.messageId.length === 0) {
-      throw new ChatOpError('CONFLICT', '该消息缺少 OpenCode 原生锚点')
-    }
-  } else if (meta.engine === 'codex') {
+  if (meta.engine === 'codex') {
     if (anchor.codex?.turnId === undefined || anchor.codex.turnId.length === 0) {
       throw new ChatOpError('CONFLICT', '该消息缺少 Codex 原生锚点')
     }
   }
 
-  let filesResult: ChatForkResponse['files']
-  let rewindError: string | undefined
+  const filesResult: ChatForkResponse['files'] = undefined
+  const rewindError: string | undefined = undefined
   if (parsed.data.files === true) {
-    if (
-      meta.engine !== 'claude' ||
-      anchor.claude === undefined ||
-      adapter.rewindFiles === undefined
-    ) {
-      throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持分叉并回退文件')
-    }
-    const rewind = await adapter.rewindFiles({ userUuid: anchor.claude.userUuid })
-    filesResult = {
-      status: rewind.status,
-      ...(rewind.failed !== undefined && rewind.failed.length > 0
-        ? { failed: rewind.failed }
-        : {}),
-    }
-    if (rewind.error !== undefined) rewindError = rewind.error
-    if (rewind.status === 'failed') {
-      const failedResponse: ChatForkResponse = {
-        files: filesResult,
-        ...(rewindError !== undefined ? { error: rewindError } : { error: '文件回退失败' }),
-      }
-      meta.opRecords = { ...(meta.opRecords ?? {}), [parsed.data.opId]: failedResponse }
-      await ctx.persistMetaInBarrier()
-      return failedResponse
-    }
+    throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持分叉并回退文件')
   }
 
-  const familyRoot = meta.familyRoot ?? meta.chatId
-  const familyDir =
-    meta.engine === 'opencode' ? opencodeFamilyDir(ctx.root, familyRoot) : undefined
   const forkResult = await adapter.fork({
     nativeSession: meta.resumeId!,
-    ...(anchor.claude?.userUuid !== undefined ? { userUuid: anchor.claude.userUuid } : {}),
-    ...(anchor.claude?.prevUuid !== undefined ? { prevUuid: anchor.claude.prevUuid } : {}),
-    ...(anchor.opencode?.messageId !== undefined ? { messageId: anchor.opencode.messageId } : {}),
     ...(anchor.codex !== undefined ? { codex: anchor.codex } : {}),
-    ...(familyDir !== undefined ? { familyDir } : {}),
   })
 
   const stamp = nowIso()
@@ -158,14 +116,12 @@ export async function executeHostForkOp(
         const seq = idx + 1
         const id = `m${seq}`
         const entry: ChatAnchorEntry | undefined =
-          item.claude !== undefined || item.opencode !== undefined || item.codex !== undefined
+          item.codex !== undefined
             ? {
                 id,
                 nativeSession: forkResult.resumeId,
                 generation: 0,
-                ...(item.claude !== undefined ? { claude: item.claude } : {}),
-                ...(item.opencode !== undefined ? { opencode: item.opencode } : {}),
-                ...(item.codex !== undefined ? { codex: item.codex } : {}),
+                codex: item.codex,
               }
             : undefined
         if (entry !== undefined) childAnchors.push(entry)
@@ -243,7 +199,6 @@ export async function executeHostForkOp(
       baseSeq: 0,
       hostInstances: [],
       pendingNativeConfirms: [],
-      ...(meta.engine === 'opencode' ? { familyRoot } : {}),
       ...(forkResult.forkFrom !== undefined ? { forkFrom: forkResult.forkFrom } : {}),
     }
     await writeChatMeta(ctx.root, childMeta)

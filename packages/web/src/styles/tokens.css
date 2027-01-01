@@ -59,7 +59,8 @@
     --z-sheet: 30;
     --z-popover: 40;
     --z-modal: 50;
-    --z-toast: 60;
+    --z-toast: 130;
+    --z-lightbox: 120;
 
     /* 编辑器 / Git / Diff / 对话画布 token */
     --ed-bg: var(--term);
@@ -103,6 +104,9 @@
     --md-code-tx: inherit;
     --work-bg: var(--card);
     --work-bd: var(--line);
+    --m-chat-user-bg: color-mix(in srgb, var(--run) 8%, var(--card));
+    --m-chat-user-bd: color-mix(in srgb, var(--run) 20%, var(--line));
+    --m-chat-user-tx: var(--text);
   }
 
   /* 深色外观静态回落：对齐 VS Code Dark Modern，运行期同时由主题引擎注入完整变量。 */
@@ -194,6 +198,9 @@
     --md-code-tx: color-mix(in srgb, var(--text) 92%, #ffffff);
     --work-bg: var(--sub);
     --work-bd: var(--line);
+    --m-chat-user-bg: color-mix(in srgb, var(--run) 12%, var(--chat-user));
+    --m-chat-user-bd: color-mix(in srgb, var(--run) 26%, var(--line-strong));
+    --m-chat-user-tx: color-mix(in srgb, var(--text) 94%, #ffffff);
   }
 }
 
@@ -402,4 +409,47 @@
       transform: rotate(1turn);
     }
   }
+}
+
+/* 长对话历史消息原生零 JS 开销虚拟化 */
+.m-cv-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
+.m-window-expand-bar {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0 10px;
+}
+
+/* 页面隐藏或低电量/省电模式下暂停全部 CSS 动画与过渡，后台零 GPU 空转 */
+:root[data-page-hidden='true'] *,
+:root[data-page-hidden='true'] *::before,
+:root[data-page-hidden='true'] *::after,
+:root[data-low-power='true'] *,
+:root[data-low-power='true'] *::before,
+:root[data-low-power='true'] *::after {
+  animation-play-state: paused !important;
+  transition: none !important;
+}
+
+/* 低电量/省电或隐藏态下降级 backdrop-filter 毛玻璃为半透明纯色背景 */
+:root[data-low-power='true'] .m-lightbox-overlay,
+:root[data-low-power='true'] .m-preview-immersive-exit,
+:root[data-low-power='true'] .md-img-lightbox,
+:root[data-page-hidden='true'] .m-lightbox-overlay,
+:root[data-page-hidden='true'] .m-preview-immersive-exit,
+:root[data-page-hidden='true'] .md-img-lightbox {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+:root[data-low-power='true'] .m-lightbox-overlay,
+:root[data-low-power='true'] .md-img-lightbox {
+  background: rgba(15, 23, 42, 0.86) !important;
+}
+
+:root[data-low-power='true'] .m-preview-immersive-exit {
+  background: rgba(15, 23, 42, 0.92) !important;
 }

@@ -139,7 +139,6 @@ export interface AppState {
   modal: ModalState
   paletteOpen: boolean
   toasts: Toast[]
-  gatewayUpdating: boolean
   toastSeq: number
 }
 
@@ -163,7 +162,6 @@ export const initialAppState: AppState = {
   modal: null,
   paletteOpen: false,
   toasts: [],
-  gatewayUpdating: false,
   toastSeq: 0,
 }
 
@@ -211,7 +209,6 @@ export type Action =
   | { type: 'palette'; open: boolean }
   | { type: 'toast'; message: string; actionLabel?: string; action?: () => void; tone?: ToastTone }
   | { type: 'dismiss-toast'; id: number }
-  | { type: 'gateway-updating'; value: boolean }
   | { type: 'reset' }
 
 function mergeUpdate(updates: UpdateRecord[], update: UpdateRecord): UpdateRecord[] {
@@ -532,8 +529,6 @@ export function reducer(state: AppState, action: Action): AppState {
     }
     case 'dismiss-toast':
       return { ...state, toasts: state.toasts.filter(toast => toast.id !== action.id) }
-    case 'gateway-updating':
-      return { ...state, gatewayUpdating: action.value }
     case 'reset':
       return { ...initialAppState, auth: 'login' }
   }

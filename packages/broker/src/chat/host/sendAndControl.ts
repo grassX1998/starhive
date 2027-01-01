@@ -1,3 +1,5 @@
+import { resolve } from 'node:path'
+
 import {
   chatQueueEditBodySchema,
   chatSendBodySchema,
@@ -24,7 +26,7 @@ import type {
   SetModelRequest,
 } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
-import { prepareImageAttachments } from '../images.js'
+import { prepareChatAttachments } from '../attachments.js'
 import {
   appendChatAnchor,
   computeMessageActions,
@@ -66,16 +68,13 @@ export class HostSendAndControlOps {
     if (meta.closedAt !== undefined) throw new ChatOpError('BAD_REQUEST', '对话已关闭')
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.send body')
 
-    let payload: SendPayload
-    let displayText: string
+    let parsedV3: ChatSendV3Body | undefined
+    let payload!: SendPayload
+    let displayText!: string
     if ('input' in body || 'clientMessageId' in body) {
       const parsed = chatSendV3BodySchema.safeParse({ chatId: meta.chatId, ...body })
       if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.send body')
-      await this.ctx.events.ensureAdapterCatalog()
-      const features = new Set(this.ctx.events.getCatalog()?.features ?? [])
-      const built = this.buildSendPayload(parsed.data, features)
-      payload = built.payload
-      displayText = built.displayText
+      parsedV3 = parsed.data
     } else {
       const parsed = chatSendBodySchema.safeParse({ chatId: meta.chatId, ...body })
       if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.send body')
@@ -84,6 +83,19 @@ export class HostSendAndControlOps {
         ...(parsed.data.attachments !== undefined ? { attachments: parsed.data.attachments } : {}),
       }
       displayText = parsed.data.text
+    }
+
+    const adapter = this.ctx.getAdapter()
+    if (adapter === null) {
+      throw runtimeUnavailableError(this.ctx.getUnavailableReason)
+    }
+
+    if (parsedV3 !== undefined) {
+      await this.ctx.events.ensureAdapterCatalog()
+      const features = new Set(this.ctx.events.getCatalog()?.features ?? [])
+      const built = this.buildSendPayload(parsedV3, features)
+      payload = built.payload
+      displayText = built.displayText
     }
 
     const state = this.ctx.getState()
@@ -116,17 +128,17 @@ export class HostSendAndControlOps {
       }
     }
 
-    const adapter = this.ctx.getAdapter()
-    if (adapter === null) {
-      throw runtimeUnavailableError(this.ctx.getUnavailableReason)
-    }
     // 无 delivery（普通发送）仍要求空闲；排队/插话/立即发送允许运行中提交。
     if (payload.delivery === undefined && state !== null && state.turnState === 'running') {
       throw new ChatOpError('CHAT_BUSY', '对话正在生成中')
     }
     const rawAttachments = payload.attachments
     const attachments =
-      rawAttachments === undefined ? undefined : await prepareImageAttachments(rawAttachments)
+      rawAttachments === undefined
+        ? undefined
+        : await prepareChatAttachments(rawAttachments, {
+            deniedRoots: [resolve(this.ctx.root, 'state')],
+          })
     const outgoing: SendPayload = {
       ...payload,
       ...(attachments !== undefined && attachments.length > 0
@@ -192,8 +204,6 @@ export class HostSendAndControlOps {
               id: messageId,
               nativeSession,
               generation,
-              ...(preAnchor.claude !== undefined ? { claude: preAnchor.claude } : {}),
-              ...(preAnchor.opencode !== undefined ? { opencode: preAnchor.opencode } : {}),
             }
             this.ctx.events.setAnchor(messageId, recordedAnchor)
             const actions = computeMessageActions(baseMessage, recordedAnchor, {
@@ -364,13 +374,6 @@ export class HostSendAndControlOps {
     const target = this.ctx.events.catalogModels().find(model => model.id === parsed.data.model)
     if (target === undefined) {
       throw new ChatOpError('BAD_REQUEST', '模型不在本对话的目录内')
-    }
-    if (
-      parsed.data.variant !== undefined &&
-      target.variants !== undefined &&
-      !target.variants.includes(parsed.data.variant)
-    ) {
-      throw new ChatOpError('BAD_REQUEST', 'variant 不在该模型允许的取值内')
     }
     if (
       parsed.data.effort !== undefined &&

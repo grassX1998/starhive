@@ -229,22 +229,19 @@ export function TaskArchiveDialog({
                   <span>确认放弃副本中的未回写改动并删除副本目录</span>
                 </label>
               </>
-            ) : blocked?.reason === 'active_running' ? (
+            ) : blocked?.reason === 'active_running' || blocked?.reason === 'active_mission' ? (
               <>
-                <div className="note warn" role="alert">
+                <div className="note warn" role="alert" data-testid={blocked.reason === 'active_mission' ? 'plan-archive-active-mission' : undefined}>
                   <Icon name="warn" />
                   <div>
-                    任务仍在运行中（{blocked.turnState}，待处理审批 {blocked.pendingApprovals} 项）。
+                    {blocked.reason === 'active_mission'
+                      ? (blocked.message ?? `当前方案仍绑定活跃 Mission（${blocked.missionChatId.slice(0, 8)} · ${blocked.missionPhase}），建议从对应 Mission 发起联动归档。`)
+                      : `任务仍在运行中（${blocked.turnState}，待处理审批 ${blocked.pendingApprovals} 项）。`}
                   </div>
                 </div>
                 <label className="task-arch-confirm">
-                  <input
-                    type="checkbox"
-                    checked={confirmedForce}
-                    disabled={submitting}
-                    onChange={event => flow.setConfirmedForce(event.target.checked)}
-                  />
-                  <span>确认强制停止并归档当前任务</span>
+                  <input type="checkbox" checked={confirmedForce} disabled={submitting} onChange={event => flow.setConfirmedForce(event.target.checked)} />
+                  <span>{blocked.reason === 'active_mission' ? '确认强行仅归档当前来源 Plan Task（保留活跃 Mission）' : '确认强制停止并归档当前任务'}</span>
                 </label>
               </>
             ) : (

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -11,11 +11,12 @@ import { HostOwnerGuard } from '../../hostAgent/ownerGuard.js'
 import { RemoteTaskTracker } from '../../hostAgent/remoteTracker.js'
 import { renderLayer2LiveStateBoard } from '../../hostAgent/stateProjection.js'
 import { silentLogger } from '../../log.js'
-import type { ChatMeta } from '../log.js'
+import { appendChatEvent, chatPaths, writeChatMeta, type ChatMeta } from '../log.js'
 import { handleMuteStallOp, handleRestartEngineOp } from './hostRuntimeDelivery.js'
 import { createChatRuntime } from './replay.js'
 import {
   createStallWatchdog,
+  hydrateChatActivityFromState,
   isReadonlyStallProbeAllowed,
   observeChatActivityEvent,
   type StallWatchdogInspectResult,
@@ -31,7 +32,7 @@ function makeMeta(overrides: Partial<ChatMeta> = {}): ChatMeta {
   const now = '2026-12-18T00:00:00.000Z'
   return {
     chatId: 'chat00000001',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/repo/demo',
     projectPath: '/repo/demo',
     mode: 'bypassPermissions',
@@ -279,7 +280,7 @@ describe('StallWatchdog & Activity Tracking', () => {
     const runningDigest: HostAgentTaskDigest = {
       chatId: 'chat00000006',
       title: 'Long Build',
-      engine: 'claude',
+      engine: 'agy',
       projectPath: '/repo/demo',
       turnState: 'running',
       prNumber: 42,
@@ -310,7 +311,7 @@ describe('StallWatchdog & Activity Tracking', () => {
     expect(shouldSuppressEventByAttentionGate({ ...ev, deviceId: 'dev-remote' }, makeBoard([]))).toBe(false)
 
     // 2. StateProjection renders stall tag with silent minutes and tool summary
-    const rendered = renderLayer2LiveStateBoard({ board, crons: [] })
+    const rendered = renderLayer2LiveStateBoard({ board })
     expect(rendered).toContain('[疑似卡死 · 已静默 20m · 等待工具: run_command: pnpm test]')
 
     // 3. OwnerGuard suppresses local task.stalled when remote owner is online, takes over when offline past grace
@@ -372,5 +373,181 @@ describe('StallWatchdog & Activity Tracking', () => {
     expect(restartRes).toEqual({ restarted: true })
     expect(restartHostEngine).toHaveBeenCalledWith(rt)
     expect(notifyChatsChanged).toHaveBeenCalledTimes(2)
+  })
+
+  it('hydrates activity from events.jsonl mtimeMs (clamped <= nowMs) and catches cold-start disk running chats on first scan', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'stall-hydrate-'))
+    tempDirs.push(root)
+    const chatId = 'chat00000008'
+    const startedIso = '2026-12-18T00:00:00.000Z'
+    const lastFlushedMs = Date.parse('2026-12-18T00:10:00.000Z')
+    const nowMs = Date.parse('2026-12-18T00:35:00.000Z') // 25m after last events.jsonl write
+
+    await writeChatMeta(root, makeMeta({ chatId, updatedAt: startedIso, createdAt: startedIso }))
+    await appendChatEvent(root, chatId, 1, { type: 'turn_state', state: 'running', turnId: 't-1' })
+    await appendChatEvent(root, chatId, 2, {
+      type: 'tool_call',
+      id: 'tc-bg',
+      name: 'run_command',
+      status: 'running',
+      summary: 'npx playwright --version',
+    })
+    utimesSync(chatPaths(root, chatId).eventsPath, new Date(lastFlushedMs), new Date(lastFlushedMs))
+
+    // 1. Direct hydrate preserves real events.jsonl mtimeMs instead of resetting to nowMs
+    const rtDirect = createChatRuntime(chatId)
+    const hydrated = await hydrateChatActivityFromState(
+      root,
+      rtDirect,
+      makeMeta({ chatId, updatedAt: startedIso }),
+      {
+        turnState: 'running',
+        lastSeq: 2,
+        runningTools: new Map([
+          ['tc-bg', { type: 'tool_call', id: 'tc-bg', name: 'run_command', status: 'running', summary: 'npx playwright --version' }],
+        ]),
+      },
+      nowMs,
+    )
+    expect(hydrated).toBe(true)
+    expect(rtDirect.runningSinceMs).toBe(Date.parse(startedIso))
+    expect(rtDirect.lastActivityAtMs).toBe(lastFlushedMs)
+    expect(rtDirect.activeToolSummary).toContain('npx playwright --version')
+
+    // Future mtimeMs is clamped to nowMs
+    const futureMs = nowMs + 60_000
+    utimesSync(chatPaths(root, chatId).eventsPath, new Date(futureMs), new Date(futureMs))
+    const rtClamped = createChatRuntime(chatId)
+    await hydrateChatActivityFromState(
+      root,
+      rtClamped,
+      makeMeta({ chatId, updatedAt: startedIso }),
+      { turnState: 'running', lastSeq: 2, runningTools: new Map() },
+      nowMs,
+    )
+    expect(rtClamped.lastActivityAtMs).toBe(nowMs)
+
+    // Restore 25m-old mtimeMs and verify Watchdog cold-start first scan catches disk running chat even when knownTurnStates is empty
+    utimesSync(chatPaths(root, chatId).eventsPath, new Date(lastFlushedMs), new Date(lastFlushedMs))
+    const runtimes = new Map<string, ChatRuntime>()
+    const knownTurnStates = new Map<string, string>()
+    const rtConnected = createChatRuntime(chatId)
+    rtConnected.connected = true
+    runtimes.set(chatId, rtConnected)
+    const stalled: TaskStalledNotice[] = []
+
+    const watchdog = createStallWatchdog({
+      root,
+      logger: silentLogger,
+      now: () => new Date(nowMs),
+      runtimes,
+      knownTurnStates,
+      isStopping: () => false,
+      recoverAfterHostDeath: vi.fn(async () => undefined),
+      onStallStateChanged: vi.fn(),
+      onTaskStalled: n => stalled.push(n),
+    })
+
+    await watchdog.scanOnce()
+    expect(knownTurnStates.get(chatId)).toBe('running')
+    expect(rtConnected.stallLevel).toBe('critical')
+    expect(rtConnected.lastActivityAtMs).toBe(lastFlushedMs)
+    expect(stalled).toHaveLength(1)
+    expect(stalled[0]?.chatId).toBe(chatId)
+    expect(stalled[0]?.silentMs).toBe(25 * 60_000)
+    expect(stalled[0]?.activeToolSummary).toContain('npx playwright --version')
+  })
+
+  it('relaxes warn/critical thresholds for agy active subagent/bgTask and gemini-pro-orchestrator* sessions, and refreshes activity on subagent progress', async () => {
+    let nowMs = Date.parse('2026-12-18T00:00:00.000Z')
+    const runtimes = new Map<string, ChatRuntime>()
+    const knownTurnStates = new Map<string, string>()
+    const stalled: TaskStalledNotice[] = []
+
+    const rtSub = createChatRuntime('chat-agy-sub')
+    rtSub.connected = true
+    observeChatActivityEvent(rtSub, 1, { type: 'turn_state', state: 'running' }, nowMs)
+    runtimes.set(rtSub.chatId, rtSub)
+    knownTurnStates.set(rtSub.chatId, 'running')
+
+    const rtOrch = createChatRuntime('chat-agy-orch')
+    rtOrch.connected = true
+    observeChatActivityEvent(rtOrch, 1, { type: 'turn_state', state: 'running' }, nowMs)
+    runtimes.set(rtOrch.chatId, rtOrch)
+    knownTurnStates.set(rtOrch.chatId, 'running')
+
+    const subTool = {
+      type: 'tool_call' as const,
+      id: 'sub-1',
+      name: 'invoke_subagent',
+      kind: 'task',
+      status: 'running' as const,
+      summary: '委派子任务 Researcher',
+      childRef: 'child-conv-1',
+    }
+    const watchdog = createStallWatchdog({
+      root: '/tmp/unused',
+      logger: silentLogger,
+      now: () => new Date(nowMs),
+      runtimes,
+      knownTurnStates,
+      isStopping: () => false,
+      recoverAfterHostDeath: vi.fn(async () => undefined),
+      onStallStateChanged: vi.fn(),
+      onTaskStalled: n => stalled.push(n),
+      inspectChat: async id =>
+        id === rtSub.chatId
+          ? makeInspect(makeMeta({ chatId: id, engine: 'agy' }), { runningTools: new Map([['sub-1', subTool]]) })
+          : makeInspect(makeMeta({ chatId: id, engine: 'agy' }), { model: { model: 'gemini-pro-orchestrator-neon' } }),
+    })
+
+    // 10m silent: exceeds default 5m/8m, but relaxed agy thresholds (12m/15m) keep both none
+    nowMs += 10 * 60_000
+    await watchdog.scanOnce()
+    expect(rtSub.stallLevel).toBe('none')
+    expect(rtOrch.stallLevel).toBe('none')
+
+    // 12m silent: orchestrator enters warn; subagent still none (15m warn)
+    nowMs += 2 * 60_000
+    await watchdog.scanOnce()
+    expect(rtOrch.stallLevel).toBe('warn')
+    expect(rtSub.stallLevel).toBe('none')
+
+    // 15m silent: subagent enters warn; then child progress tool_call resets stallLevel and refreshes lastActivityAtMs
+    nowMs += 3 * 60_000
+    await watchdog.scanOnce()
+    expect(rtSub.stallLevel).toBe('warn')
+
+    const refresh = observeChatActivityEvent(
+      rtSub,
+      12,
+      { type: 'tool_call', id: 'child-tc-1', parentId: 'sub-1', name: 'read_file', status: 'running', summary: 'read a.ts' },
+      nowMs + 1_000,
+    )
+    expect(refresh.summaryDirty).toBe(true)
+    expect(rtSub.stallLevel).toBe('none')
+    expect(rtSub.lastActivityAtMs).toBe(nowMs + 1_000)
+
+    // 30m total for orchestrator -> critical; subagent only 15m since refresh -> still not critical (45m threshold)
+    nowMs += 15 * 60_000 + 1_000
+    await watchdog.scanOnce()
+    expect(rtOrch.stallLevel).toBe('critical')
+    expect(rtSub.stallLevel).toBe('none')
+    expect(stalled.map(s => s.chatId)).toEqual(['chat-agy-orch'])
+
+    // 45m since subagent refresh -> subagent enters critical; tool_output resets stallLevel
+    nowMs += 30 * 60_000
+    await watchdog.scanOnce()
+    expect(rtSub.stallLevel).toBe('critical')
+    expect(stalled.map(s => s.chatId)).toEqual(['chat-agy-orch', 'chat-agy-sub'])
+
+    const outRefresh = observeChatActivityEvent(
+      rtSub,
+      13,
+      { type: 'tool_output', id: 'sub-1', cursor: 10, text: 'step 3 done' },
+      nowMs + 1_000,
+    )
+    expect(outRefresh.summaryDirty).toBe(true)
+    expect(rtSub.stallLevel).toBe('none')
   })
 })

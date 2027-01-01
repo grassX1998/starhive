@@ -27,7 +27,6 @@ import type {
   SshCredentialSubmitInput,
   SshCredentialTicketResponse,
   SshTargetInput,
-  BrokerFeature,
   BrokerReqBody,
   BrokerReqOp,
   BrokerResBody,
@@ -39,6 +38,9 @@ import type {
   DeviceCap,
   DeviceEnginesResponse,
   DeviceLoginChallengeResponse,
+  DevicePushTokenDeleteResponse,
+  DevicePushTokenPutRequest,
+  DevicePushTokenPutResponse,
   DeviceSummary,
   EngineAutoUpdateRunResponse,
   EngineAutoUpdateStatusResponse,
@@ -61,6 +63,10 @@ import type {
   TailnetPolicyPublishResponse,
   UpdateRecord,
   UsageQueryResponse,
+  WebProxyConfigTarget,
+  WebProxyConfigTargetsResponse,
+  WebProxyTargetDeleteResponse,
+  WebProxyTargetUpsertRequest,
   WorkspaceApproveJoinRequest,
   WorkspaceApproveJoinResponse,
   WorkspaceInviteResponse,
@@ -111,7 +117,7 @@ export interface WebAuthProvider {
   login(token: string): Promise<WebSessionResult | undefined> | WebSessionResult | undefined
   loginWithTicket?(ticket: string): WebSessionResult | undefined
   verifyDesktopSecret?(secret: string): AuthPrincipal | undefined
-  verifySessionPrincipal?(cookieValue: string): AuthPrincipal | undefined
+  verifySessionPrincipal(cookieValue: string): AuthPrincipal | undefined
   issueDeviceLoginChallenge?(deviceId: string): DeviceLoginChallengeResponse | undefined
   verifyDeviceLoginChallenge?(input: {
     challengeId: string
@@ -143,8 +149,6 @@ export interface PeerRouter {
   readonly selfDeviceId?: string
   isOnline(deviceId: string): boolean
   hasCap(deviceId: string, cap: DeviceCap): boolean
-  hasFeature(deviceId: string, feature: BrokerFeature): boolean
-  hasEnginesV2(deviceId: string): boolean
   currentGen(deviceId: string): number | undefined
   getSummary(deviceId: string): DeviceSummary | undefined
   listSummaries(): DeviceSummary[]
@@ -190,7 +194,7 @@ export interface WebTlsPublicInfo {
  */
 export interface ZeroHubWebController {
   getWorkspaceStatus(): WorkspaceStatusResponse
-  createWorkspaceInvite(ttlMs?: number): WorkspaceInviteResponse
+  createWorkspaceInvite(ttlMs?: number): WorkspaceInviteResponse | Promise<WorkspaceInviteResponse>
   approveWorkspaceJoin(
     requestId: string,
     body: WorkspaceApproveJoinRequest,
@@ -198,6 +202,11 @@ export interface ZeroHubWebController {
   rejectWorkspaceJoin(requestId: string, reason?: string): Promise<WorkspaceRejectJoinResponse>
   revokeWorkspaceMember(deviceId: string, reason?: string): Promise<WorkspaceRevokeMemberResponse>
   renameDevice?(deviceId: string, name: string | null): Promise<RenameDeviceResponse>
+  setDevicePushToken?(
+    deviceId: string,
+    body: DevicePushTokenPutRequest,
+  ): Promise<DevicePushTokenPutResponse>
+  deleteDevicePushToken?(deviceId: string): Promise<DevicePushTokenDeleteResponse>
 
   getAgentConfig?(): AgentConfigGetResponse
   putAgentConfig?(
@@ -239,16 +248,28 @@ export interface ZeroHubWebController {
   syncGitHubReleases?(req?: GitHubSyncRequest): Promise<GitHubSyncResponse>
   setAutoUpdate?(target: string, enabled: boolean): Promise<AutoUpdatePolicyState>
   listUpdates?(query?: { target?: string; status?: string; limit?: number }): UpdateRecord[]
-  createDirectUpdate?(target: string, version: string): Promise<{ update: UpdateRecord }>
+  createDirectUpdate?(
+    target: string,
+    version: string,
+    options?: { allowDowngrade?: boolean },
+  ): Promise<{ update: UpdateRecord }>
 
   listBots?(): BotListResponse
   getBot?(botId: string): BotDefinition | undefined
   upsertBot?(input: BotUpsertInput): Promise<BotDefinition>
   archiveBot?(botId: string): Promise<BotDefinition>
+  setBotDefaultEngine?(botId: string, defaultEngine: EngineName | null): Promise<BotDefinition>
 
   issueOnboardingSshCredential?(input: SshCredentialSubmitInput): SshCredentialTicketResponse
   probeOnboardingNode?(target: SshTargetInput): Promise<RemoteNodeProbeResult>
   onboardRemoteNode?(req: OnboardRemoteNodeRequest): Promise<OnboardRemoteNodeResult>
   discoverOnboardingProjects?(req: DiscoverNodeProjectsRequest): Promise<DiscoverNodeProjectsResult>
   incubateOnboardingBots?(req: IncubateScenarioBotsRequest): Promise<IncubateScenarioBotsResult>
+
+  listProxyConfigTargets?(): WebProxyConfigTargetsResponse
+  upsertProxyConfigTarget?(
+    id: string,
+    input: WebProxyTargetUpsertRequest,
+  ): Promise<WebProxyConfigTarget>
+  deleteProxyConfigTarget?(id: string): Promise<WebProxyTargetDeleteResponse>
 }

@@ -88,7 +88,32 @@ export function triggerInvolvesChatId(record: TaskTriggerRecord, chatId: string)
   ) {
     return true
   }
+  if (then.kind === 'wake_mission' && then.missionChatId === chatId) {
+    return true
+  }
   return false
+}
+
+/** 提取触发器 `when` 条件引用的所有远端任务目标（带 `deviceId`）。 */
+export function extractTriggerRemoteWhenTargets(
+  record: TaskTriggerRecord,
+): Array<{ deviceId: string; chatId: string }> {
+  if (record.when.kind === 'task_event' && record.when.target.deviceId !== undefined) {
+    return [{ deviceId: record.when.target.deviceId, chatId: record.when.target.chatId }]
+  }
+  if (record.when.kind === 'task_barrier') {
+    const out: Array<{ deviceId: string; chatId: string }> = []
+    const seen = new Set<string>()
+    for (const t of record.when.targets) {
+      if (t.deviceId === undefined) continue
+      const key = `${t.deviceId}\u0000${t.chatId}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({ deviceId: t.deviceId, chatId: t.chatId })
+    }
+    return out
+  }
+  return []
 }
 
 export interface TaskTriggerStoreOptions {
@@ -215,6 +240,15 @@ export class TaskTriggerStore {
         )
       }
       return false
+    })
+  }
+
+  hasActiveRemoteWhenTarget(deviceId: string, chatId: string, excludeTriggerId?: string): boolean {
+    return this.listAll().some(record => {
+      if (record.id === excludeTriggerId || !isActiveTriggerStatus(record.status)) return false
+      return extractTriggerRemoteWhenTargets(record).some(
+        t => t.deviceId === deviceId && t.chatId === chatId,
+      )
     })
   }
 

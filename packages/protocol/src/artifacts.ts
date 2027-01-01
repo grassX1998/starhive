@@ -40,7 +40,7 @@ export type ArtifactManifest = z.infer<typeof artifactManifestSchema>
  * 制品种类：由 manifest.name 归一化得到。
  * runtime/launcher 是设备安装制品，与 broker 一样走制品仓库与签名校验。
  */
-export const ARTIFACT_KINDS = ['gateway', 'broker', 'runtime', 'launcher'] as const
+export const ARTIFACT_KINDS = ['broker', 'runtime', 'launcher'] as const
 
 export const artifactKindSchema = z.enum(ARTIFACT_KINDS)
 
@@ -49,7 +49,6 @@ export type ArtifactKind = z.infer<typeof artifactKindSchema>
 /** manifest.name 归一化为制品种类；runtime/launcher 也作为签名制品管理。 */
 export function artifactKindOfName(name: string): ArtifactKind | undefined {
   const base = name.startsWith('@') ? (name.split('/')[1] ?? '') : name
-  if (base === 'gateway' || base === 'starhive-gateway') return 'gateway'
   if (base === 'broker' || base === 'starhive-broker') return 'broker'
   if (base === 'runtime' || base === 'starhive-runtime') return 'runtime'
   if (base === 'launcher' || base === 'starhive-launcher') return 'launcher'

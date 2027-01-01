@@ -1,14 +1,13 @@
 import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 
 import {
-  toAnnouncedFeatures,
   type BrokerFeature,
   type DeviceSummary,
   type TailnetInfo,
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
-import { filterNonLoopbackIps, isLoopbackIp } from '../tailnet.js'
+import { filterLanIps, isLoopbackIp } from '../tailnet.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import type { LocalWebService } from './localWeb.js'
 import type { MtlsPeerPool } from './peerPool.js'
@@ -69,6 +68,7 @@ export class TailnetWatcher {
   private current: TailnetInfo | null
   private lastFingerprint = ''
   private coldAttempt = 0
+  private pendingRetry = false
   private timer: NodeJS.Timeout | null = null
   private started = false
   private stopped = false
@@ -115,9 +115,18 @@ export class TailnetWatcher {
   }
 
   private nextDelayMs(): number {
-    if (this.current !== null) return this.steadyPollMs
+    if (this.current !== null && !this.pendingRetry) return this.steadyPollMs
     const idx = Math.min(this.coldAttempt, this.coldStartBackoffMs.length - 1)
     return this.coldStartBackoffMs[idx] ?? DEFAULT_COLD_START_BACKOFF_MS[0]
+  }
+
+  private markRetryNeeded(): void {
+    if (this.current === null || this.pendingRetry) {
+      this.coldAttempt += 1
+    }
+    if (this.current !== null) {
+      this.pendingRetry = true
+    }
   }
 
   private scheduleNext(): void {
@@ -136,10 +145,9 @@ export class TailnetWatcher {
     try {
       const fingerprint = this.safeFingerprint()
       const fingerprintChanged = fingerprint !== this.lastFingerprint
-      this.lastFingerprint = fingerprint
 
-      // 稳态前置过滤：已持有 Tailnet IP 且网卡地址指纹未变化，零子进程直接跳过。
-      if (this.current !== null && !fingerprintChanged) {
+      // 稳态前置过滤：已持有 Tailnet IP、无待重试状态且网卡地址指纹未变化，零子进程直接跳过。
+      if (this.current !== null && !this.pendingRetry && !fingerprintChanged) {
         return
       }
 
@@ -152,7 +160,7 @@ export class TailnetWatcher {
       if (this.stopped) return
 
       if (detected === null) {
-        if (this.current === null) this.coldAttempt += 1
+        this.markRetryNeeded()
         return
       }
 
@@ -161,6 +169,8 @@ export class TailnetWatcher {
         this.current.ip === detected.ip &&
         this.current.name === detected.name
       if (unchanged) {
+        this.lastFingerprint = fingerprint
+        this.pendingRetry = false
         this.coldAttempt = 0
         return
       }
@@ -170,14 +180,16 @@ export class TailnetWatcher {
         const applied = await this.onTailnetChanged(detected, prev)
         if (this.stopped) return
         if (applied === false) {
-          if (this.current === null) this.coldAttempt += 1
+          this.markRetryNeeded()
           return
         }
         this.current = detected
+        this.lastFingerprint = fingerprint
+        this.pendingRetry = false
         this.coldAttempt = 0
       } catch (error) {
         this.logger.warn(`tailnet watcher rebind failed: ${(error as Error).message}`)
-        if (this.current === null) this.coldAttempt += 1
+        this.markRetryNeeded()
       }
     } finally {
       this.inFlight = false
@@ -186,7 +198,7 @@ export class TailnetWatcher {
   }
 }
 
-/** 构造并上报本机 NS4 Presence：保留上次持久化非回环 Tailnet IP，并严格过滤 lanIps 中的回环地址。 */
+/** 构造并上报本机 NS4 Presence：保留上次持久化非回环 Tailnet IP，并严格过滤 lanIps 中的回环、Tailnet、链路本地与通配符地址。 */
 export async function publishBrokerSelfPresence(input: {
   deviceId: string
   workspace: WorkspaceRuntime
@@ -214,7 +226,7 @@ export async function publishBrokerSelfPresence(input: {
   await input.workspace.updateSelfPresence({
     ...(effectiveTailnetIp !== undefined ? { tailnetIp: effectiveTailnetIp } : {}),
     ...(effectiveTailnetName !== undefined ? { tailnetName: effectiveTailnetName } : {}),
-    lanIps: filterNonLoopbackIps(input.boundHosts),
+    lanIps: filterLanIps(input.boundHosts),
     peerPort: input.peerPort,
     hostname: input.hostname,
     os: input.os,
@@ -224,7 +236,7 @@ export async function publishBrokerSelfPresence(input: {
     webEnabled: web?.enabled ?? false,
     ...(web?.bind !== undefined ? { webBind: web.bind } : {}),
     ...(web !== undefined && web.port > 0 ? { webPort: web.port } : {}),
-    features: toAnnouncedFeatures(input.requestedFeatures()),
+    features: input.requestedFeatures(),
     caps: summary.caps ?? ['fs', 'git'],
   })
 }
@@ -276,6 +288,7 @@ export async function rebindBrokerOnTailnetChange(input: {
   }
 
   input.setLastTailnet(input.next)
+  input.localWebService?.setPeerPort?.(input.peerServer.port, reconcileRes.bound)
 
   if (input.localWebService !== null) {
     await input.localWebService.syncTailnetIp(nextIp).catch(error => {

@@ -7,12 +7,18 @@ import { Icon } from '../../icons'
 import { copyTextToClipboard } from '../../lib/clipboard'
 import { humanError } from '../../lib/errors'
 import { buildQrSvgData } from '../../lib/qrSvg'
-import { Button, StatusDot } from '../../ui'
+import {
+  resolveWorkspacePermissions,
+  ROOT_ONLY_APPROVE_HINT,
+} from '../../state/workspacePermissions'
+import { Button } from '../../ui'
+import { WorkspaceMemberList } from './WorkspaceMemberList'
 
 export interface SettingsWorkspacePaneProps {
   api?: ApiClient
   canWrite: boolean
   now: number
+  compact?: boolean
   onToast?: (message: string) => void
 }
 
@@ -27,10 +33,6 @@ function roleLabel(role: WorkspaceStatusResponse['role']): string {
     default:
       return '未知角色'
   }
-}
-
-function memberRoleTag(role: 'root' | 'member'): string {
-  return role === 'root' ? '集群根（Root）' : '入域成员（Member）'
 }
 
 function memberKindTag(deviceKind?: 'node' | 'client'): string {
@@ -122,8 +124,14 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
     return fresh ?? status.pendingRequests[0] ?? null
   }, [qrBaselineIds, qrForceCodeView, showQrModal, status])
 
-  const canManage = props.canWrite && status?.canWrite === true
-  const isRoot = props.canWrite && status?.isRoot === true
+  const perms = resolveWorkspacePermissions({
+    connectionCanWrite: props.canWrite,
+    workspaceStatus: status,
+  })
+  const canManage = perms.canWriteWorkspace
+  const isRoot = perms.isRoot
+  const canApproveJoin = perms.canApproveJoin
+  const canRejectJoin = perms.canRejectJoin
 
   const handleGenerateInvite = async (): Promise<void> => {
     if (props.api === undefined || !canManage) return
@@ -226,7 +234,7 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
       {status !== null ? (
         <>
           <div className="grp">
-            <div className="gi">
+            <div className="gi" style={props.compact ? { flexWrap: 'wrap', gap: 10 } : undefined}>
               <Icon name="shield" />
               <div className="l">
                 工作区 ID · {status.workspaceId}
@@ -238,6 +246,7 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
               <Button
                 variant="primary"
                 size="sm"
+                style={props.compact ? { minHeight: 40 } : undefined}
                 loading={busyKey === 'invite'}
                 disabled={!canManage}
                 onClick={() => void handleGenerateInvite()}
@@ -323,7 +332,8 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                         size="sm"
                         data-testid="pairing-modal-approve-btn"
                         loading={busyKey === `approve:${modalPendingRequest.requestId}`}
-                        disabled={!canManage || busyKey !== null}
+                        disabled={!canApproveJoin || busyKey !== null}
+                        title={!canApproveJoin ? ROOT_ONLY_APPROVE_HINT : undefined}
                         onClick={() => {
                           void handleApprove(
                             modalPendingRequest.requestId,
@@ -337,7 +347,7 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                         size="sm"
                         data-testid="pairing-modal-reject-btn"
                         loading={busyKey === `reject:${modalPendingRequest.requestId}`}
-                        disabled={!canManage || busyKey !== null}
+                        disabled={!canRejectJoin || busyKey !== null}
                         onClick={() => {
                           void handleReject(
                             modalPendingRequest.requestId,
@@ -348,6 +358,15 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                         拒绝
                       </Button>
                     </div>
+                    {!canApproveJoin && canManage ? (
+                      <div
+                        className="muted small"
+                        data-testid="pairing-modal-root-only-hint"
+                        style={{ marginBottom: 8 }}
+                      >
+                        {ROOT_ONLY_APPROVE_HINT}，请前往 Root 节点完成批准。
+                      </div>
+                    ) : null}
                     <button
                       type="button"
                       className="linkbtn small muted"
@@ -375,8 +394,8 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                       >
                         <svg
                           data-testid="pairing-qr-svg"
-                          width={220}
-                          height={220}
+                          width={240}
+                          height={240}
                           viewBox={`0 0 ${qrSvg.viewBoxSize} ${qrSvg.viewBoxSize}`}
                           shapeRendering="crispEdges"
                           role="img"
@@ -410,6 +429,15 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
           <div style={{ display: 'flex', alignItems: 'center', marginTop: 18 }}>
             <b style={{ flex: 1 }}>待审批入域申请（{status.pendingRequests.length}）</b>
           </div>
+          {status.role === 'member' && status.pendingRequests.length > 0 ? (
+            <p
+              className="muted small"
+              data-testid="workspace-pending-root-only-hint"
+              style={{ margin: '6px 0 8px' }}
+            >
+              当前为 Member 节点，可拒绝无效申请；{ROOT_ONLY_APPROVE_HINT}。
+            </p>
+          ) : null}
           <div className="grp">
             {status.pendingRequests.length === 0 ? (
               <div className="gi">
@@ -433,7 +461,8 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                       variant="primary"
                       size="sm"
                       loading={busyKey === `approve:${req.requestId}`}
-                      disabled={!canManage || busyKey !== null}
+                      disabled={!canApproveJoin || busyKey !== null}
+                      title={!canApproveJoin ? ROOT_ONLY_APPROVE_HINT : undefined}
                       onClick={() => void handleApprove(req.requestId, req.hostname)}
                     >
                       批准入域
@@ -441,7 +470,7 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                     <Button
                       size="sm"
                       loading={busyKey === `reject:${req.requestId}`}
-                      disabled={!canManage || busyKey !== null}
+                      disabled={!canRejectJoin || busyKey !== null}
                       onClick={() => void handleReject(req.requestId, req.hostname)}
                     >
                       拒绝
@@ -452,64 +481,15 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
             )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', marginTop: 18 }}>
-            <b style={{ flex: 1 }}>
-              工作区成员（活跃 {status.members.filter(m => !m.revoked).length} / 已吊销{' '}
-              {status.revokedCount}）
-            </b>
-          </div>
-          <div className="grp">
-            {status.members.map(member => {
-              const isSelf = member.deviceId === status.deviceId
-              const isPrivilegedTarget = member.role === 'root'
-              const canRevoke =
-                !member.revoked &&
-                !isSelf &&
-                (isPrivilegedTarget ? isRoot : canManage)
-              return (
-                <div className="gi" key={member.deviceId}>
-                  <StatusDot tone={member.revoked ? 'off' : 'ok'} />
-                  <div className="l">
-                    {member.label}
-                    {isSelf ? '（本机）' : ''} · {memberRoleTag(member.role)} ·{' '}
-                    <span
-                      data-testid={`member-kind-${member.deviceId}`}
-                      style={{
-                        fontSize: 11,
-                        padding: '1px 6px',
-                        borderRadius: 999,
-                        border: '1px solid var(--border, rgba(128,128,128,0.3))',
-                      }}
-                    >
-                      {memberKindTag(member.deviceKind)}
-                    </span>
-                    {member.revoked ? ' · 已吊销' : ''}
-                    <small>
-                      {member.deviceId} · 审批者 {member.approvedBy} ·{' '}
-                      {relativeTime(member.approvedAt, props.now)}入域
-                    </small>
-                  </div>
-                  {!member.revoked && !isSelf ? (
-                    <Button
-                      size="sm"
-                      loading={busyKey === `revoke:${member.deviceId}`}
-                      disabled={!canRevoke || busyKey !== null}
-                      title={
-                        !canRevoke
-                          ? isPrivilegedTarget
-                            ? '仅集群根（Root）可吊销 Root 节点'
-                            : '当前无法吊销此成员'
-                          : '吊销设备凭据并自动轮换受影响密钥'
-                      }
-                      onClick={() => void handleRevoke(member.deviceId, member.label)}
-                    >
-                      吊销
-                    </Button>
-                  ) : null}
-                </div>
-              )
-            })}
-          </div>
+          <WorkspaceMemberList
+            status={status}
+            compact={props.compact === true}
+            canManage={canManage}
+            isRoot={isRoot}
+            busyKey={busyKey}
+            now={props.now}
+            onRevoke={(deviceId, label) => void handleRevoke(deviceId, label)}
+          />
         </>
       ) : null}
     </>

@@ -1,14 +1,10 @@
 import {
-  AGENT_PLUGINS,
   ENGINE_NAMES,
-  SYSTEM_SKILLS,
   isSkillSubscribedOnDevice,
-  renderSystemSkillBrief,
   skillTargetDevices,
-  type EngineName,
   type Skill,
 } from '@starhive/protocol'
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 
 import { fileToBase64 } from '../../../lib/fileEncoding'
 import { AGENT_UI } from '../../../copy'
@@ -23,7 +19,6 @@ import {
   type ItemListRow,
 } from '../AgentConfigFields'
 import {
-  builtinSkillStateInScope,
   fieldValue,
   findItem,
   inferSkillRelativePath,
@@ -35,8 +30,6 @@ import {
   nameError,
   nextItemId,
   textValue,
-  withBuiltinSkillDeviceMode,
-  withBuiltinSkillToggle,
   withNewItem,
   withOverrideMode,
   withoutOverrideField,
@@ -60,7 +53,6 @@ import {
   type AgentPanelContext,
 } from './shared'
 
-const SYSTEM_SKILL_PREFIX = 'system:'
 const SKILL_SOURCES_SPECIAL_ID = '__skill_sources__'
 
 function buildSkillTags(ctx: AgentPanelContext, skill: Skill, subscribed: boolean): ReactNode {
@@ -132,7 +124,6 @@ function buildSkillTags(ctx: AgentPanelContext, skill: Skill, subscribed: boolea
 }
 
 export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
-  const [briefEngine, setBriefEngine] = useState<EngineName>(AGENT_PLUGINS[0]!.id)
   const globalScope = isGlobalScope(ctx.scope)
 
   const skillSourcesCount = ctx.config.skillSources?.length ?? 0
@@ -148,27 +139,6 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
       ),
     off: false,
   }
-
-  const builtinRows: ItemListRow[] = SYSTEM_SKILLS.map(skill => {
-    const state = builtinSkillStateInScope(ctx.config, ctx.scope, skill.id)
-    const activePlugins = AGENT_PLUGINS.filter(p => state.enabled && state.engines[p.id]).length
-    return {
-      id: `${SYSTEM_SKILL_PREFIX}${skill.id}`,
-      name: skill.name,
-      description: skill.description,
-      tags: (
-        <>
-          <span className="ovtag sys">{AGENT_UI.skills.builtinTag}</span>
-          {activePlugins < AGENT_PLUGINS.length ? (
-            <span className="ovtag">
-              {activePlugins}/{AGENT_PLUGINS.length}
-            </span>
-          ) : null}
-        </>
-      ),
-      off: !state.enabled || activePlugins === 0,
-    }
-  })
 
   const subscribedSkills: Skill[] = []
   const unsubscribedSkills: Skill[] = []
@@ -197,7 +167,7 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
         ...unsubscribedSkills.map(s => skillToRow(s, false, AGENT_UI.skills.groupUnsubscribed)),
       ]
 
-  const prependRows: ItemListRow[] = [sourcesRow, ...builtinRows]
+  const prependRows: ItemListRow[] = [sourcesRow]
   const rows: ItemListRow[] = [...prependRows, ...skillRows]
   const allSkills = [...subscribedSkills, ...unsubscribedSkills]
 
@@ -244,166 +214,6 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
         </>
       )
     }
-    const builtinId = selectedId?.startsWith(SYSTEM_SKILL_PREFIX)
-      ? selectedId.slice(SYSTEM_SKILL_PREFIX.length)
-      : selectedId
-    const builtinSkill = SYSTEM_SKILLS.find(item => item.id === builtinId)
-    if (builtinSkill !== undefined) {
-      const state = builtinSkillStateInScope(ctx.config, ctx.scope, builtinSkill.id)
-      const editable = ctx.canWrite && (globalScope || state.overrideMode === 'custom')
-      const briefPlugin = AGENT_PLUGINS.find(p => p.id === briefEngine) ?? AGENT_PLUGINS[0]!
-      return (
-        <>
-          {list}
-          <div className="ed-body">
-            <div className="plugin-head-row">
-              <h2>
-                <Icon name="flask" />
-                {builtinSkill.name}
-                <span className="ovtag sys">{AGENT_UI.skills.builtinTag}</span>
-              </h2>
-              <span className="grow" />
-              {globalScope ? (
-                <SegControl
-                  value={state.enabled ? 'on' : 'off'}
-                  options={[
-                    ['on', '全局启用'],
-                    ['off', '全局停用'],
-                  ]}
-                  disabled={!ctx.canWrite}
-                  label={`${builtinSkill.name} 全局开关`}
-                  onChange={choice =>
-                    ctx.patch(draft =>
-                      withBuiltinSkillToggle(draft, 'global', builtinSkill.id, {
-                        enabled: choice === 'on',
-                      }),
-                    )
-                  }
-                />
-              ) : null}
-            </div>
-
-            {!globalScope ? (
-              <OverrideBar
-                title={builtinSkill.name}
-                host={ctx.host}
-                mode={state.overrideMode}
-                disabled={!ctx.canWrite}
-                onChange={next =>
-                  ctx.patch(draft =>
-                    withBuiltinSkillDeviceMode(draft, ctx.scope, builtinSkill.id, next),
-                  )
-                }
-              />
-            ) : null}
-
-            <div className="ovbar sys-skill-note" role="note">
-              <div className="l">
-                {AGENT_UI.skills.builtinBannerTitle}
-                <small>
-                  正文随 Starhive 版本托管维护（只读），可按全局、设备或单个 Agent 插件独立启停；各插件依自身声明自动选择目录落盘或内联注入统一指令流。
-                </small>
-              </div>
-            </div>
-
-            <div className="sect">
-              各 Agent 插件投递与启停
-              <span className="grow" />
-            </div>
-            <div className="grp">
-              {AGENT_PLUGINS.map(plugin => {
-                const on = state.enabled && state.engines[plugin.id]
-                const isDir = plugin.capabilities.skills.delivery === 'directory'
-                return (
-                  <div className="gi" key={plugin.id}>
-                    <Icon name={plugin.id} />
-                    <div className="l">
-                      {plugin.label}
-                      <small>
-                        投递方式：
-                        {isDir
-                          ? `落盘 ${plugin.capabilities.skills.targetDisplay} + 指令引导`
-                          : plugin.capabilities.skills.targetDisplay}
-                      </small>
-                    </div>
-                    <span className={`pill ${isDir ? 'na' : 'sys'}`}>
-                      {isDir ? '目录 + 引导' : '指令内联'}
-                    </span>
-                    <SegControl
-                      value={on ? 'on' : 'off'}
-                      options={[
-                        ['on', '启用'],
-                        ['off', '停用'],
-                      ]}
-                      disabled={!editable || !state.enabled}
-                      label={`${builtinSkill.name} 在 ${plugin.label} 的开关`}
-                      onChange={choice =>
-                        ctx.patch(draft =>
-                          withBuiltinSkillToggle(draft, ctx.scope, builtinSkill.id, {
-                            engine: plugin.id,
-                            engineEnabled: choice === 'on',
-                          }),
-                        )
-                      }
-                    />
-                  </div>
-                )
-              })}
-            </div>
-
-            <div className="sect">
-              按插件生成的指令引导预览
-              <span className="grow" />
-              <select
-                className="sel"
-                style={{ width: 160, height: 27 }}
-                aria-label="选择内置 Skill 引导预览插件"
-                value={briefPlugin.id}
-                onChange={event => setBriefEngine(event.target.value as EngineName)}
-              >
-                {AGENT_PLUGINS.map(plugin => (
-                  <option key={plugin.id} value={plugin.id}>
-                    {plugin.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <pre className="preview-box">
-              {renderSystemSkillBrief(builtinSkill, briefPlugin) ||
-                '（按需静默挂载：不注入常驻指令，仅通过 SKILL.md 按需触发）'}
-            </pre>
-
-            <div className="sect">
-              基本信息
-              <span className="grow" />
-            </div>
-            <FieldRow label={AGENT_UI.skills.name}>
-              <input className="inp mono" aria-label={AGENT_UI.skills.name} value={builtinSkill.name} disabled />
-            </FieldRow>
-            <FieldRow label={AGENT_UI.skills.description}>
-              <input
-                className="inp"
-                aria-label={AGENT_UI.skills.description}
-                value={builtinSkill.description}
-                disabled
-              />
-            </FieldRow>
-            <div className="sect">
-              {AGENT_UI.skills.body}（托管只读）
-              <span className="grow" />
-            </div>
-            <MarkdownField
-              label={AGENT_UI.skills.body}
-              value={builtinSkill.body}
-              disabled
-              placeholder=""
-              defaultPreview
-              onChange={() => undefined}
-            />
-          </div>
-        </>
-      )
-    }
 
     return (
       <>
@@ -443,8 +253,9 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
     format: AGENT_UI.skills.nameErrorFormat,
     duplicate: AGENT_UI.skills.nameErrorDuplicate,
   })
+  const hasOnlyDevices = item.onlyDevices !== undefined && item.onlyDevices.length > 0
   const attachmentsEditable =
-    contentEditable && (globalScope || item.onlyDevice === ctx.scope)
+    contentEditable && (globalScope || (hasOnlyDevices && item.onlyDevices!.includes(ctx.scope)))
   const envDisabled = !ctx.canWrite || !subscribed || mode === 'off'
 
   return (
@@ -458,7 +269,7 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
 
         {!subscribed ? (
           <SkillUnsubscribedBanner ctx={ctx} skill={item} linkedRepoSource={linkedRepoSource} />
-        ) : !globalScope && item.onlyDevice === undefined ? (
+        ) : !globalScope && !hasOnlyDevices ? (
           <OverrideBar
             title={item.name}
             host={ctx.host}
@@ -489,6 +300,7 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
             ) : null}
 
             <SkillScopeSection
+              key={item.id}
               ctx={ctx}
               skill={item}
               linkedRepoSource={linkedRepoSource}

@@ -6,6 +6,7 @@ import type {
 import {
   portMatchesSpec,
   TAG_ADMIN,
+  TAG_CLIENT,
   TAG_DEVICE,
   TAG_HUB,
   TAG_RELAY,
@@ -94,6 +95,17 @@ export function simulateTailnetConnectivity(input: {
       allowed: true,
       reason: `命中系统基线：设备间默认放行 Mesh mTLS 端口 ${TAILNET_DEFAULT_PEER_PORT}。`,
       matchedRule: '系统基线 · Mesh P2P 对等直连',
+    }
+  }
+  if (
+    src.sysTags.includes(TAG_CLIENT) &&
+    (dst.sysTags.includes(TAG_DEVICE) || dst.sysTags.includes(TAG_HUB)) &&
+    (port === TAILNET_DEFAULT_HUB_PORT || port === TAILNET_DEFAULT_PEER_PORT)
+  ) {
+    return {
+      allowed: true,
+      reason: `命中系统基线：客户端 (${TAG_CLIENT}) 仅可访问域内节点的 ${port} 端口。`,
+      matchedRule: '系统基线 · 客户端最小权限',
     }
   }
 

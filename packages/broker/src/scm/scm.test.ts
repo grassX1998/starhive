@@ -665,8 +665,6 @@ describe('broker scm.v1 模块', () => {
       chat: chatManager,
       scm,
       systemEngines: null,
-      hasFeature: f => baseCtx.negotiated.includes(f),
-      requireFeature: () => undefined,
       requireEngines: () => {
         throw new Error('unused')
       },
@@ -678,14 +676,17 @@ describe('broker scm.v1 模块', () => {
       sendEvent: () => undefined,
     }
 
+    const noScmCtx: BrokerDispatchContext = {
+      ...baseCtx,
+      scm: null,
+    }
     await expect(
-      dispatchBrokerRequest({ t: 'req', id: 'r1', op: 'scm.accountList', body: {} }, baseCtx),
+      dispatchBrokerRequest({ t: 'req', id: 'r1', op: 'scm.accountList', body: {} }, noScmCtx),
     ).rejects.toBeInstanceOf(BrokerRequestError)
 
     const newCtx: BrokerDispatchContext = {
       ...baseCtx,
       negotiated: [...BROKER_FEATURES],
-      hasFeature: f => newCtx.negotiated.includes(f),
     }
     const newList = (await dispatchBrokerRequest(
       { t: 'req', id: 'r3', op: 'chat.list', body: { clientProto: 3 } },
@@ -1081,6 +1082,17 @@ describe('broker scm.v1 模块', () => {
     await scm.nodeDeliveryPut(undefined)
     expect(await scm.nodeDeliveryGet()).toEqual({})
 
+    // 3.6) 读盘静默剥离已移除的旧 Blast Radius 字段（3 天滚动升级防崩）
+    await writeFile(
+      join(brokerRoot, 'state', 'scm-node-delivery.json'),
+      JSON.stringify({
+        deliveryDefaults: { mode: 'autopilot', maxAutoMergeFiles: 20, maxAutoMergeDiffLines: 1000 },
+      }),
+    )
+    expect(await scm.nodeDeliveryGet()).toEqual({ deliveryDefaults: { mode: 'autopilot' } })
+    await scm.nodeDeliveryPut(undefined)
+    expect(await scm.nodeDeliveryGet()).toEqual({})
+
     // 4) 若用户在已有 remote 后显式关闭 ciMonitorEnabled，则尊重用户设置不再自动翻回 true
     await scm.projectPut(repoDir, {
       remoteName: 'origin',
@@ -1089,5 +1101,251 @@ describe('broker scm.v1 模块', () => {
     })
     const explicitDisabled = await scm.projectGet(repoDir)
     expect(explicitDisabled.config.ciMonitorEnabled).toBe(false)
+  })
+
+  it('GitHub & GitLab 适配器提取 mergeCommitSha（GitLab 兜底 squash_commit_sha）', async () => {
+    const ghAdapter = createGitHubAdapter(async req => {
+      if (req.url.includes('/pulls?')) {
+        return {
+          status: 200,
+          headers: {},
+          text: '',
+          json: [
+            {
+              number: 42,
+              title: 'feat: wave 1',
+              html_url: 'https://github.com/org/repo/pull/42',
+              state: 'closed',
+              draft: false,
+              merged_at: '2026-12-20T00:00:00Z',
+              merge_commit_sha: 'deadbeef1234567890abcdef1234567890abcdef',
+              head: { sha: '1111111111111111111111111111111111111111' },
+            },
+          ],
+        }
+      }
+      return { status: 200, headers: {}, text: '', json: { check_runs: [] } }
+    })
+    const ghRes = await ghAdapter.fetchBranchRemoteStatus({
+      account: {
+        accountId: 'a1',
+        provider: 'github',
+        name: 'GH',
+        host: 'github.com',
+        apiBaseUrl: 'https://api.github.com',
+        proxyMode: 'direct',
+        tokenSet: true,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      },
+      token: 'tok',
+      ownerRepo: 'org/repo',
+      branch: 'task/wave1',
+      baseBranch: 'main',
+    })
+    expect(ghRes.pr?.state).toBe('merged')
+    expect(ghRes.pr?.mergeCommitSha).toBe('deadbeef1234567890abcdef1234567890abcdef')
+    expect(taskRemoteStatusSchema.safeParse(ghRes).success).toBe(true)
+
+    const glAdapter = createGitLabAdapter(async req => {
+      if (req.url.includes('/merge_requests?')) {
+        return {
+          status: 200,
+          headers: {},
+          text: '',
+          json: [
+            {
+              iid: 7,
+              title: 'feat: wave 1',
+              web_url: 'https://gitlab.example/org/repo/-/merge_requests/7',
+              state: 'merged',
+              draft: false,
+              merged_at: '2026-12-20T00:00:00Z',
+              squash_commit_sha: 'cafebabe1234567890abcdef1234567890abcdef',
+              sha: '2222222222222222222222222222222222222222',
+            },
+          ],
+        }
+      }
+      return { status: 200, headers: {}, text: '', json: [] }
+    })
+    const glRes = await glAdapter.fetchBranchRemoteStatus({
+      account: {
+        accountId: 'a2',
+        provider: 'gitlab',
+        name: 'GL',
+        host: 'gitlab.example',
+        apiBaseUrl: 'https://gitlab.example/api/v4',
+        proxyMode: 'direct',
+        tokenSet: true,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      },
+      token: 'tok',
+      ownerRepo: 'org/repo',
+      branch: 'task/wave1',
+      baseBranch: 'main',
+    })
+    expect(glRes.pr?.state).toBe('merged')
+    expect(glRes.pr?.mergeCommitSha).toBe('cafebabe1234567890abcdef1234567890abcdef')
+    expect(taskRemoteStatusSchema.safeParse(glRes).success).toBe(true)
+  })
+
+  it('never extracts mergeCommitSha on open PR/MR, backfills merged GitHub detail, and supports GitLab squash mergePr sha', async () => {
+    const ghCalls: string[] = []
+    const ghAdapter = createGitHubAdapter(async req => {
+      ghCalls.push(req.url)
+      if (req.url.includes('/pulls?')) {
+        return {
+          status: 200,
+          headers: {},
+          text: '',
+          json: [
+            {
+              number: 51,
+              title: 'open pr with speculative merge_commit_sha',
+              html_url: 'https://github.com/org/repo/pull/51',
+              state: 'open',
+              draft: false,
+              mergeable: true,
+              merge_commit_sha: '0000000000000000000000000000000000000001',
+              head: { sha: 'aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111' },
+            },
+          ],
+        }
+      }
+      return { status: 200, headers: {}, text: '', json: { check_runs: [] } }
+    })
+    const ghAccount = {
+      accountId: 'a1',
+      provider: 'github' as const,
+      name: 'GH',
+      host: 'github.com',
+      apiBaseUrl: 'https://api.github.com',
+      proxyMode: 'direct' as const,
+      tokenSet: true,
+      updatedAt: '2026-12-20T00:00:00.000Z',
+    }
+    const openGh = await ghAdapter.fetchBranchRemoteStatus({
+      account: ghAccount,
+      token: 'tok',
+      ownerRepo: 'org/repo',
+      branch: 'feat/open',
+      baseBranch: 'main',
+    })
+    expect(openGh.pr?.state).toBe('open')
+    expect(openGh.pr?.mergeCommitSha).toBeUndefined()
+
+    // merged 列表响应缺失 merge_commit_sha 时按需补查 /pulls/<number> detail 获取权威 SHA
+    const ghDetailAdapter = createGitHubAdapter(async req => {
+      if (req.url.includes('/pulls?')) {
+        return {
+          status: 200,
+          headers: {},
+          text: '',
+          json: [
+            {
+              number: 52,
+              title: 'merged pr missing sha in list',
+              html_url: 'https://github.com/org/repo/pull/52',
+              state: 'closed',
+              draft: false,
+              merged_at: '2026-12-20T01:00:00Z',
+              head: { sha: 'bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222' },
+            },
+          ],
+        }
+      }
+      if (req.url.endsWith('/pulls/52')) {
+        return {
+          status: 200,
+          headers: {},
+          text: '',
+          json: {
+            number: 52,
+            title: 'merged pr missing sha in list',
+            html_url: 'https://github.com/org/repo/pull/52',
+            state: 'closed',
+            draft: false,
+            merged_at: '2026-12-20T01:00:00Z',
+            merge_commit_sha: 'cccc3333cccc3333cccc3333cccc3333cccc3333',
+            head: { sha: 'bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222' },
+          },
+        }
+      }
+      return { status: 200, headers: {}, text: '', json: { check_runs: [] } }
+    })
+    const mergedGh = await ghDetailAdapter.fetchBranchRemoteStatus({
+      account: ghAccount,
+      token: 'tok',
+      ownerRepo: 'org/repo',
+      branch: 'feat/merged',
+      baseBranch: 'main',
+    })
+    expect(mergedGh.pr?.state).toBe('merged')
+    expect(mergedGh.pr?.mergeCommitSha).toBe('cccc3333cccc3333cccc3333cccc3333cccc3333')
+
+    // GitLab opened MR 不提取 merge_commit_sha，mergePr 支持 squash_commit_sha
+    const glAccount = {
+      accountId: 'a2',
+      provider: 'gitlab' as const,
+      name: 'GL',
+      host: 'gitlab.example',
+      apiBaseUrl: 'https://gitlab.example/api/v4',
+      proxyMode: 'direct' as const,
+      tokenSet: true,
+      updatedAt: '2026-12-20T00:00:00.000Z',
+    }
+    const glAdapter = createGitLabAdapter(async req => {
+      if (req.url.includes('/merge_requests?')) {
+        return {
+          status: 200,
+          headers: {},
+          text: '',
+          json: [
+            {
+              iid: 8,
+              title: 'open mr',
+              web_url: 'https://gitlab.example/org/repo/-/merge_requests/8',
+              state: 'opened',
+              draft: false,
+              merge_commit_sha: 'dddd4444dddd4444dddd4444dddd4444dddd4444',
+              sha: 'eeee5555eeee5555eeee5555eeee5555eeee5555',
+            },
+          ],
+        }
+      }
+      if (req.method === 'PUT' && req.url.endsWith('/merge_requests/8/merge')) {
+        return {
+          status: 200,
+          headers: {},
+          text: '',
+          json: {
+            state: 'merged',
+            merge_commit_sha: null,
+            squash_commit_sha: 'ffff6666ffff6666ffff6666ffff6666ffff6666',
+          },
+        }
+      }
+      return { status: 200, headers: {}, text: '', json: [] }
+    })
+    const openGl = await glAdapter.fetchBranchRemoteStatus({
+      account: glAccount,
+      token: 'tok',
+      ownerRepo: 'org/repo',
+      branch: 'feat/open-gl',
+      baseBranch: 'main',
+    })
+    expect(openGl.pr?.state).toBe('open')
+    expect(openGl.pr?.mergeCommitSha).toBeUndefined()
+    const mergeRes = await glAdapter.mergePr({
+      account: glAccount,
+      token: 'tok',
+      ownerRepo: 'org/repo',
+      prNumber: 8,
+      mergeMethod: 'squash',
+    })
+    expect(mergeRes).toEqual({
+      merged: true,
+      sha: 'ffff6666ffff6666ffff6666ffff6666ffff6666',
+    })
   })
 })

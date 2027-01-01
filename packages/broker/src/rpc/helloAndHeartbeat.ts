@@ -1,97 +1,38 @@
 import {
   PROTOCOL_VERSION,
-  buildBrokerHeartbeatBody,
-  buildBrokerHelloBody,
   type BrokerFeature,
-  type BrokerReqBody,
   type DeviceCap,
   type DeviceSummary,
-  type DeviceTools,
+  type Metrics,
   type NodeWebConfig,
   type TailnetInfo,
-  type WebBindMode,
 } from '@starhive/protocol'
 
 import { probeAllLocalEngineAuth, type EngineManager } from '../engines/index.js'
 import type { Logger } from '../log.js'
-import { collectMetrics } from '../metrics.js'
-import { detectTailnet } from '../tailnet.js'
-import { detectTools } from '../tools.js'
-import type { PendingUpdateReceipt } from '../update-receipt.js'
+import type { TmuxManager } from '../tmux.js'
 
-export interface HelloPayloadOptions {
-  negotiated: readonly BrokerFeature[]
-  version: string
-  hostname: string
-  os: string
-  arch: string
-  home: string
-  toolsEnv: NodeJS.ProcessEnv
-  toolsTimeoutMs: number
-  tailnetTimeoutMs: number
-  toolsDetector?: () => Promise<DeviceTools>
-  tailnetDetector?: () => Promise<TailnetInfo | null>
-  engines: EngineManager | null
-  pendingUpdateReceipt: PendingUpdateReceipt | null
-  peerPort?: number
-  webEnabled?: boolean
-  webBind?: WebBindMode
-  webPort?: number
-  logger: Logger
-}
-
-export async function collectBrokerHelloBody(
-  opts: HelloPayloadOptions,
-): Promise<BrokerReqBody<'hello'>> {
-  // 首次 hello 前扫描已安装引擎版本；之后安装状态由安装器维护。
-  await opts.engines?.scan()
-
-  let tools: DeviceTools
-  try {
-    tools =
-      opts.toolsDetector !== undefined
-        ? await opts.toolsDetector()
-        : await detectTools({
-            env: opts.toolsEnv,
-            timeoutMs: opts.toolsTimeoutMs,
-          })
-  } catch (error) {
-    opts.logger.warn(`tool detection failed: ${(error as Error).message}`)
-    tools = { codex: false, claude: false, opencode: false, agy: false }
+/**
+ * 构造终端守护服务就绪态探测函数：
+ * - 仅在依赖独立守护服务的模式（Windows `StarhivePtyHost` 或 Linux/macOS `--tmux-managed`）启用；
+ * - 非托管 POSIX 模式下 tmux 会按需拉起 server，返回 undefined 以避免把无活跃会话误判为未就绪；
+ * - 探测异常时静默降级为 undefined，绝不误拦调度。
+ */
+export function createTerminalReadyProbe(
+  tmux: Pick<TmuxManager, 'hasServer'>,
+  enabled: boolean,
+  onResult?: (ready: boolean) => void,
+): (() => Promise<boolean | undefined>) | undefined {
+  if (!enabled) return undefined
+  return async () => {
+    try {
+      const ready = await tmux.hasServer()
+      onResult?.(ready)
+      return ready
+    } catch {
+      return undefined
+    }
   }
-
-  let tailnet: TailnetInfo | null
-  try {
-    tailnet =
-      opts.tailnetDetector !== undefined
-        ? await opts.tailnetDetector()
-        : await detectTailnet({
-            env: opts.toolsEnv,
-            timeoutMs: opts.tailnetTimeoutMs,
-          })
-  } catch (error) {
-    opts.logger.warn(`tailnet detection failed: ${(error as Error).message}`)
-    tailnet = null
-  }
-
-  return buildBrokerHelloBody(opts.negotiated, {
-    protocol: PROTOCOL_VERSION,
-    version: opts.version,
-    hostname: opts.hostname,
-    os: opts.os,
-    arch: opts.arch,
-    home: opts.home,
-    tools,
-    // chat 能力由 chatSupported + 升级握手协商决定；buildBrokerHelloBody 按协商结果追加。
-    caps: ['fs', 'git'],
-    tailnet,
-    ...(opts.pendingUpdateReceipt !== null ? { update: opts.pendingUpdateReceipt.receipt } : {}),
-    ...(opts.engines !== null ? { engines: opts.engines.status() } : {}),
-    ...(opts.peerPort !== undefined ? { peerPort: opts.peerPort } : {}),
-    ...(opts.webEnabled !== undefined ? { webEnabled: opts.webEnabled } : {}),
-    ...(opts.webBind !== undefined ? { webBind: opts.webBind } : {}),
-    ...(opts.webPort !== undefined ? { webPort: opts.webPort } : {}),
-  })
 }
 
 export function buildBrokerRequestedFeatures(flags: {
@@ -124,6 +65,7 @@ export function buildBrokerRequestedFeatures(flags: {
       'chat.lazy.v1',
       'chat.childEvents.v1',
       'chat.images.v1',
+      'chat.attachments.v1',
       'tasks.v1',
       'tasks.v2',
       'subtasks.v1',
@@ -137,7 +79,7 @@ export function buildBrokerRequestedFeatures(flags: {
   }
   if (flags.hasScm) features.push('scm.v1')
   if (flags.hasUsage) features.push('usage.v1')
-  if (flags.hasRoot) features.push('mesh.v1')
+  if (flags.hasRoot) features.push('mesh.v1', 'telemetry.pull.v1')
   if (flags.hasChat && flags.hasRoot) features.push('hostAgent.remote.v1')
   if (flags.hasWorkspace) features.push('workspace.v1')
   return features
@@ -154,6 +96,8 @@ export function buildBrokerLocalSummary(input: {
   hasTailnetPolicy: boolean
   tailnet: TailnetInfo | null
   engines: EngineManager | null
+  metrics?: Metrics
+  terminalReady?: boolean
   peerPort: number
   web?: NodeWebConfig
 }): DeviceSummary {
@@ -169,7 +113,9 @@ export function buildBrokerLocalSummary(input: {
     version: input.version,
     protocol: PROTOCOL_VERSION,
     status: 'online',
-    lastSeenAt: new Date().toISOString(),
+    lastSeenAt: input.metrics?.sampledAt ?? new Date().toISOString(),
+    ...(input.metrics !== undefined ? { metrics: input.metrics } : {}),
+    ...(input.terminalReady !== undefined ? { terminalReady: input.terminalReady } : {}),
     home: input.home,
     caps,
     ...(input.tailnet !== null ? { tailnet: input.tailnet } : {}),
@@ -191,7 +137,7 @@ export interface EngineAuthProbeController {
   probeNow(): Promise<void>
 }
 
-/** 创建定时 + 按需探测四引擎本地登录态的控制器。 */
+/** 创建定时 + 按需探测本地引擎登录态的控制器。 */
 export function createEngineAuthProbeController(
   engines: EngineManager | null,
   home: string,
@@ -222,68 +168,5 @@ export function createEngineAuthProbeController(
       clearInterval(timer)
       timer = null
     },
-  }
-}
-
-export interface HeartbeatControllerDeps {
-  intervalMs: number
-  isOpen: () => boolean
-  isStopping: () => boolean
-  getNegotiated: () => readonly BrokerFeature[]
-  engines: EngineManager | null
-  logger: Logger
-  sendHeartbeat: (body: BrokerReqBody<'heartbeat'>) => Promise<unknown>
-}
-
-export class HeartbeatController {
-  private timer: NodeJS.Timeout | null = null
-  private inFlight = false
-  private intervalMs: number
-
-  constructor(private readonly deps: HeartbeatControllerDeps) {
-    this.intervalMs = deps.intervalMs
-  }
-
-  setIntervalMs(intervalMs: number): void {
-    this.intervalMs = intervalMs
-  }
-
-  reschedule(): void {
-    this.clear()
-    if (!this.deps.isOpen() || this.deps.isStopping()) return
-    this.timer = setTimeout(() => {
-      this.timer = null
-      void this.tick()
-    }, this.intervalMs)
-  }
-
-  clear(): void {
-    if (this.timer !== null) {
-      clearTimeout(this.timer)
-      this.timer = null
-    }
-  }
-
-  private async tick(): Promise<void> {
-    if (!this.deps.isOpen() || this.deps.isStopping()) return
-    if (this.inFlight) {
-      this.reschedule()
-      return
-    }
-    this.inFlight = true
-    try {
-      const metrics = await collectMetrics()
-      await this.deps.sendHeartbeat(
-        buildBrokerHeartbeatBody(this.deps.getNegotiated(), {
-          metrics,
-          ...(this.deps.engines !== null ? { engines: this.deps.engines.status() } : {}),
-        }),
-      )
-    } catch (error) {
-      this.deps.logger.warn(`heartbeat failed: ${(error as Error).message}`)
-    } finally {
-      this.inFlight = false
-      this.reschedule()
-    }
   }
 }

@@ -10,12 +10,15 @@ import { useEffect, useMemo, useState } from 'react'
 import { readChatSeenSeqRecord, subscribeChatSeenSeq } from '../components/chat/chatCache'
 import { isAutoMergeWaitingCi } from '../components/chat/SessionStatusIcon'
 import { projectMarks, type ProjectMark } from '../components/ProjectStatusDot'
+import { selectSidebarBotQueue } from '../components/sidebar/botQueue'
+import { selectSidebarDevicesList } from '../components/sidebar/devicesList'
 import {
   selectSidebarTaskQueue,
   type InboxHostAttentionItem,
   type InboxJoinRequestItem,
   type SidebarTab,
   type TaskQueueScope,
+  type UnifiedAttentionItem,
 } from '../components/sidebar/taskQueue'
 import { sessionDisplayNames } from '../copy'
 import type { AppState } from '../state/appState'
@@ -25,7 +28,9 @@ import {
   keyForProject,
   selectDeviceGroups,
   selectOrphanWorkspaces,
+  type ActiveSelection,
   type DeviceGroups,
+  type WorkspaceState,
   type WorkspaceV2State,
 } from '../state/workspaceState'
 import type { TerminalRuntime } from '../components/project/terminalTab'
@@ -37,6 +42,9 @@ export interface UseWorkspaceViewModelParams {
   projectChatsByKey?: Record<string, ChatSummary[]>
   chatsByDevice?: Record<string, ChatSummary[]>
   loadedChatDevices?: ReadonlySet<string>
+  bots?: readonly BotDefinition[]
+  botSummaries?: Readonly<Record<string, HostAgentSummary>>
+  offlineBotIds?: ReadonlySet<string>
   projectOpen?: Record<string, boolean>
   sidebarTab?: SidebarTab
   taskQueueScope?: TaskQueueScope
@@ -45,10 +53,26 @@ export interface UseWorkspaceViewModelParams {
   terminalRuntime: Record<string, TerminalRuntime>
 }
 
-export interface SessionHotkeyEntry {
-  hotkeyId: string
-  projectKey: string
-  chatId: string
+/** 从统一待处理列表中反向匹配当前已激活的条目 ID，兼容 `plan_approval` 与复合 `boundMission`。 */
+export function resolveActiveAttentionId(params: {
+  active: ActiveSelection
+  workspaces: Readonly<Record<string, WorkspaceState>>
+  unifiedAttention: readonly UnifiedAttentionItem[]
+}): string | null {
+  const { active, workspaces, unifiedAttention } = params
+  if (active?.type === 'project') {
+    const chatId = workspaces[active.key]?.activeChatId
+    if (chatId == null) return null
+    const matched = unifiedAttention.find(
+      entry =>
+        (entry.kind === 'chat' || entry.kind === 'plan_approval') &&
+        entry.item.projectKey === active.key &&
+        (entry.item.chat.chatId === chatId || entry.item.boundMission?.chatId === chatId),
+    )
+    return matched?.id ?? `chat:${active.key}\u0000${chatId}`
+  }
+  if (active?.type === 'bot') return `host_att:bot:${active.botId}`
+  return null
 }
 
 /** 提取 Scenario / Starhive Bot 的作用域匹配信息（全集群可见），用于统一收件箱与 chat:waiting 去重。 */
@@ -90,12 +114,14 @@ export function collectPendingHostAttention(params: {
 
 /** 纯派生视图模型：从工作区与壳状态计算项目徽标、会话索引、快捷键顺序与挂载键集。 */
 export function useWorkspaceViewModel({
-  state,
   ws,
   groupsCache,
   projectChatsByKey,
   chatsByDevice,
   loadedChatDevices,
+  bots,
+  botSummaries,
+  offlineBotIds,
   taskQueueScope = 'tasks',
   pendingHostAttention,
   pendingJoinRequests,
@@ -196,11 +222,26 @@ export function useWorkspaceViewModel({
     return result
   }, [ws, terminalRuntime, projectChatsByKey, activeChatKey, seenVersion])
 
-  const projectOrder = useMemo(() => {
-    const groups = groupsCache.filter(group => state.expanded[group.device.deviceId] === true)
-    const chosen = groups.length > 0 ? groups : groupsCache
-    return chosen.flatMap(group => group.groups.map(item => item.key))
-  }, [groupsCache, state.expanded])
+  const projectOrder = useMemo(
+    () =>
+      selectSidebarDevicesList({
+        groups: groupsCache,
+        ...(projectChatsByKey === undefined ? {} : { projectChats: projectChatsByKey }),
+      }).flatMap(item => item.projects.map(project => project.key)),
+    [groupsCache, projectChatsByKey],
+  )
+
+  const botOrder = useMemo(
+    () =>
+      selectSidebarBotQueue({
+        bots: bots ?? [],
+        devices: ws.devices,
+        ...(botSummaries !== undefined ? { summaries: botSummaries } : {}),
+        ...(offlineBotIds !== undefined ? { offlineBotIds } : {}),
+        active: ws.active,
+      }).items.map(item => item.bot.id),
+    [botSummaries, bots, offlineBotIds, ws.active, ws.devices],
+  )
 
   const taskQueue = useMemo(
     () =>
@@ -227,20 +268,6 @@ export function useWorkspaceViewModel({
     ],
   )
 
-  const sessionEntries = useMemo<SessionHotkeyEntry[]>(
-    () =>
-      taskQueue.items
-        .filter(item => !item.offline)
-        .map(item => ({
-          hotkeyId: item.hotkeyId,
-          projectKey: item.projectKey,
-          chatId: item.chat.chatId,
-        })),
-    [taskQueue.items],
-  )
-
-  const sessionOrder = useMemo(() => sessionEntries.map(entry => entry.hotkeyId), [sessionEntries])
-
   const mountedKeys = useMemo(() => {
     const keys = new Set<string>()
     if (ws.active?.type === 'project') keys.add(ws.active.key)
@@ -259,14 +286,15 @@ export function useWorkspaceViewModel({
           ? ws.active.deviceId
           : undefined
 
-  const activeAttentionId = useMemo<string | null>(() => {
-    if (ws.active?.type === 'project') {
-      const chatId = ws.workspaces[ws.active.key]?.activeChatId
-      return chatId != null ? `chat:${ws.active.key}\u0000${chatId}` : null
-    }
-    if (ws.active?.type === 'bot') return `host_att:bot:${ws.active.botId}`
-    return null
-  }, [ws.active, ws.workspaces])
+  const activeAttentionId = useMemo<string | null>(
+    () =>
+      resolveActiveAttentionId({
+        active: ws.active,
+        workspaces: ws.workspaces,
+        unifiedAttention: taskQueue.unifiedAttention,
+      }),
+    [taskQueue.unifiedAttention, ws.active, ws.workspaces],
+  )
 
   return {
     showAgentConfig,
@@ -279,8 +307,7 @@ export function useWorkspaceViewModel({
     sessionsMap,
     projectMarksByKey,
     projectOrder,
-    sessionEntries,
-    sessionOrder,
+    botOrder,
     unifiedAttention: taskQueue.unifiedAttention,
     activeAttentionId,
     mountedKeys,

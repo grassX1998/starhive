@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -68,7 +68,6 @@ async function makeBridgeFixture(metaPatch: Partial<ChatMeta> = {}) {
     brokerRoot: root,
     getChat: () => chat,
     listManagedProjects: () => [projectPath],
-    countEnabledCrons: () => 0,
     now: () => new Date('2026-12-16T01:00:00.000Z'),
   })
 
@@ -192,10 +191,11 @@ describe('sendToTask atomicity/ordering & promote_task_workspace local/remote', 
     expect(promoteTool.allowInEventTurn).toBe(false)
 
     const blockedOut = await promoteTool.execute(
-      { chatId: fx.chatId, handoffNotes: '按方案一修复', carryUncommitted: 'drop' },
+      { chatId: fx.chatId, handoffNotes: '按方案一修复', carryUncommitted: 'drop', notifyOn: 'every_turn' },
       { origin: 'user' } as never,
     )
     expect(JSON.parse(blockedOut.text)).toMatchObject({ ok: true, ...dirtyBlocked })
+    expect((await readChatMeta(fx.root, fx.chatId))?.notifyOn).toBeUndefined()
     expect(fx.chat.dispatch).toHaveBeenCalledWith(
       'task.promoteWorkspace',
       expect.objectContaining({
@@ -206,6 +206,14 @@ describe('sendToTask atomicity/ordering & promote_task_workspace local/remote', 
         humanConfirmed: true,
       }),
     )
+
+    // 晋升成功时落盘覆写 notifyOn
+    const okOut = await promoteTool.execute(
+      { chatId: fx.chatId, notifyOn: 'every_turn' },
+      { origin: 'user' } as never,
+    )
+    expect(JSON.parse(okOut.text)).toMatchObject({ ok: true, promoted: true })
+    expect((await readChatMeta(fx.root, fx.chatId))?.notifyOn).toBe('every_turn')
   })
 
   it('forwards remote promoteTaskWorkspace and remote sendToTask notifyOn/origin through remoteCluster + remoteRpcHandler', async () => {
@@ -261,9 +269,94 @@ describe('sendToTask atomicity/ordering & promote_task_workspace local/remote', 
     const promoted = await cluster.promoteRemoteTask('dev-remote', {
       chatId: fx.chatId,
       handoffNotes: '跨设备已拍板',
+      notifyOn: 'silent',
       origin: 'user',
     })
     expect(promoted).toMatchObject({ ok: true, promoted: true, taskIntent: 'execute' })
+    expect((await readChatMeta(fx.root, fx.chatId))?.notifyOn).toBe('silent')
     expect(onBoardMutated).toHaveBeenCalledWith(fx.projectPath)
+
+    // 省略 origin 时 remoteRpcHandler 默认降级为 'event'（Fail-Closed）：
+    // 1. taskPromote 传给底层 humanConfirmed: false
+    fx.dispatchCalls.length = 0
+    await handler.dispatch(
+      'hostAgent.remote.taskPromote',
+      { chatId: fx.chatId },
+      { peer: { deviceId: 'dev-root', role: 'root' } },
+    )
+    expect(fx.dispatchCalls[0]?.op).toBe('task.promoteWorkspace')
+    expect(fx.dispatchCalls[0]?.body).toMatchObject({ humanConfirmed: false })
+
+    // 2. taskArchive 省略 origin 且 force: true 时拒绝
+    await expect(
+      handler.dispatch(
+        'hostAgent.remote.taskArchive',
+        { chatId: fx.chatId, force: true },
+        { peer: { deviceId: 'dev-root', role: 'root' } },
+      ),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+  })
+
+  it('preserves explicit targetMode="inplace-write" through hostAgent.remote.taskPromote for non-git copy-eligible projects', async () => {
+    const fx = await makeBridgeFixture({ taskIntent: 'plan' })
+    // Create a small non-git directory (copy-eligible) where dropping targetMode would downgrade to 'copy'
+    await mkdir(fx.projectPath, { recursive: true })
+    await writeFile(join(fx.projectPath, 'README.md'), 'hello\n')
+    const curMeta = (await readChatMeta(fx.root, fx.chatId))!
+    await writeChatMeta(fx.root, {
+      ...curMeta,
+      workspace: { mode: 'inplace', rootPath: fx.projectPath, vcsKind: 'non-git', readonly: true },
+    })
+
+    const handler = new HostRemoteRpcHandler({
+      brokerRoot: fx.root,
+      selfDeviceId: 'dev-remote',
+      hostname: 'remote-box',
+      taskBridge: fx.bridge,
+      confirmations: {} as never,
+      ownerGuard: { markOwnerSeen: vi.fn() } as never,
+      listManagedProjects: () => [fx.projectPath],
+    })
+    const peerPool: HostRemotePeerPool = {
+      listSummaries: () => [],
+      getSummary: () => ({ deviceId: 'dev-remote', hostname: 'remote-box' } as never),
+      isOnline: () => true,
+      hasFeature: () => true,
+      ensureConnected: async () => true,
+      request: async (_deviceId, op, body) =>
+        handler.dispatch(op, body as Record<string, unknown>, {
+          peer: { deviceId: 'dev-root', role: 'root' },
+        }) as never,
+    }
+    const cluster = new HostRemoteCluster({
+      selfDeviceId: 'dev-root',
+      getSelfHostname: () => 'root-box',
+      getSelfRole: () => 'root',
+      listLocalManagedProjects: () => [],
+      getLocalDeviceBoard: async () => ({
+        generatedAt: '2026-12-16T00:00:00.000Z',
+        scope: { kind: 'device' },
+        activeTasks: [],
+        pendingDecisions: [],
+        enabledCronsCount: 0,
+      }),
+      getPeerPool: () => peerPool,
+    })
+
+    const res = await cluster.promoteRemoteTask('dev-remote', {
+      chatId: fx.chatId,
+      targetMode: 'inplace-write',
+      handoffNotes: '原地修改非 Git 项目',
+      origin: 'user',
+    })
+    expect(res).toMatchObject({ ok: true, promoted: true })
+    expect(fx.chat.dispatch).toHaveBeenCalledWith(
+      'task.promoteWorkspace',
+      expect.objectContaining({
+        chatId: fx.chatId,
+        targetMode: 'inplace-write',
+        humanConfirmed: true,
+      }),
+    )
   })
 })

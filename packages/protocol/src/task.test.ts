@@ -2,13 +2,15 @@ import { describe, expect, it } from 'vitest'
 
 import {
   ERROR_CODES,
-  hasTasksV1,
+  hostAgentRemoteTaskCreateBodySchema,
   isTasksV1DiffBaseBody,
   isTasksV1OnlyOp,
   parseBrokerFrame,
   parseBrokerResponse,
   parseUiFrame,
   parseUiResponse,
+  taskBlueprintRefSchema,
+  taskCreateBodySchema,
   type BrokerEvtOp,
   type BrokerReqOp,
   type UiEvtOp,
@@ -130,7 +132,7 @@ const taskReqCases: ReqCase[] = [
     body: {
       opId: 'op-1',
       projectPath: '/home/user/repo',
-      engine: 'claude',
+      engine: 'agy',
       mode: 'bypassPermissions',
       baseRef: 'main',
       branch: 'feat/task',
@@ -155,7 +157,7 @@ const taskReqCases: ReqCase[] = [
     invalid: {
       opId: 'op-1',
       projectPath: '/home/user/repo',
-      engine: 'claude',
+      engine: 'agy',
       mode: 'full-access',
       baseRef: 'main',
     },
@@ -186,10 +188,8 @@ const taskReqCases: ReqCase[] = [
 ]
 
 describe('tasks.v1 schemas & negotiation helpers', () => {
-  it('contains TASK_NOT_MERGED and validates hasTasksV1', () => {
+  it('contains TASK_NOT_MERGED and classifies tasks.v1 ops', () => {
     expect(ERROR_CODES).toContain('TASK_NOT_MERGED')
-    expect(hasTasksV1(['tasks.v1'])).toBe(false)
-    expect(hasTasksV1(['chat.v3', 'tasks.v1'])).toBe(true)
     expect(isTasksV1OnlyOp('task.create')).toBe(true)
     expect(isTasksV1OnlyOp('task.setupProgress')).toBe(true)
     expect(isTasksV1OnlyOp('git.worktreeCreate')).toBe(true)
@@ -309,5 +309,41 @@ describe('tasks.v1 mergeCheck compatibility', () => {
     expect(
       parseUiResponse('git.mergeCheck', JSON.stringify(resFrame(1, legacyMergeCheck))).ok,
     ).toBe(true)
+  })
+})
+
+describe('taskBlueprintRefSchema', () => {
+  it.each([
+    { planChatId: 'plan-chat-1' },
+    { missionChatId: 'mission-chat-1' },
+    { note: '补修验收失败项' },
+    { planChatId: 'plan-1', missionChatId: 'mission-1', note: '仅补 P0 问题' },
+  ])('accepts valid blueprintRef %j', ref => {
+    expect(taskBlueprintRefSchema.safeParse(ref).success).toBe(true)
+    expect(
+      taskCreateBodySchema.safeParse({
+        opId: 'op-bp-1',
+        projectPath: '/repo/demo',
+        engine: 'agy',
+        blueprintRef: ref,
+      }).success,
+    ).toBe(true)
+    expect(
+      hostAgentRemoteTaskCreateBodySchema.safeParse({
+        projectPath: '/repo/demo',
+        title: '补修任务',
+        prompt: '修复问题',
+        blueprintRef: ref,
+      }).success,
+    ).toBe(true)
+  })
+
+  it.each([
+    {},
+    { planChatId: '' },
+    { note: 'a'.repeat(301) },
+    { planChatId: 'plan-1', extra: true },
+  ])('rejects invalid blueprintRef %j', invalid => {
+    expect(taskBlueprintRefSchema.safeParse(invalid).success).toBe(false)
   })
 })

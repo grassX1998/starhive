@@ -26,6 +26,73 @@ export async function resolveRefSha(
   return sha.length > 0 ? sha : null
 }
 
+export type AncestorCheckStatus = 'ancestor' | 'not_ancestor' | 'error'
+
+export interface AncestorCheckResult {
+  status: AncestorCheckStatus
+  stderr?: string
+  exitCode?: number | null
+}
+
+/** 三态祖先校验：exitCode=0 -> ancestor，exitCode=1 -> not_ancestor，其余（含 128）-> error 并透出真实 stderr。 */
+export async function checkIsAncestorTriState(
+  execGitWithStatus: GitExecWithStatus,
+  root: string,
+  commitSha: string,
+  targetRef: string,
+): Promise<AncestorCheckResult> {
+  const check = await execGitWithStatus(root, ['merge-base', '--is-ancestor', commitSha, targetRef])
+  if (check.exitCode === 0) return { status: 'ancestor' }
+  if (check.exitCode === 1) return { status: 'not_ancestor' }
+  return {
+    status: 'error',
+    stderr: check.stderr.trim(),
+    exitCode: check.exitCode,
+  }
+}
+
+/** 校验 `commitSha` 是否为 `targetRef` 的祖先提交（`git merge-base --is-ancestor`）。 */
+export async function checkIsAncestor(
+  execGitWithStatus: GitExecWithStatus,
+  root: string,
+  commitSha: string,
+  targetRef: string,
+): Promise<boolean> {
+  const check = await checkIsAncestorTriState(execGitWithStatus, root, commitSha, targetRef)
+  return check.status === 'ancestor'
+}
+
+/**
+ * 计算分支相对有效基线（优先较新的远端跟踪分支）的领先提交数及祖先关系。
+ * 即使工作区曾通过 `git reset --hard origin/<base>` / `git merge` 对齐基线，
+ * 也能准确识别 `aheadOfBase === 0 && isAncestorOfBase === true`。
+ */
+export async function countAheadOfBase(options: {
+  execGitWithStatus: GitExecWithStatus
+  root: string
+  baseRef: string
+  branch?: string
+}): Promise<{ aheadOfBase: number; isAncestorOfBase: boolean; effectiveBaseRef: string }> {
+  const { execGitWithStatus, root, baseRef } = options
+  const targetHead =
+    options.branch !== undefined && options.branch.length > 0 ? `refs/heads/${options.branch}` : 'HEAD'
+  const effectiveBaseRef = await resolveEffectiveBaseRef(execGitWithStatus, root, baseRef)
+  const isAncestorOfBase = await checkIsAncestor(execGitWithStatus, root, targetHead, effectiveBaseRef)
+  if (isAncestorOfBase) {
+    return { aheadOfBase: 0, isAncestorOfBase: true, effectiveBaseRef }
+  }
+  const revList = await execGitWithStatus(root, ['rev-list', '--count', `${effectiveBaseRef}..${targetHead}`])
+  if (revList.exitCode !== 0) {
+    return { aheadOfBase: 0, isAncestorOfBase: false, effectiveBaseRef }
+  }
+  const parsed = Number.parseInt(revList.stdout.toString('utf8').trim(), 10)
+  return {
+    aheadOfBase: Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0,
+    isAncestorOfBase: false,
+    effectiveBaseRef,
+  }
+}
+
 /**
  * 解析基线引用及其对应的远端跟踪引用（如 `main` -> `refs/remotes/origin/main`）。
  * 当本地基线长期未 pull 而远端基线已前移时，供 mergeCheck / diffBranch 正确识别最新基线。

@@ -7,65 +7,27 @@
 import { lstat, rm } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 
-import {
-  FS_CHUNK_BYTES,
-  MAX_EDITABLE_FILE_BYTES,
-  type BrokerReqBody,
-  type BrokerResBody,
-} from '@starhive/protocol'
+import { FS_CHUNK_BYTES, MAX_EDITABLE_FILE_BYTES, type BrokerReqBody, type BrokerResBody } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import { expandHome } from '../shared/paths.js'
-import {
-  assertPathAllowed as assertSensitivePathAllowed,
-  defaultAllowedGitRoots,
-  defaultSensitiveRoots,
-} from '../shared/sensitivePaths.js'
-import {
-  resolveEffectiveBaseRef,
-  resolveRefSha as resolveCommitRefSha,
-  runBranchMergeCheck,
-  runDiffBranch,
-  runDiffPatch,
-} from './baseRef.js'
-import {
-  GitError,
-  SAFE_GIT_CONFIG_ARGS,
-  buildGitEnv,
-  buildSafeGitArgs,
-  classifyFailure,
-  collectRepoDriverDisableArgs,
-  isMissingBase,
-  isUnbornHead,
-  normalizeGitPath,
-  runGitChild,
-} from './env.js'
+import { assertPathAllowed as assertSensitivePathAllowed, defaultAllowedGitRoots, defaultSensitiveRoots } from '../shared/sensitivePaths.js'
+import { checkIsAncestor, countAheadOfBase, resolveEffectiveBaseRef, resolveRefSha as resolveCommitRefSha, runBranchMergeCheck, runDiffBranch, runDiffPatch } from './baseRef.js'
+import { GitError, SAFE_GIT_CONFIG_ARGS, buildGitEnv, buildSafeGitArgs, classifyFailure, collectRepoDriverDisableArgs, isMissingBase, isUnbornHead, normalizeGitPath, resolvePorcelainTargetPath, runGitChild } from './env.js'
 import type { ResolvedGitAuth } from './gitAuth.js'
-import {
-  BRANCH_REF_FORMAT,
-  parseBranches,
-  parseStatus,
-} from './parser.js'
-import { createGitRemoteOps } from './remoteOps.js'
-import {
-  locateGitBinary,
-  mergePathIntoEnv,
-  type LocatedGit,
-  type WindowsRegistryPathReader,
-} from './locate.js'
+import { BRANCH_REF_FORMAT, parseBranches, parseStatus } from './parser.js'
+import { createGitRemoteOps, type GitVerifyRemoteBaseInput, type GitVerifyRemoteBaseResult } from './remoteOps.js'
+import { locateGitBinary, mergePathIntoEnv, type LocatedGit, type WindowsRegistryPathReader } from './locate.js'
 import { createGitLocalOps, type GitDirectoryInspection, type GitInitProjectInput, type GitInitProjectResult, type GitMergeLocalInput } from './localOps.js'
 import { createGitPatchMigrateOps, type GitDirtyInspection, type GitMigrateUncommittedInput, type GitMigrateUncommittedResult } from './patchMigrate.js'
-import { isValidGitRefName } from './worktree.js'
-import {
-  createGitWorktreeOps,
-  type GitExecOptions,
-  type WorktreeCreateHooks,
-} from './worktreeOps.js'
+import { isValidGitRefName, resolveExistingRealpath } from './worktree.js'
+import { createGitWorktreeOps, type GitExecOptions, type WorktreeCreateHooks } from './worktreeOps.js'
 
 export { GitError, SAFE_GIT_CONFIG_ARGS, buildGitEnv, buildSafeGitArgs, normalizeGitPath }
 export type { GitDirectoryInspection, GitInitProjectInput, GitInitProjectResult, GitMergeLocalInput } from './localOps.js'
 export type { GitDirtyInspection, GitMigrateUncommittedInput, GitMigrateUncommittedResult } from './patchMigrate.js'
+export type { GitVerifyRemoteBaseInput, GitVerifyRemoteBaseResult } from './remoteOps.js'
 export type { WorktreeCreateHooks } from './worktreeOps.js'
 
 export interface GitManagerOptions {
@@ -127,10 +89,16 @@ export interface GitManager {
   mergeCheck(input: BrokerReqBody<'git.mergeCheck'>): Promise<BrokerResBody<'git.mergeCheck'>>
   /** 解析单个 git ref（如 `refs/remotes/origin/main`）对应的 commit SHA。 */
   resolveRefSha?(root: string, ref: string): Promise<string | null>
+  /** 校验 `commitSha` 是否已被 `targetRef` 包含（`git merge-base --is-ancestor`）。 */
+  isAncestor?(root: string, commitSha: string, targetRef: string): Promise<boolean>
+  /** 计算分支相对有效基线的领先提交数与祖先关系。 */
+  aheadOfBase?(root: string, baseRef: string, branch?: string): Promise<{ aheadOfBase: number; isAncestorOfBase: boolean; effectiveBaseRef: string }>
   /** 仅读取当前分支并触发 onBranchChanged，避免大仓 status -uall 阻塞归档。 */
   syncBranch?(root: string): Promise<string | null>
   remoteInfo(input: BrokerReqBody<'git.remoteInfo'>): Promise<BrokerResBody<'git.remoteInfo'>>
   fetch(input: BrokerReqBody<'git.fetch'>): Promise<void>
+  /** 锁内原子 fetch 显式 refspec 并三态校验 requiredShas 是否均已合入远端基线。 */
+  verifyRemoteBaseAlignment?(input: GitVerifyRemoteBaseInput): Promise<GitVerifyRemoteBaseResult>
   push(input: BrokerReqBody<'git.push'>): Promise<BrokerResBody<'git.push'>>
   resolveMainRepoRoot?(rootPath: string): Promise<string | null>
   initRepo?(rootPath: string): Promise<{ initialized: boolean; createdInitialCommit: boolean; branch?: string }>
@@ -407,6 +375,8 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
   async function discard(input: BrokerReqBody<'git.discard'>): Promise<void> {
     const root = await resolveRoot(input.root)
     const paths = await normalizeAndGuardPaths(root, input.paths, true)
+    const repoRoot = await resolveRepoTopLevel(root)
+    const [realRepoRoot, realRoot] = await Promise.all([resolveExistingRealpath(repoRoot), resolveExistingRealpath(root)])
     const output = await runRead(root, ['status', '--porcelain=v1', '-z', '--', ...paths])
     const records = output.split('\0')
 
@@ -414,32 +384,34 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
       const record = records[index]
       if (record === undefined || record.length < 4) continue
       const x = record.charAt(0)
-      const path = record.slice(3)
-      if (path.length === 0) continue
+      const rawPath = record.slice(3)
+      if (rawPath.length === 0) continue
 
-      const absolute = join(root, path)
-      await assertGitPathAllowed(absolute, { forbidAncestors: true })
+      const target = await resolvePorcelainTargetPath(realRepoRoot, realRoot, rawPath, resolveExistingRealpath)
+      if (target === null) throw new GitError('BAD_REQUEST', `路径超出项目目录边界：${rawPath}`)
+      await assertGitPathAllowed(target.abs, { forbidAncestors: true })
       if (x === 'R' || x === 'C') {
-        const origPath = records[index + 1]
-        if (origPath !== undefined) index += 1
-        await runWrite(root, ['reset', '-q', 'HEAD', '--', path])
-        await rm(absolute, { recursive: true, force: true })
-        if (origPath !== undefined && origPath.length > 0) {
-          await runWrite(root, ['reset', '-q', 'HEAD', '--', origPath])
-          await restoreFromHead(root, origPath, true).catch(() => undefined)
+        const origRaw = records[index + 1]
+        if (origRaw !== undefined) index += 1
+        await runWrite(repoRoot, ['reset', '-q', 'HEAD', '--', target.repoRel])
+        await rm(target.abs, { recursive: true, force: true })
+        if (origRaw !== undefined && origRaw.length > 0) {
+          const orig = await resolvePorcelainTargetPath(realRepoRoot, realRoot, origRaw, resolveExistingRealpath)
+          if (orig !== null) {
+            await assertGitPathAllowed(orig.abs, { forbidAncestors: true })
+            await runWrite(repoRoot, ['reset', '-q', 'HEAD', '--', orig.repoRel])
+            await restoreFromHead(repoRoot, orig.repoRel, true).catch(() => undefined)
+          }
         }
         continue
       }
-      if (x === '?') {
-        await rm(absolute, { recursive: true, force: true })
-        continue
-      }
+      if (x === '?') { await rm(target.abs, { recursive: true, force: true }); continue }
       if (x === 'A') {
-        await runWrite(root, ['rm', '--cached', '-q', '--ignore-unmatch', '--', path])
-        await rm(absolute, { recursive: true, force: true })
+        await runWrite(repoRoot, ['rm', '--cached', '-q', '--ignore-unmatch', '--', target.repoRel])
+        await rm(target.abs, { recursive: true, force: true })
         continue
       }
-      await restoreFromHead(root, path, false)
+      await restoreFromHead(repoRoot, target.repoRel, false)
     }
   }
 
@@ -508,10 +480,20 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
 
   async function resolveRefSha(inputRoot: string, ref: string): Promise<string | null> {
     const root = await resolveRoot(inputRoot)
-    if (!isValidGitRefName(ref)) {
-      throw new GitError('BAD_REQUEST', `非法引用名：${ref}`)
-    }
+    if (!isValidGitRefName(ref)) throw new GitError('BAD_REQUEST', `非法引用名：${ref}`)
     return resolveCommitRefSha(execGitWithStatus, root, ref)
+  }
+
+  async function isAncestor(inputRoot: string, commitSha: string, targetRef: string): Promise<boolean> {
+    const root = await resolveRoot(inputRoot)
+    if (!isValidGitRefName(commitSha) || !isValidGitRefName(targetRef)) throw new GitError('BAD_REQUEST', '非法引用名')
+    return checkIsAncestor(execGitWithStatus, root, commitSha, targetRef)
+  }
+
+  async function aheadOfBase(inputRoot: string, baseRef: string, branch?: string): Promise<{ aheadOfBase: number; isAncestorOfBase: boolean; effectiveBaseRef: string }> {
+    const root = await resolveRoot(inputRoot)
+    if (!isValidGitRefName(baseRef) || (branch !== undefined && !isValidGitRefName(branch))) throw new GitError('BAD_REQUEST', '非法分支名')
+    return countAheadOfBase({ execGitWithStatus, root, baseRef, ...(branch !== undefined ? { branch } : {}) })
   }
 
   async function diffBranch(
@@ -549,6 +531,9 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
 
   const worktreeOps = createGitWorktreeOps({
     env,
+    home,
+    platform,
+    deniedRoots,
     worktreesDir,
     writeTimeoutMs,
     fetchTimeoutMs,
@@ -624,9 +609,12 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     },
     mergeCheck,
     resolveRefSha,
+    isAncestor,
+    aheadOfBase,
     syncBranch,
     remoteInfo: remoteOps.remoteInfo,
     fetch: remoteOps.fetchRemote,
+    verifyRemoteBaseAlignment: remoteOps.verifyRemoteBaseAlignment,
     push: remoteOps.pushRemote,
     resolveMainRepoRoot: remoteOps.resolveMainRepoRoot,
     initRepo: remoteOps.initRepo,

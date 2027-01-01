@@ -13,7 +13,6 @@ export interface HostDeviceOperations {
   availableVersion?: string
   update?: UpdateRecord
   ackedUpdate?: boolean
-  gatewayUpdating?: boolean
   projectMarks?: Record<string, ProjectMark[]>
   suggestions?: readonly import('../../state/projects').ProjectSuggestion[]
   dismissedHints?: readonly string[]

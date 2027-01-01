@@ -1,5 +1,5 @@
 import type { ChatEvent, ChatSummary, DeviceSummary } from '@starhive/protocol'
-import { FEATURE_QUERY, hasEnginesV2, parseFeatureHeader } from '@starhive/protocol'
+import { FEATURE_QUERY, parseFeatureHeader } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
 import { bytesToBase64 } from './helpers'
@@ -22,7 +22,7 @@ const CHAT_ID = 'abc123def456'
 function summary(overrides: Partial<ChatSummary> = {}): ChatSummary {
   return {
     chatId: CHAT_ID,
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/r/project',
     mode: 'bypassPermissions',
     turnState: 'idle',
@@ -142,7 +142,9 @@ function chatEvents(events: ConnectionEvent[]) {
 
 describe('UI_FEATURES 协商', () => {
   it('Web 声明 engines.v2（同时带 engines.v1），gateway 读到的第一个 features 参数里就有', () => {
-    expect(hasEnginesV2(parseFeatureHeader(UI_FEATURES))).toBe(true)
+    const parsedUi = parseFeatureHeader(UI_FEATURES)
+    expect(parsedUi).toContain('engines.v1')
+    expect(parsedUi).toContain('engines.v2')
     ChatSocket.instances = []
     const connection = new UiConnection({
       url: `ws://test/ws/ui?features=${UI_FEATURES}`,
@@ -152,7 +154,9 @@ describe('UI_FEATURES 协商', () => {
     const socket = ChatSocket.instances.at(-1)
     if (socket === undefined) throw new Error('socket missing')
     const query = new URL(socket.url).searchParams.get(FEATURE_QUERY)
-    expect(hasEnginesV2(parseFeatureHeader(query))).toBe(true)
+    const parsedQuery = parseFeatureHeader(query)
+    expect(parsedQuery).toContain('engines.v1')
+    expect(parsedQuery).toContain('engines.v2')
     connection.dispose()
   })
 })

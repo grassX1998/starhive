@@ -23,39 +23,36 @@ import {
   MAX_AGENT_SKILL_FILE_BYTES,
   MAX_CHAT_TEXT_CHARS,
 } from '../constants.js'
+import { markStrictResponseSchema } from '../opChannel.js'
 
-/** 密钥只回传状态，永不回显原文。 */
-export const agentConfigSecretStatusSchema = z
-  .object({
-    set: z.boolean(),
-    updatedAt: timestampSchema.optional(),
-  })
-  .strict()
+/** 密钥只回传状态，永不回显原文（保持 strict 防止意外透出 value 等敏感字段）。 */
+export const agentConfigSecretStatusSchema = markStrictResponseSchema(
+  z
+    .object({
+      set: z.boolean(),
+      updatedAt: timestampSchema.optional(),
+    })
+    .strict(),
+)
 
 export type AgentConfigSecretStatus = z.infer<typeof agentConfigSecretStatusSchema>
 
 /** GET /api/agent-config：配置 + 各密钥状态 + 各设备应用进度。 */
-export const agentConfigDeviceStatusSchema = z
-  .object({
-    appliedRev: z.number().int().nonnegative().optional(),
-    pendingRev: z.number().int().nonnegative().optional(),
-    error: agentConfigAppliedErrorSchema.optional(),
-    /** agentConfig.v8：兼容旧字段名，标记该节点是否支持 Skill 按设备订阅/跨节点拉取/环境变量（旧客户端投影掉）。 */
-    supportsV6: z.boolean().optional(),
-    /** agentConfig.v8：标记该节点是否已升级支持 agentConfig.v8（未协商 v8 的旧客户端投影掉）。 */
-    supportsV8: z.boolean().optional(),
-  })
-  .strict()
+export const agentConfigDeviceStatusSchema = z.object({
+  appliedRev: z.number().int().nonnegative().optional(),
+  pendingRev: z.number().int().nonnegative().optional(),
+  error: agentConfigAppliedErrorSchema.optional(),
+  /** agentConfig.v8：标记该节点是否已升级支持 agentConfig.v8（未协商 v8 的旧客户端投影掉）。 */
+  supportsV8: z.boolean().optional(),
+})
 
 export type AgentConfigDeviceStatus = z.infer<typeof agentConfigDeviceStatusSchema>
 
-export const agentConfigGetResponseSchema = z
-  .object({
-    config: agentConfigSchema,
-    secrets: z.record(nonEmptyStringSchema.max(128), agentConfigSecretStatusSchema),
-    devices: z.record(nonEmptyStringSchema.max(128), agentConfigDeviceStatusSchema),
-  })
-  .strict()
+export const agentConfigGetResponseSchema = z.object({
+  config: agentConfigSchema,
+  secrets: z.record(nonEmptyStringSchema.max(128), agentConfigSecretStatusSchema),
+  devices: z.record(nonEmptyStringSchema.max(128), agentConfigDeviceStatusSchema),
+})
 
 export type AgentConfigGetResponse = z.infer<typeof agentConfigGetResponseSchema>
 
@@ -73,22 +70,21 @@ export const agentConfigPutRequestSchema = z
 export type AgentConfigPutRequest = z.infer<typeof agentConfigPutRequestSchema>
 
 /** PUT 成功响应。 */
-export const agentConfigPutResponseSchema = z
-  .object({
-    rev: z.number().int().nonnegative(),
-    updatedAt: timestampSchema,
-  })
-  .strict()
+export const agentConfigPutResponseSchema = z.object({
+  rev: z.number().int().nonnegative(),
+  updatedAt: timestampSchema,
+})
 
 export type AgentConfigPutResponse = z.infer<typeof agentConfigPutResponseSchema>
 
-/** PUT 版本冲突（HTTP 409）。 */
-export const agentConfigConflictResponseSchema = z
-  .object({
-    error: z.literal('CONFLICT'),
-    rev: z.number().int().nonnegative(),
-  })
-  .strict()
+/** PUT 版本冲突（HTTP 409，符合 apiErrorResponseSchema 并附带服务端最新 rev）。 */
+export const agentConfigConflictResponseSchema = z.object({
+  error: z.object({
+    code: z.literal('CONFLICT'),
+    message: z.string(),
+  }),
+  rev: z.number().int().nonnegative(),
+})
 
 export type AgentConfigConflictResponse = z.infer<typeof agentConfigConflictResponseSchema>
 
@@ -101,17 +97,21 @@ export const agentConfigSecretPutRequestSchema = z
 
 export type AgentConfigSecretPutRequest = z.infer<typeof agentConfigSecretPutRequestSchema>
 
-export const agentConfigSecretPutResponseSchema = z
-  .object({
-    set: z.literal(true),
-    updatedAt: timestampSchema,
-  })
-  .strict()
+export const agentConfigSecretPutResponseSchema = markStrictResponseSchema(
+  z
+    .object({
+      set: z.literal(true),
+      updatedAt: timestampSchema,
+    })
+    .strict(),
+)
 
 export type AgentConfigSecretPutResponse = z.infer<typeof agentConfigSecretPutResponseSchema>
 
 /** DELETE /api/agent-config/secrets/:secretId。 */
-export const agentConfigSecretDeleteResponseSchema = z.object({ set: z.literal(false) }).strict()
+export const agentConfigSecretDeleteResponseSchema = markStrictResponseSchema(
+  z.object({ set: z.literal(false) }).strict(),
+)
 
 export type AgentConfigSecretDeleteResponse = z.infer<typeof agentConfigSecretDeleteResponseSchema>
 
@@ -140,18 +140,19 @@ export type AgentConfigSkillFileUploadRequest = z.infer<
   typeof agentConfigSkillFileUploadRequestSchema
 >
 
-export const agentConfigSkillFileUploadResponseSchema = z.object({ file: skillFileSchema }).strict()
+export const agentConfigSkillFileUploadResponseSchema = z.object({ file: skillFileSchema })
 
 export type AgentConfigSkillFileUploadResponse = z.infer<
   typeof agentConfigSkillFileUploadResponseSchema
 >
 
-/** POST /api/agent-config/model-test：省略 deviceId 时由当前节点发起，否则由该设备发起；可指定 providerId 与 protocol。 */
+/** POST /api/agent-config/model-test：省略 deviceId 时由当前节点发起，否则由该设备发起；可指定 providerId、protocol 与 probeToolContract。 */
 export const agentConfigModelTestRequestSchema = z
   .object({
     deviceId: nonEmptyStringSchema.optional(),
     providerId: nonEmptyStringSchema.max(64).optional(),
     protocol: modelProtocolSchema.optional(),
+    probeToolContract: z.boolean().optional(),
   })
   .strict()
 
@@ -196,28 +197,24 @@ export type AgentConfigSyncProviderModelsRequest = z.infer<
   typeof agentConfigSyncProviderModelsRequestSchema
 >
 
-export const agentConfigSyncProviderModelsItemSchema = z
-  .object({
-    providerId: nonEmptyStringSchema.max(64),
-    ok: z.boolean(),
-    count: z.number().int().nonnegative(),
-    models: z.array(modelEntrySchema).max(256).optional(),
-    error: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
-  })
-  .strict()
+export const agentConfigSyncProviderModelsItemSchema = z.object({
+  providerId: nonEmptyStringSchema.max(64),
+  ok: z.boolean(),
+  count: z.number().int().nonnegative(),
+  models: z.array(modelEntrySchema).max(256).optional(),
+  error: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+})
 
 export type AgentConfigSyncProviderModelsItem = z.infer<
   typeof agentConfigSyncProviderModelsItemSchema
 >
 
-export const agentConfigSyncProviderModelsResponseSchema = z
-  .object({
-    rev: z.number().int().nonnegative().optional(),
-    updatedAt: timestampSchema.optional(),
-    changed: z.boolean(),
-    results: z.array(agentConfigSyncProviderModelsItemSchema),
-  })
-  .strict()
+export const agentConfigSyncProviderModelsResponseSchema = z.object({
+  rev: z.number().int().nonnegative().optional(),
+  updatedAt: timestampSchema.optional(),
+  changed: z.boolean(),
+  results: z.array(agentConfigSyncProviderModelsItemSchema),
+})
 
 export type AgentConfigSyncProviderModelsResponse = z.infer<
   typeof agentConfigSyncProviderModelsResponseSchema

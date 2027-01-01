@@ -2,6 +2,10 @@ import type { HostAgentTaskConfirmation, HostAgentTaskDigest } from '@starhive/p
 import { describe, expect, it } from 'vitest'
 
 import {
+  formatMissionStagesToggleLabel,
+  hasMissionStagesExpandable,
+} from './missionInlineStages'
+import {
   compareTaskUrgency,
   countHostTasks,
   groupMissionTasks,
@@ -39,7 +43,7 @@ function makeTask(patch: Partial<HostAgentTaskDigest> = {}): HostAgentTaskDigest
   return {
     chatId: 't-default',
     title: '默认任务',
-    engine: 'claude',
+    engine: 'agy',
     projectPath: '/workspace/starhive',
     turnState: 'idle',
     updatedAt: '2026-12-04T06:00:00.000Z',
@@ -581,5 +585,118 @@ describe('taskDigestStatus', () => {
     expect(workspaceModeBadgeLabel('inplace')).toBe('主目录')
     expect(workspaceModeBadgeLabel('worktree')).toBe('Worktree')
     expect(workspaceModeBadgeLabel(undefined)).toBeNull()
+  })
+
+  it('waiting_trigger 语义徽标返回「等待触发」且保留在 running 分区，阶段折叠按钮文案使用真实阶段数', () => {
+    const waitingTask = makeTask({
+      chatId: 't-waiting-gate',
+      turnState: 'idle',
+      taskKind: 'orchestrator',
+      missionProgress: {
+        phase: 'waiting_trigger',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 0,
+        waitingReason: '等待 15:30 盘后时间门禁',
+        autoAdvanceEnabled: true,
+        doneStages: 0,
+        totalStages: 6,
+        runningStages: 1,
+      },
+    })
+    const status = taskPrimaryStatus(waitingTask, false)
+    expect(status).toBe('running')
+    expect(primaryBadgeLabel(waitingTask, status)).toBe('等待触发')
+    expect(partitionHostTasks([waitingTask], () => false).map(g => g.key)).toEqual(['running'])
+
+    expect(hasMissionStagesExpandable(waitingTask.missionProgress, 0)).toBe(true)
+    expect(formatMissionStagesToggleLabel(false, waitingTask.missionProgress, 0)).toBe('▸ 阶段 0/6')
+    expect(formatMissionStagesToggleLabel(true, waitingTask.missionProgress, 0)).toBe('▾ 阶段 0/6')
+    expect(
+      formatMissionStagesToggleLabel(
+        false,
+        { ...waitingTask.missionProgress!, phase: 'running', doneStages: 3, totalStages: 9 },
+        1,
+      ),
+    ).toBe('▸ 阶段 3/9')
+    expect(formatMissionStagesToggleLabel(false, undefined, 2)).toBe('▸ 2 活跃子任务')
+    expect(hasMissionStagesExpandable(undefined, 0)).toBe(false)
+  })
+
+  it('groupMissionTasks 复用 Protocol 折叠器支持跨项目双向 ownerPlanChatId 配对、missionId 兜底与智能 defaultFace', () => {
+    const planRunningMission = makeTask({
+      chatId: 'plan-run',
+      projectPath: '/repo/alpha',
+      taskIntent: 'plan',
+      turnState: 'idle',
+      updatedAt: '2026-12-16T09:00:00.000Z',
+    })
+    const missionRunning = makeTask({
+      chatId: 'miss-run',
+      projectPath: '/repo/beta',
+      taskKind: 'orchestrator',
+      ownerPlanChatId: 'plan-run',
+      missionProgress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: 0,
+        totalStages: 2,
+        runningStages: 1,
+      },
+      updatedAt: '2026-12-16T09:05:00.000Z',
+    })
+    const stageChild = makeTask({
+      chatId: 'stage-cross-proj',
+      projectPath: '/repo/beta',
+      orchestrator: {
+        deviceId: 'dev-1',
+        hostId: 'mission:miss-run',
+        parentTaskId: 'miss-run',
+        parentTaskTitle: '跨项目 Mission',
+        milestoneId: 's1',
+        boundAt: '2026-12-16T09:05:30.000Z',
+      },
+      turnState: 'running',
+      updatedAt: '2026-12-16T09:06:00.000Z',
+    })
+    const planDraftBlocked = makeTask({
+      chatId: 'plan-draft',
+      projectPath: '/repo/alpha',
+      taskIntent: 'plan',
+      managedMissionId: 'miss-draft',
+      blockedKind: 'approval',
+      blockedSummary: '等待批准方案',
+      updatedAt: '2026-12-16T09:01:00.000Z',
+    })
+    const missionDraft = makeTask({
+      chatId: 'miss-draft',
+      projectPath: '/repo/alpha',
+      taskKind: 'orchestrator',
+      missionProgress: {
+        phase: 'paused',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 0,
+        autoAdvanceEnabled: true,
+        doneStages: 0,
+        totalStages: 2,
+      },
+      updatedAt: '2026-12-16T09:02:00.000Z',
+    })
+
+    const grouped = groupMissionTasks(
+      [planRunningMission, missionRunning, stageChild, planDraftBlocked, missionDraft],
+      () => false,
+    )
+    expect(grouped.topLevelTasks.map(t => t.chatId)).toEqual(['plan-run', 'plan-draft'])
+    expect(grouped.boundMissionByPlanId.get('plan-run')?.chatId).toBe('miss-run')
+    expect(grouped.childrenByMissionId.get('plan-run')?.children.map(c => c.chatId)).toEqual([
+      'stage-cross-proj',
+    ])
+    expect(grouped.defaultFaceByPlanId.get('plan-run')).toBe('mission')
+    expect(grouped.defaultFaceByPlanId.get('plan-draft')).toBe('plan')
   })
 })

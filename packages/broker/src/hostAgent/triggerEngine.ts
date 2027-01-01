@@ -18,9 +18,10 @@ import {
   type TaskTriggerSignal, type TaskTriggerWakeEvent, type UpsertTaskTriggerContext,
   type UpsertTaskTriggerInput,
 } from './triggerHelpers.js'
+import { computeTransientRetryPlan, formatFinalFailureError, formatTransientRetryError } from './triggerRetry.js'
 import {
-  normalizeTriggerAutoChainDepth, normalizeTriggerTaintSources, TaskTriggerStore,
-  triggerInvolvesChatId, triggerWakeSecurityFields,
+  extractTriggerRemoteWhenTargets, normalizeTriggerAutoChainDepth, normalizeTriggerTaintSources,
+  TaskTriggerStore, triggerInvolvesChatId, triggerWakeSecurityFields,
 } from './triggerStore.js'
 
 export {
@@ -61,13 +62,9 @@ export class TaskTriggerEngine {
   start(): void {
     if (this.started) return
     this.started = true
-    void this.reconcileOnStart().catch(err => {
-      this.logger.warn(`taskTrigger reconcileOnStart failed: ${String(err)}`)
-    })
+    void this.reconcileOnStart().catch(err => { this.logger.warn(`taskTrigger reconcileOnStart failed: ${String(err)}`) })
     this.timer = setInterval(() => {
-      void this.tick().catch(err => {
-        this.logger.warn(`taskTrigger tick failed: ${String(err)}`)
-      })
+      void this.tick().catch(err => { this.logger.warn(`taskTrigger tick failed: ${String(err)}`) })
     }, this.tickIntervalMs)
     if (typeof this.timer.unref === 'function') this.timer.unref()
   }
@@ -140,8 +137,7 @@ export class TaskTriggerEngine {
       id: existingById?.id ?? `trg_${randomUUID().slice(0, 12)}`,
       name: input.name.trim().slice(0, 160), status: 'pending', when, then,
       createdAt: existingById?.createdAt ?? nowIso, updatedAt: nowIso,
-      ...(expiresAt !== undefined ? { expiresAt } : {}),
-      onExpire: input.onExpire ?? 'wake_bot',
+      ...(expiresAt !== undefined ? { expiresAt } : {}), onExpire: input.onExpire ?? 'wake_bot',
       ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
       ...(input.ownerChatId !== undefined ? { ownerChatId: input.ownerChatId } : {}),
       category: input.category ?? 'host',
@@ -285,19 +281,11 @@ export class TaskTriggerEngine {
     let firedCount = 0
 
     for (const item of this.deps.store.listPending()) {
-      if (item.when.kind === 'node_version') {
+      if (item.status === 'pending' && item.when.kind === 'node_version') {
         const curVer = this.deps.getNodeVersion?.(item.when.nodeId) ?? null
         if (hasNodeVersionAdvanced(item.when, curVer)) {
           if (this.consumeRateLimit(nowMs)) {
-            const prefix = formatNodeVersionWakePrefix({
-              ...(item.when.nodeId !== undefined ? { nodeId: item.when.nodeId } : {}),
-              baselineVersion: item.when.baselineVersion,
-              currentVersion: curVer,
-              ...(item.when.expectedMinVersion !== undefined
-                ? { expectedMinVersion: item.when.expectedMinVersion }
-                : {}),
-            })
-            await this.fireTrigger(item, [], prefix)
+            await this.fireTrigger(item, [], this.buildNodeVersionPrefix(item, curVer))
             firedCount += 1
           }
           continue
@@ -309,7 +297,8 @@ export class TaskTriggerEngine {
       }
       if (item.status === 'delayed' && item.delayedUntil !== undefined) {
         if (Date.parse(item.delayedUntil) <= nowMs && this.consumeRateLimit(nowMs)) {
-          await this.fireTrigger(item, item.delayedSnapshots ?? [])
+          const curVer = item.when.kind === 'node_version' ? (this.deps.getNodeVersion?.(item.when.nodeId) ?? null) : null
+          await this.fireTrigger(item, item.delayedSnapshots ?? [], this.buildNodeVersionPrefix(item, curVer))
           firedCount += 1
         }
         continue
@@ -318,8 +307,9 @@ export class TaskTriggerEngine {
         const dueMs = Date.parse(item.when.fireAt)
         if (dueMs > nowMs) continue
         const overdueSec = Math.floor((nowMs - dueMs) / 1000)
+        const skipWindowSec = Math.ceil(this.tickIntervalMs / 1000) * 2
         const shouldSkip =
-          item.when.misfirePolicy === 'skip_and_notify' ||
+          (item.when.misfirePolicy === 'skip_and_notify' && overdueSec > skipWindowSec) ||
           (item.when.misfirePolicy === 'fire_if_within_grace' && overdueSec > item.when.graceSeconds)
         if (shouldSkip) {
           this.markExpired(item, nowIso, `停机错过定时触发窗口（超期 ${overdueSec}s）`)
@@ -421,16 +411,10 @@ export class TaskTriggerEngine {
   ): Promise<void> {
     const afterDelay =
       (trigger.when.kind === 'task_event' || trigger.when.kind === 'task_barrier') &&
-      trigger.when.afterDelaySeconds !== undefined &&
-      trigger.when.afterDelaySeconds > 0
-        ? trigger.when.afterDelaySeconds
+      (trigger.when.afterDelaySeconds ?? 0) > 0
+        ? trigger.when.afterDelaySeconds!
         : 0
-    const delayMs =
-      afterDelay > 0
-        ? afterDelay * 1000
-        : this.consumeRateLimit(this.now().getTime())
-          ? 0
-          : this.tickIntervalMs
+    const delayMs = afterDelay > 0 ? afterDelay * 1000 : this.consumeRateLimit(this.now().getTime()) ? 0 : this.tickIntervalMs
     if (delayMs === 0) {
       await this.fireTrigger(trigger, snapshots)
       return
@@ -441,11 +425,8 @@ export class TaskTriggerEngine {
       if (prev.status !== 'pending') return prev
       transitioned = true
       return {
-        ...prev,
-        status: 'delayed',
-        updatedAt: nowDate.toISOString(),
-        delayedUntil: new Date(nowDate.getTime() + delayMs).toISOString(),
-        delayedSnapshots: snapshots,
+        ...prev, status: 'delayed', updatedAt: nowDate.toISOString(),
+        delayedUntil: new Date(nowDate.getTime() + delayMs).toISOString(), delayedSnapshots: snapshots,
       }
     })
     if (transitioned) this.notifyChanged()
@@ -459,11 +440,13 @@ export class TaskTriggerEngine {
     if (this.firingIds.has(trigger.id)) return
     this.firingIds.add(trigger.id)
     const nowIso = this.now().toISOString()
+    let current = trigger
     try {
       const locked = this.deps.store.update(trigger.id, prev =>
         prev.status === 'pending' || prev.status === 'delayed' ? { ...prev, status: 'firing', updatedAt: nowIso } : prev,
       )
       if (locked === null || locked.status !== 'firing') return
+      current = locked
       this.notifyChanged()
 
       const action = locked.then
@@ -510,7 +493,10 @@ export class TaskTriggerEngine {
       }
 
       const doneIso = this.now().toISOString()
-      this.deps.store.update(locked.id, prev => ({ ...prev, status: 'fired', firedAt: doneIso, updatedAt: doneIso }))
+      this.deps.store.update(locked.id, prev => {
+        const { lastError: _e, delayedUntil: _d, delayedSnapshots: _s, ...rest } = prev
+        return { ...rest, status: 'fired', firedAt: doneIso, updatedAt: doneIso }
+      })
       this.recordRun(locked, 'fired', summary, doneIso, affectedChatId)
       this.notifyChanged()
       if (notifyBot !== undefined) {
@@ -528,19 +514,45 @@ export class TaskTriggerEngine {
         })
       }
     } catch (error) {
-      const errMsg = error instanceof Error ? error.message : String(error)
-      const failIso = this.now().toISOString()
-      this.deps.store.update(trigger.id, prev => ({
-        ...prev, status: 'failed', updatedAt: failIso, lastError: errMsg.slice(0, 1000),
-      }))
-      this.recordRun(trigger, 'failed', `执行失败：${errMsg.slice(0, 300)}`, failIso, undefined, errMsg.slice(0, 1000))
+      const rawMsg = error instanceof Error ? error.message : String(error)
+      const failDate = this.now()
+      const failIso = failDate.toISOString()
+      const plan = computeTransientRetryPlan({
+        trigger: current, error, nowMs: failDate.getTime(), tickIntervalMs: this.tickIntervalMs,
+        ...(this.deps.transientRetryDelaysSec !== undefined ? { retryDelaysSec: this.deps.transientRetryDelaysSec } : {}),
+      })
+      if (plan.shouldRetry) {
+        const note = formatTransientRetryError(plan, rawMsg)
+        this.deps.store.update(current.id, prev => ({
+          ...prev, status: 'delayed', updatedAt: failIso, delayedUntil: plan.nextRetryAtIso,
+          delayedSnapshots: [...snapshots], retryCount: plan.nextRetryCount, lastError: note,
+        }))
+        this.logger.warn(`taskTrigger transient retry (${current.id}): ${note}`)
+        this.notifyChanged()
+        return
+      }
+      const errMsg = formatFinalFailureError(plan, rawMsg)
+      this.deps.store.update(current.id, prev => {
+        const { delayedUntil: _d, ...rest } = prev
+        return { ...rest, status: 'failed', updatedAt: failIso, lastError: errMsg.slice(0, 1000) }
+      })
+      this.recordRun(current, 'failed', `执行失败：${errMsg.slice(0, 300)}`, failIso, undefined, errMsg.slice(0, 1000))
       this.notifyChanged()
-      if (trigger.then.kind !== 'wake_bot' && trigger.then.kind !== 'wake_orchestrator') {
-        this.deps.publishWakeEvent(buildDirectActionFailureWakeEvent(trigger, errMsg, snapshots))
+      if (current.then.kind !== 'wake_bot' && current.then.kind !== 'wake_orchestrator') {
+        this.deps.publishWakeEvent(buildDirectActionFailureWakeEvent(current, errMsg, snapshots))
       }
     } finally {
       this.firingIds.delete(trigger.id)
     }
+  }
+
+  private buildNodeVersionPrefix(item: TaskTriggerRecord, currentVersion: string | null): string | undefined {
+    if (item.when.kind !== 'node_version') return undefined
+    return formatNodeVersionWakePrefix({
+      ...(item.when.nodeId !== undefined ? { nodeId: item.when.nodeId } : {}),
+      baselineVersion: item.when.baselineVersion, currentVersion,
+      ...(item.when.expectedMinVersion !== undefined ? { expectedMinVersion: item.when.expectedMinVersion } : {}),
+    })
   }
 
   private markExpired(item: TaskTriggerRecord, nowIso: string, reason: string): void {
@@ -575,51 +587,41 @@ export class TaskTriggerEngine {
 
   private notifyChanged(): void {
     if (this.deps.onChanged === undefined) return
-    try {
-      this.deps.onChanged(this.deps.store.list({ limit: 200 }))
-    } catch (err) {
-      this.logger.warn(`taskTrigger onChanged callback failed: ${String(err)}`)
-    }
+    try { this.deps.onChanged(this.deps.store.list({ limit: 200 })) }
+    catch (err) { this.logger.warn(`taskTrigger onChanged callback failed: ${String(err)}`) }
   }
 
   private recordRun(
-    trigger: TaskTriggerRecord,
-    outcome: 'fired' | 'failed' | 'expired' | 'cancelled',
-    summary: string,
-    at: string,
-    affectedChatId?: string,
-    error?: string,
+    trigger: TaskTriggerRecord, outcome: 'fired' | 'failed' | 'expired' | 'cancelled',
+    summary: string, at: string, affectedChatId?: string, error?: string,
   ): void {
     this.deps.store.appendRun({
-      runId: `run_${randomUUID().slice(0, 12)}`,
-      triggerId: trigger.id,
-      triggerName: trigger.name,
-      outcome,
-      at,
-      actionKind: trigger.then.kind,
-      summary,
+      runId: `run_${randomUUID().slice(0, 12)}`, triggerId: trigger.id, triggerName: trigger.name,
+      outcome, at, actionKind: trigger.then.kind, summary,
       ...(affectedChatId !== undefined ? { affectedChatId } : {}),
       ...(trigger.ownerChatId !== undefined ? { ownerChatId: trigger.ownerChatId } : {}),
       ...(trigger.category !== undefined ? { category: trigger.category } : {}),
       ...(error !== undefined ? { error } : {}),
-      chainId: trigger.chainId,
-      chainDepth: trigger.chainDepth,
+      chainId: trigger.chainId, chainDepth: trigger.chainDepth,
     })
+    if (this.deps.onRemoteTargetReleased !== undefined) {
+      for (const target of extractTriggerRemoteWhenTargets(trigger)) {
+        if (!this.deps.store.hasActiveRemoteWhenTarget(target.deviceId, target.chatId, trigger.id)) {
+          this.deps.onRemoteTargetReleased(target)
+        }
+      }
+    }
   }
 
   private consumeRateLimit(nowMs: number): boolean {
     const cutoff = nowMs - 60_000
-    while (this.fireTimestamps.length > 0 && this.fireTimestamps[0]! < cutoff) {
-      this.fireTimestamps.shift()
-    }
+    while (this.fireTimestamps.length > 0 && this.fireTimestamps[0]! < cutoff) this.fireTimestamps.shift()
     if (this.fireTimestamps.length >= this.maxFiresPerMinute) return false
     this.fireTimestamps.push(nowMs)
     return true
   }
 
-  private async fetchTaskDetail(
-    target: TaskTriggerTargetRef,
-  ): Promise<{ detail: Record<string, unknown> | null; error?: string; notFound?: boolean }> {
+  private async fetchTaskDetail(target: TaskTriggerTargetRef): Promise<{ detail: Record<string, unknown> | null; error?: string; notFound?: boolean }> {
     try {
       const detail = await this.deps.getTaskDetail(target.chatId, target.deviceId)
       this.detailWarnAt.delete(taskTriggerTargetKey(target))
@@ -627,9 +629,8 @@ export class TaskTriggerEngine {
     } catch (error) {
       const key = taskTriggerTargetKey(target)
       const nowMs = this.now().getTime()
-      const lastWarn = this.detailWarnAt.get(key) ?? 0
       const msg = formatTaskDetailPollError(error)
-      if (nowMs - lastWarn >= 300_000) {
+      if (nowMs - (this.detailWarnAt.get(key) ?? 0) >= 300_000) {
         this.detailWarnAt.set(key, nowMs)
         this.logger.warn(`taskTrigger getTaskDetail failed (${key}): ${msg}`)
       }
@@ -637,10 +638,7 @@ export class TaskTriggerEngine {
     }
   }
 
-  private async captureSnapshot(
-    target: TaskTriggerTargetRef,
-    event: TaskTriggerEvent,
-  ): Promise<TaskTriggerSourceSnapshot> {
+  private async captureSnapshot(target: TaskTriggerTargetRef, event: TaskTriggerEvent): Promise<TaskTriggerSourceSnapshot> {
     const { detail } = await this.fetchTaskDetail(target)
     if (detail !== null) return buildSnapshotFromDetail(target, event, detail)
     return { ...(target.deviceId !== undefined ? { deviceId: target.deviceId } : {}), chatId: target.chatId, title: target.chatId, event }

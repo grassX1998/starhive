@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
@@ -6,34 +6,50 @@ import {
   hostAgentTranscriptEntrySchema,
   type HostAgentScope,
   type HostAgentTranscriptEntry,
+  type ModelProtocol,
 } from '@starhive/protocol'
 
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
+import { searchTranscriptFileSnippets, type HistorySearchHit } from './historyRecall.js'
+import {
+  appendWireTurnToFile,
+  pruneWireJournalForCompressionsInFile,
+  readWireJournalFromFile,
+  writeWireJournalToFile,
+  type HostWireTurnRecord,
+} from './wireJournal.js'
 import {
   DEFAULT_HARD_BUDGET_TOKENS,
   DEFAULT_SOFT_BUDGET_TOKENS,
   DEVICE_HOST_ID,
   DEVICE_HOST_SCOPE,
   LAYER0_ARCHIVE_DIGEST_COUNT,
+  LAYER2_ARCHIVE_DIGEST_COUNT,
   MAX_ARCHIVE_DIGEST_LINES,
   defaultTitleForScope,
   durableAppendJsonLine,
   emptyCompressionStats,
   hostDirNameForId,
   hostIdForScope,
+  listLegacyProjectHostDirs,
   normalizeProjectPath,
   parseArchiveDigestRecord,
   parseCompressionSpan,
   parseHostAgentMetaRecord,
+  parseShadowSummaries,
+  parseTranscriptJsonlFile,
   projectPathHash,
   safeSliceChars,
   sanitizeTranscriptDraft,
   parseHostCacheDiagnostics,
+  readLatestAssistantTranscriptEntry,
   readTranscriptAroundSeqFromFile,
   readTranscriptEntryBySeqFromFile,
   readTranscriptRangeFromFile,
   readTranscriptSinceSeqFromFile,
   readTranscriptTailPage,
+  recordHostShadowSummaryHit,
+  resetHostCacheDiagnosticsCalibration,
   resetHostCacheDiagnosticsConsecutiveZero,
   resolveAdaptiveSoftBudgetTokens,
   updateHostCacheDiagnostics,
@@ -41,6 +57,8 @@ import {
   type CompressionSpan,
   type HostAgentMetaRecord,
   type HostCacheDiagnostics,
+  type ShadowSummaryEntry,
+  type TokenCalibrationSample,
   type TranscriptEntryDraft,
 } from './storeHelpers.js'
 
@@ -50,6 +68,7 @@ export {
   DEVICE_HOST_ID,
   DEVICE_HOST_SCOPE,
   LAYER0_ARCHIVE_DIGEST_COUNT,
+  LAYER2_ARCHIVE_DIGEST_COUNT,
   MAX_ARCHIVE_DIGEST_LINES,
   defaultTitleForScope,
   emptyCompressionStats,
@@ -111,6 +130,14 @@ export class HostAgentStore {
 
   private cacheDiagnosticsPath(hostId: string): string {
     return join(this.dirFor(hostId), 'cache-diagnostics.json')
+  }
+
+  private wireJournalPath(hostId: string): string {
+    return join(this.dirFor(hostId), 'wire-journal.jsonl')
+  }
+
+  private shadowSummariesPath(hostId: string): string {
+    return join(this.dirFor(hostId), 'shadow-summaries.json')
   }
 
   private ensureDir(hostId: string): void {
@@ -317,34 +344,22 @@ export class HostAgentStore {
     return entry
   }
 
-  private parseTranscriptFile(file: string): HostAgentTranscriptEntry[] {
-    if (!existsSync(file)) return []
-    let raw: string
-    try {
-      raw = readFileSync(file, 'utf8')
-    } catch {
-      return []
-    }
-    const entries: HostAgentTranscriptEntry[] = []
-    for (const line of raw.split('\n')) {
-      const trimmed = line.trim()
-      if (trimmed.length === 0) continue
-      try {
-        const parsed = hostAgentTranscriptEntrySchema.safeParse(JSON.parse(trimmed))
-        if (parsed.success) entries.push(parsed.data)
-      } catch {
-        // 忽略损坏单行，避免阻断恢复
-      }
-    }
-    return entries
-  }
-
   readAllTranscript(hostId: string): HostAgentTranscriptEntry[] {
-    return this.parseTranscriptFile(this.transcriptPath(hostId))
+    return parseTranscriptJsonlFile(this.transcriptPath(hostId))
   }
 
   readTranscriptEntryBySeq(hostId: string, seq: number): HostAgentTranscriptEntry | null {
     return readTranscriptEntryBySeqFromFile(this.transcriptPath(hostId), seq)
+  }
+
+  readLatestAssistantEntry(
+    hostId: string,
+    minAfterSeq = 0,
+  ): Extract<HostAgentTranscriptEntry, { kind: 'assistant' }> | null {
+    return readLatestAssistantTranscriptEntry(
+      this.transcriptPath(hostId),
+      Math.max(0, Math.floor(minAfterSeq)),
+    )
   }
 
   /** 尾部逆向读取 seq > afterSeq 的记录（用于跳过已被连续压缩段覆盖的历史原始行）。 */
@@ -379,43 +394,44 @@ export class HostAgentStore {
     return readTranscriptTailPage(file, limit, options.beforeSeq, undefined, minAfterSeq)
   }
 
-  /** 只读扫描迁移前遗留的旧项目 Host Agent transcript，供 search_history 跨历史召回。 */
-  readLegacyProjectTranscripts(projectPathFilter?: string): LegacyTranscriptArchive[] {
-    if (!existsSync(this.baseDir)) return []
-    const normFilter =
-      projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : undefined
-    const archives: LegacyTranscriptArchive[] = []
-    let names: string[]
-    try {
-      names = readdirSync(this.baseDir)
-    } catch {
-      return []
-    }
-    for (const dirName of names) {
-      if (!dirName.startsWith('project-')) continue
-      const dir = join(this.baseDir, dirName)
-      const metaFile = join(dir, 'meta.json')
-      let projectPath: string | undefined
-      let hostId = dirName
-      if (existsSync(metaFile)) {
-        try {
-          const meta = parseHostAgentMetaRecord(JSON.parse(readFileSync(metaFile, 'utf8')))
-          if (meta !== null) {
-            hostId = meta.hostId
-            if (meta.scope.kind === 'project') {
-              projectPath = normalizeProjectPath(meta.scope.projectPath)
-            }
-          }
-        } catch {
-          // 忽略损坏 meta
-        }
+  /** 逆向分块流式检索磁盘 transcript（替代同步全量 readAllTranscript，避免长会话主线程阻塞）。 */
+  searchTranscriptSnippets(
+    hostId: string,
+    query: string,
+    options?: { limit?: number; projectPath?: string; maxScannedEntries?: number },
+  ): HistorySearchHit[] {
+    return searchTranscriptFileSnippets(this.transcriptPath(hostId), query, options)
+  }
+
+  /** 只读流式扫描迁移前遗留的旧项目 Host Agent transcript，供 search_history 跨历史召回。 */
+  searchLegacyProjectTranscriptSnippets(
+    query: string,
+    limit: number,
+    projectPathFilter?: string,
+  ): Array<{ legacyProject?: string; hit: HistorySearchHit }> {
+    if (limit <= 0) return []
+    const out: Array<{ legacyProject?: string; hit: HistorySearchHit }> = []
+    for (const item of listLegacyProjectHostDirs(this.baseDir, projectPathFilter)) {
+      if (out.length >= limit) break
+      const found = searchTranscriptFileSnippets(join(item.dir, 'transcript.jsonl'), query, {
+        limit: limit - out.length,
+      })
+      for (const hit of found) {
+        out.push({ ...(item.projectPath !== undefined ? { legacyProject: item.projectPath } : {}), hit })
       }
-      if (normFilter !== undefined && projectPath !== normFilter) continue
-      const entries = this.parseTranscriptFile(join(dir, 'transcript.jsonl'))
+    }
+    return out
+  }
+
+  /** 只读扫描迁移前遗留的旧项目 Host Agent transcript。 */
+  readLegacyProjectTranscripts(projectPathFilter?: string): LegacyTranscriptArchive[] {
+    const archives: LegacyTranscriptArchive[] = []
+    for (const item of listLegacyProjectHostDirs(this.baseDir, projectPathFilter)) {
+      const entries = parseTranscriptJsonlFile(join(item.dir, 'transcript.jsonl'))
       if (entries.length > 0) {
         archives.push({
-          hostId,
-          ...(projectPath !== undefined ? { projectPath } : {}),
+          hostId: item.hostId,
+          ...(item.projectPath !== undefined ? { projectPath: item.projectPath } : {}),
           entries,
         })
       }
@@ -515,8 +531,12 @@ export class HostAgentStore {
     sample: {
       inputTokens?: number
       cacheReadTokens?: number
-      routeProtocol?: 'anthropic-messages' | 'openai-chat'
+      cacheWriteTokens?: number
+      routeProtocol?: ModelProtocol
       at: string
+      calibrationSample?: TokenCalibrationSample
+      step1CacheReadTokens?: number
+      prunedToolResults?: number
     },
   ): HostCacheDiagnostics {
     const next = updateHostCacheDiagnostics(this.readCacheDiagnostics(hostId), sample)
@@ -525,11 +545,78 @@ export class HostAgentStore {
     return next
   }
 
-  /** 清空上下文时重置连续 0 命中计数，避免旧会话的降级水位误伤新会话。 */
+  /** 清空上下文时重置连续 0 命中计数、Token 校准偏置与热窗时钟。 */
   resetCacheDiagnosticsZeroStreak(hostId: string, at: string): void {
     const next = resetHostCacheDiagnosticsConsecutiveZero(this.readCacheDiagnostics(hostId), at)
     if (next === null) return
     this.ensureDir(hostId)
     atomicWriteJsonSync(this.cacheDiagnosticsPath(hostId), next)
+  }
+
+  /** 切换模型时重置 Token 估算实测校准系数与热窗时钟。 */
+  resetTokenCalibration(hostId: string, at: string): void {
+    const next = resetHostCacheDiagnosticsCalibration(this.readCacheDiagnostics(hostId), at)
+    if (next === null) return
+    this.ensureDir(hostId)
+    atomicWriteJsonSync(this.cacheDiagnosticsPath(hostId), next)
+  }
+
+  /** 记录 Shadow Pre-Summary 原子切换命中次数（可选累计前缀对齐命中数）。 */
+  recordShadowSummaryHit(
+    hostId: string,
+    at: string,
+    hits = 1,
+    alignedHits = 0,
+  ): HostCacheDiagnostics {
+    const next = recordHostShadowSummaryHit(
+      this.readCacheDiagnostics(hostId),
+      at,
+      hits,
+      alignedHits,
+    )
+    this.ensureDir(hostId)
+    atomicWriteJsonSync(this.cacheDiagnosticsPath(hostId), next)
+    return next
+  }
+
+  readShadowSummaries(hostId: string): ShadowSummaryEntry[] {
+    const file = this.shadowSummariesPath(hostId)
+    if (!existsSync(file)) return []
+    try { return parseShadowSummaries(JSON.parse(readFileSync(file, 'utf8'))) } catch { return [] }
+  }
+
+  writeShadowSummaries(hostId: string, entries: readonly ShadowSummaryEntry[]): void {
+    this.ensureDir(hostId)
+    atomicWriteJsonSync(this.shadowSummariesPath(hostId), parseShadowSummaries(entries))
+  }
+
+  clearShadowSummaries(hostId: string): void {
+    this.writeShadowSummaries(hostId, [])
+  }
+
+  readWireJournal(hostId: string): HostWireTurnRecord[] {
+    return readWireJournalFromFile(this.wireJournalPath(hostId))
+  }
+
+  appendWireTurn(hostId: string, record: HostWireTurnRecord): void {
+    this.ensureDir(hostId)
+    appendWireTurnToFile(this.wireJournalPath(hostId), record)
+  }
+
+  pruneWireJournalForCompressions(
+    hostId: string,
+    spans: readonly CompressionSpan[],
+    activeSpanStartSeq = 0,
+  ): { removed: number; remaining: number } {
+    return pruneWireJournalForCompressionsInFile(
+      this.wireJournalPath(hostId),
+      spans,
+      activeSpanStartSeq,
+    )
+  }
+
+  clearWireJournal(hostId: string): void {
+    this.ensureDir(hostId)
+    writeWireJournalToFile(this.wireJournalPath(hostId), [])
   }
 }

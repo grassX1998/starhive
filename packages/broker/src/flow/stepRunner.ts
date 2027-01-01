@@ -11,14 +11,14 @@ import {
 import { computeDirFingerprint as defaultComputeDirFingerprint } from '../chat/storage/nonGitSnapshot.js'
 import {
   buildSanitizedGateEnv, resolveGitBaseline as defaultResolveGitBaseline, runSanitizedShellCheck,
-} from '../cron/gateRunner.js'
+} from './shellCheck.js'
 import {
   buildFindingOutputProtocol, extractFindingsWithStatus, hasFindingOutputProtocol, type ParsedScoutFinding,
 } from './findingProtocol.js'
-import { enforceFlowStepGuard } from './actionGuard.js'
+import { enforceFlowStepGuard, evaluateCommandExfilGuard } from './actionGuard.js'
 import { computeFlowFingerprint, type FlowFindingParseFailure } from './attentionGate.js'
 import { interpolateFlowTemplate } from './template.js'
-import type { FlowTrustContext } from './trustGuard.js'
+import { isUntrustedFlowContext, type FlowTrustContext } from './trustGuard.js'
 
 export { interpolateFlowTemplate }
 
@@ -218,7 +218,8 @@ export async function runFlowPreflight(
   bot: BotDefinition,
   flow: ScenarioFlow,
   signal: AbortSignal,
-): Promise<{ pass: boolean; reason: string; headSha?: string }> {
+  triggerContext?: FlowTrustContext,
+): Promise<{ pass: boolean; reason: string; headSha?: string; guardBlocks?: string[] }> {
   const preflight = flow.preflight
   if (preflight === undefined) return { pass: true, reason: '无预检配置' }
 
@@ -265,6 +266,16 @@ export async function runFlowPreflight(
       pass: true,
       reason: headSha !== undefined ? `检测到代码/目录变更（${headSha.slice(0, 12)}）` : '预检通过',
       ...(headSha !== undefined ? { headSha } : {}),
+    }
+  }
+  if (isUntrustedFlowContext(triggerContext)) {
+    const cmdCheck = evaluateCommandExfilGuard(preflight.command)
+    if (!cmdCheck.allowed) {
+      return {
+        pass: false, reason: cmdCheck.reason ?? '预检命令被安全动作护栏拦截',
+        guardBlocks: [cmdCheck.blockCode ?? 'blocked:preflight_command'],
+        ...(headSha !== undefined ? { headSha } : {}),
+      }
     }
   }
   const triggerOn = preflight.commandTriggerOn ?? 'non_zero'

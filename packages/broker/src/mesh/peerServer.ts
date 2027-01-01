@@ -6,7 +6,7 @@ import type { Duplex } from 'node:stream'
 import {
   BROKER_FEATURES,
   FEATURE_HEADER,
-  MAX_TEXT_FRAME_BYTES,
+  MAX_WS_PAYLOAD_BYTES,
   PROTOCOL_VERSION,
   decodeTerminalFrame,
   formatFeatureHeader,
@@ -26,13 +26,14 @@ import {
 } from '@starhive/protocol'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 
-import { silentLogger, type Logger } from '../log.js'
+import { KeyedLogThrottler, normalizeLogThrottleReason, silentLogger, type Logger } from '../log.js'
 import { toProtocolError } from '../rpc/router.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 import {
   attachWsHeartbeat,
   DEFAULT_PEER_PING_INTERVAL_MS,
   rawToBuffer,
+  serializeBoundedResponseFrame,
 } from '../shared/wsFrame.js'
 import { PairingHttpError } from '../workspace/pairing.js'
 import { REVOKE_PROOF_HEADER, type PeerCertClassification } from '../workspace/tls.js'
@@ -47,36 +48,28 @@ import type { DeviceRuntime, PeerSession } from './peerSession.js'
 
 /** `:8445` PeerServer 侧受限配对处理器（仅豁免 `/peer/pair/*` 的客户端证书检查）。 */
 export interface PeerPairingHandler {
-  /** 可选前置 IP 限流检查（在读取未认证请求体前执行，防止大流量 body DoS）。 */
   precheckSubmit?(remoteIp: string): void
   submit(rawBody: unknown, remoteIp: string): Promise<WorkspacePairSubmitResponse>
-  getStatus(
-    requestId: string,
-    pollToken: string | undefined,
-    remoteIp: string,
-  ): Promise<WorkspacePairStatusResponse>
+  getStatus(requestId: string, pollToken: string | undefined, remoteIp: string): Promise<WorkspacePairStatusResponse>
 }
 
-export interface PeerServerOptions {
+/** Zero-Hub 模式：基于 Workspace NS1 公钥核验或细粒度分类对端自签名证书（至少提供其一）。 */
+export type PeerServerCertVerifier =
+  | { classifyPeerCert: (cert: X509Certificate) => PeerCertClassification; verifyPeerCert?: (cert: X509Certificate) => string | undefined }
+  | { verifyPeerCert: (cert: X509Certificate) => string | undefined; classifyPeerCert?: (cert: X509Certificate) => PeerCertClassification }
+
+export type PeerServerOptions = {
   runtime: DeviceRuntime
   tls: DeviceTlsMaterial
   isRevoked: (deviceId: string) => boolean
   getSummary: () => DeviceSummary
   supportedFeatures?: () => readonly BrokerFeature[]
-  /** Zero-Hub 模式：基于 Workspace NS1 公钥核验自签名对端证书，返回已认证 deviceId。 */
-  verifyPeerCert?: (cert: X509Certificate) => string | undefined
-  /** Zero-Hub 模式：细粒度分类证书（区分已吊销附签名证明、未同步新成员 503 重试、非法证书）。 */
-  classifyPeerCert?: (cert: X509Certificate) => PeerCertClassification
-  /** Zero-Hub 模式：新 Peer 建连后回调（用于立即触发 sync.hello 握手）。 */
   onPeerConnected?: (peerDeviceId: string) => void
-  /** Zero-Hub 模式：收到对端 `workspace.sync` 帧时回调。 */
   onWorkspaceSync?: (peerDeviceId: string, message: WorkspaceSyncMessage) => void
-  /** Zero-Hub 模式：受限未认证配对入域处理器（/peer/pair/*）。 */
   pairingHandler?: PeerPairingHandler
-  /** Peer WebSocket ping/pong 探活间隔（毫秒），默认 25_000；<=0 禁用。 */
   pingIntervalMs?: number
   logger?: Logger
-}
+} & PeerServerCertVerifier
 
 export interface PeerListenResult {
   port: number
@@ -105,7 +98,7 @@ const WS_PER_MESSAGE_DEFLATE = {
 
 /**
  * 设备侧 mTLS Peer 直连服务端（默认监听 `:8445`）：
- * - 强制双向 TLS（`requestCert: true`），支持 Zero-Hub NS1 公钥直验与传统私有 CA 证书双模认证；
+ * - 强制双向 TLS（`requestCert: true`），仅接受经 Zero-Hub Workspace NS1 公钥绑定验签的对端证书；
  * - 提取并校验客户端证书身份，实时核对吊销清单；
  * - `GET /peer/info` 返回本机实时摘要与能力；
  * - `WS /ws/peer` 为每个来访 Peer 创建独立隔离的 `PeerSession` 并复用 `workspace.sync` 同步帧。
@@ -126,9 +119,15 @@ export class PeerServer {
   private readonly wss: WebSocketServer
   private readonly servers = new Map<string, HttpsServer>()
   private readonly activeConns = new Set<ActivePeerConn>()
+  private readonly logThrottler = new KeyedLogThrottler()
   private boundPort = 0
 
   constructor(options: PeerServerOptions) {
+    if (options.classifyPeerCert === undefined && options.verifyPeerCert === undefined) {
+      throw new Error(
+        'PeerServer requires classifyPeerCert or verifyPeerCert for NS1 peer certificate verification',
+      )
+    }
     this.runtime = options.runtime
     this.tls = options.tls
     this.isRevoked = options.isRevoked
@@ -144,7 +143,7 @@ export class PeerServer {
 
     this.wss = new WebSocketServer({
       noServer: true,
-      maxPayload: MAX_TEXT_FRAME_BYTES,
+      maxPayload: MAX_WS_PAYLOAD_BYTES,
       perMessageDeflate: WS_PER_MESSAGE_DEFLATE,
     })
     this.wss.on('headers', (headers, request) => {
@@ -227,12 +226,10 @@ export class PeerServer {
   /** 证书续签后热重载（不断现有 Peer 连接）。 */
   reloadTls(material: DeviceTlsMaterial): void {
     this.tls = material
-    const useCa = this.verifyPeerCert === undefined && this.classifyPeerCert === undefined
     for (const server of this.servers.values()) {
       server.setSecureContext({
         key: material.keyPem,
         cert: material.certPem,
-        ...(useCa ? { ca: material.caPem } : {}),
         minVersion: 'TLSv1.2',
       })
     }
@@ -245,15 +242,6 @@ export class PeerServer {
       if (conn.ws.readyState === WebSocket.OPEN) ids.add(conn.peerDeviceId)
     }
     return [...ids]
-  }
-
-  /** 返回指定入站 Peer 当前连接协商出的特性集合（用于跨版本 workspace.sync 兼容判断）。 */
-  getPeerFeatures(peerDeviceId: string): ReadonlySet<BrokerFeature> | undefined {
-    for (const conn of this.activeConns) {
-      if (conn.peerDeviceId !== peerDeviceId || conn.ws.readyState !== WebSocket.OPEN) continue
-      if (conn.session.negotiated.length > 0) return new Set(conn.session.negotiated)
-    }
-    return undefined
   }
 
   /** 通过入站 Peer 连接发送一条 Zero-Hub `workspace.sync` 帧。 */
@@ -301,6 +289,7 @@ export class PeerServer {
       await conn.session.close()
     }
     this.activeConns.clear()
+    this.logThrottler.clear()
     this.wss.close()
     const list = [...this.servers.values()]
     this.servers.clear()
@@ -322,11 +311,8 @@ export class PeerServer {
         {
           key: this.tls.keyPem,
           cert: this.tls.certPem,
-          ...(this.verifyPeerCert === undefined && this.classifyPeerCert === undefined
-            ? { ca: this.tls.caPem }
-            : {}),
           requestCert: true,
-          rejectUnauthorized: this.verifyPeerCert === undefined && this.classifyPeerCert === undefined,
+          rejectUnauthorized: false,
           minVersion: 'TLSv1.2',
           honorCipherOrder: true,
         },
@@ -558,13 +544,14 @@ export class PeerServer {
       stopHeartbeat: () => stopHeartbeat(),
     }
     this.activeConns.add(conn)
-    this.logger.info(`peer connected: ${peerDeviceId} (session=${session.sessionId})`)
+    const badKey = `bad-peer:${peerDeviceId}`
+    this.logThrottler.infoWhenActive(this.logger, badKey, `conn:${peerDeviceId}`, `peer connected: ${peerDeviceId} (session=${session.sessionId})`)
     this.onPeerConnected?.(peerDeviceId)
 
     const cleanup = (): void => {
       stopHeartbeat()
       if (!this.activeConns.delete(conn)) return
-      this.logger.info(`peer disconnected: ${peerDeviceId} (session=${session.sessionId})`)
+      this.logThrottler.infoWhenActive(this.logger, badKey, `disc:${peerDeviceId}`, `peer disconnected: ${peerDeviceId} (session=${session.sessionId})`)
       void session.close()
     }
     const heartbeat = attachWsHeartbeat(ws, this.pingIntervalMs, () => {
@@ -578,17 +565,17 @@ export class PeerServer {
       result: { ok: true; body: unknown } | { ok: false; error: ProtocolError },
     ): void => {
       if (ws.readyState !== WebSocket.OPEN) return
-      const frame = result.ok
-        ? { t: 'res', id, ok: true, body: result.body }
-        : { t: 'res', id, ok: false, error: result.error }
+      const serialized = serializeBoundedResponseFrame(id, result, this.logger, `peer=${peerDeviceId}`)
       try {
-        ws.send(JSON.stringify(frame))
+        ws.send(serialized)
       } catch {
         // ignore
       }
     }
 
+    let closingBadFrame = false
     ws.on('message', (data: RawData, isBinary: boolean) => {
+      if (closingBadFrame) return
       heartbeat.markAlive()
       if (isBinary) {
         const decoded = decodeTerminalFrame(rawToBuffer(data))
@@ -615,9 +602,10 @@ export class PeerServer {
           }
           return
         }
-        this.logger.warn(
-          `closing peer ${peerDeviceId} (1002 BAD_REQUEST): ${parsed.error.message}`,
-        )
+        closingBadFrame = true
+        if (this.logThrottler.mark(badKey)) this.logThrottler.touch(`conn:${peerDeviceId}`)
+        const key = `bad:${peerDeviceId}:${normalizeLogThrottleReason(parsed.error.message)}`
+        this.logThrottler.warn(this.logger, key, `closing peer ${peerDeviceId} (1002 BAD_REQUEST): ${parsed.error.message}`)
         ws.close(1002, 'BAD_REQUEST')
         return
       }

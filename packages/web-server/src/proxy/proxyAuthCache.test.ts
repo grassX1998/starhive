@@ -9,7 +9,7 @@ import {
   type AdminAuthVerifier,
   type DeviceSummary,
   type ProxyIssueUpstreamAuthResponse,
-  type WebProxyTarget,
+  type WebProxyTargetInput,
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket, WebSocketServer } from 'ws'
@@ -101,8 +101,6 @@ function makeRouter(opts?: {
     selfDeviceId: opts?.selfDeviceId ?? 'dev-local',
     isOnline: id => onlineIds.has(id),
     hasCap: () => false,
-    hasFeature: () => true,
-    hasEnginesV2: () => false,
     currentGen: () => 1,
     getSummary: id => summaries.find(s => s.deviceId === id),
     listSummaries: () => summaries,
@@ -393,7 +391,7 @@ describe('ProxyAuthCache & DSH auto-auth end-to-end', () => {
       onRequest: rpcSpy as unknown as PeerRouter['request'],
     })
     const uiHub = new MeshUiHub({ router, logger: silentLogger })
-    const targets: WebProxyTarget[] = [
+    const targets: WebProxyTargetInput[] = [
       { id: 'dsh-auto', label: 'DSH Auto', kind: 'dsh', targetUrl: upstream.url, healthPath: '/' },
       {
         id: 'dsh-manual',
@@ -441,8 +439,27 @@ describe('ProxyAuthCache & DSH auto-auth end-to-end', () => {
       await fetch(`${base}/api/proxy/targets`, { headers: { cookie: sessionCookie } })
     ).json()) as { targets: Array<Record<string, unknown>> }
     expect(listBody.targets).toEqual([
-      { id: 'dsh-auto', label: 'DSH Auto', kind: 'dsh', mountPath: '/proxy/dsh-auto/', autoAuth: true },
-      { id: 'dsh-manual', label: 'DSH Manual', kind: 'dsh', mountPath: '/proxy/dsh-manual/' },
+      {
+        id: 'dsh-auto',
+        label: 'DSH Auto',
+        kind: 'dsh',
+        mountPath: '/proxy/dsh-auto/',
+        autoAuth: true,
+        order: 0,
+        embedMode: 'iframe',
+        source: 'local',
+        resolved: true,
+      },
+      {
+        id: 'dsh-manual',
+        label: 'DSH Manual',
+        kind: 'dsh',
+        mountPath: '/proxy/dsh-manual/',
+        order: 0,
+        embedMode: 'iframe',
+        source: 'local',
+        resolved: true,
+      },
     ])
 
     // 3. Health 探活自动免密绿灯

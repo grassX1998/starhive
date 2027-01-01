@@ -1,5 +1,8 @@
 import {
   MAX_CHAT_TEXT_CHARS,
+  isExplicitBgToolCall,
+  isInteractiveQuestionToolName,
+  isSubagentToolCall,
   type ChatAttachment,
   type ChatBlobRef,
   type ChatCatalogMcp,
@@ -10,7 +13,7 @@ import {
 } from '@starhive/protocol'
 
 import type { Logger } from '../../log.js'
-import type { AdapterApprovalEvent } from '../approvals.js'
+import { buildFailedToolEvent, type AdapterApprovalEvent } from '../approvals.js'
 import type { AdapterCatalog, AdapterEvent, EngineAdapter, EngineRuntime } from '../contracts.js'
 import {
   chatPaths,
@@ -358,9 +361,36 @@ export class HostAdapterEventHandler {
       case 'plan_file_hint':
         await this.handlePlanFileHint(event.path)
         return
-      case 'turn_finished':
+      case 'turn_finished': {
         await this.offloader.flushAllActiveReasoning()
         this.offloader.clearToolInputCache()
+        const state = this.ctx.getState()
+        if (state !== null && state.runningTools.size > 0) {
+          for (const tool of [...state.runningTools.values()]) {
+            if (
+              tool.parentId !== undefined ||
+              isInteractiveQuestionToolName(tool.name) ||
+              isSubagentToolCall(tool) ||
+              isExplicitBgToolCall(tool)
+            ) {
+              continue
+            }
+            this.ctx.logger.warn(
+              JSON.stringify({
+                event: 'sync_tool_lingering_at_turn_finish',
+                chatId: this.ctx.chatId,
+                turnId: event.turnId,
+                turnState: event.state,
+                toolId: tool.id,
+                toolName: tool.name,
+                toolStatus: tool.status,
+              }),
+            )
+            await this.ctx.record(
+              buildFailedToolEvent(tool, '轮次已结束，同步工具未收到完成回执（宿主自动收口）'),
+            )
+          }
+        }
         await this.ctx.record({
           type: 'turn_state',
           state: event.state === 'interrupted' ? 'interrupted' : 'idle',
@@ -370,6 +400,7 @@ export class HostAdapterEventHandler {
         this.ctx.schedulePlanScan?.()
         await this.ctx.runInWriteBarrier(() => this.ctx.maybeCompact())
         return
+      }
       case 'error':
         await this.ctx.record({ type: 'error', kind: event.kind, message: event.message })
         return
@@ -397,7 +428,7 @@ export class HostAdapterEventHandler {
     this.ctx.notifyMetaChanged?.()
   }
 
-  /** 引擎原生计划文件写入提示（Claude Plan 模式等）：持久化到 meta.planFiles 并触发扫描。 */
+  /** 引擎原生计划文件写入提示：持久化到 meta.planFiles 并触发扫描。 */
   private async handlePlanFileHint(filePath: string): Promise<void> {
     const meta = this.ctx.getMeta()
     const trimmed = filePath.trim()

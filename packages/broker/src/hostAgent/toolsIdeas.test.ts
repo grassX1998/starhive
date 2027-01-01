@@ -78,7 +78,6 @@ function makeFixture(opts: {
     answerDecision: vi.fn(),
     resumeTaskDelivery: vi.fn(),
     setTaskConfirmationState: vi.fn(),
-    listCrons: vi.fn(() => ({ jobs: [], recentRuns: [] })),
     compressHistory: vi.fn(() => ({ spans: 1 })),
     eventAutonomy,
     ideas: createHostIdeasBridge({ store, botId, now: nowMs }),

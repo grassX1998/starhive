@@ -11,6 +11,7 @@ import {
 } from '@starhive/protocol'
 
 import { generateDeviceIdentity, signCanonical, type DeviceIdentity } from './crypto.js'
+import { WorkspaceRuntime } from './runtime.js'
 import { WorkspaceStore, WorkspaceStoreError } from './store.js'
 import { WorkspaceSyncEngine, type SyncTransport } from './syncEngine.js'
 
@@ -27,7 +28,6 @@ class SimulatedMeshNetwork {
   readonly kicked: Array<{ by: string; target: string; reason: string }> = []
   readonly rejected: Array<{ node: string; from: string; reasons: readonly string[] }> = []
   readonly snapshotResets: Array<{ node: string; from: string }> = []
-  readonly peerFeatures = new Map<string, ReadonlySet<string>>()
   dropFilter: ((from: string, to: string, msg: WorkspaceSyncMessage) => boolean) | null = null
   totalMessagesDelivered = 0
 
@@ -44,7 +44,6 @@ class SimulatedMeshNetwork {
         this.kicked.push({ by: id, target: peerId, reason })
         this.disconnect(id, peerId)
       },
-      getPeerFeatures: peerId => this.peerFeatures.get(peerId),
     }
     const engine = new WorkspaceSyncEngine({
       store,
@@ -150,14 +149,14 @@ async function createBaseCluster(): Promise<TestCluster> {
     deviceId: gluId.deviceId,
     signPubKey: gluId.sign.pubKey,
     boxPubKey: gluId.box.pubKey,
-    role: 'untrusted',
+    role: 'member',
     label: 'hub-node',
   })
   mbaStore.approveDevice({
     deviceId: resId.deviceId,
     signPubKey: resId.sign.pubKey,
     boxPubKey: resId.box.pubKey,
-    role: 'untrusted',
+    role: 'member',
     label: 'gpu-node',
   })
 
@@ -181,7 +180,7 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       deviceId: mba2Id.deviceId,
       signPubKey: mba2Id.sign.pubKey,
       boxPubKey: mba2Id.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'MacBook Pro',
     })
     await mba.broadcastLocalDelta(approveDelta)
@@ -231,7 +230,7 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       deviceId: mba2Id.deviceId,
       signPubKey: mba2Id.sign.pubKey,
       boxPubKey: mba2Id.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'MacBook Pro',
     })
     const mba2 = net.register(
@@ -393,7 +392,7 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       deviceId: wslId.deviceId,
       signPubKey: wslId.sign.pubKey,
       boxPubKey: wslId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'dev-workstation',
       grantSecretKeys: ['anthropic'],
     })
@@ -420,7 +419,7 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       deviceId: subId.deviceId,
       signPubKey: subId.sign.pubKey,
       boxPubKey: subId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'Secondary Mac',
     })
     const { delta: secDelta } = mba.store.putSecret('openai', 'sk-openai-v1')
@@ -482,12 +481,12 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       deviceId: mba2Id.deviceId,
       signPubKey: mba2Id.sign.pubKey,
       boxPubKey: mba2Id.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'Bad Clock Mac',
     })
     await mba.broadcastLocalDelta(approveDelta)
     await net.drain()
-    expect(glu.store.isTrusted(mba2Id.deviceId)).toBe(true)
+    expect(glu.store.isMember(mba2Id.deviceId)).toBe(true)
 
     const badClockStore = new WorkspaceStore({
       identity: mba2Id,
@@ -581,7 +580,7 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       deviceId: wslId.deviceId,
       signPubKey: wslId.sign.pubKey,
       boxPubKey: wslId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'WSL',
     })
     await mba.broadcastLocalDelta(addWsl)
@@ -729,14 +728,14 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       deviceId: fastId.deviceId,
       signPubKey: fastId.sign.pubKey,
       boxPubKey: fastId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'Fast Trusted',
     })
     rootStore.approveDevice({
       deviceId: doomedId.deviceId,
       signPubKey: doomedId.sign.pubKey,
       boxPubKey: doomedId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'Doomed Trusted',
     })
 
@@ -772,155 +771,6 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
     expect(fastStore.getConfigValue('shared.cfg')).toEqual({ from: 'root-epoch2' })
     expect(rootStore.getConfigValue('shared.cfg')).toEqual({ from: 'root-epoch2' })
     expect(fastStore.getDigests()).toEqual(rootStore.getDigests())
-
-    // 再次验证混合滚动升级（对端为不带 epochs 的旧节点）：通过 supersededDelta 仍能收敛且不向旧节点发 epochs
-    const legacySent: WorkspaceSyncMessage[] = []
-    const rootSeenFromLegacy: WorkspaceSyncMessage[] = []
-    const legacyNode = new WorkspaceSyncEngine({
-      store: new WorkspaceStore({
-        identity: fastId,
-        snapshot: initialSnap,
-        now: () => fastClock,
-      }),
-      transport: {
-        listOnlinePeers: () => [rootId.deviceId],
-        send: (_peerId, msg) => {
-          // 模拟旧版节点：剥离 keyIndexRes.epochs
-          if (msg.type === 'sync.keyIndexRes') {
-            const { epochs: _dropped, ...legacyMsg } = msg
-            rootSeenFromLegacy.push(legacyMsg)
-            return
-          }
-          rootSeenFromLegacy.push(msg)
-        },
-        disconnectPeer: () => {},
-      },
-    })
-    // 在 legacyNode 写入快时钟 epoch=1 条目
-    legacyNode.store.putConfig('shared.cfg', { from: 'legacy-fast-epoch1' })
-
-    const rootCompat = new WorkspaceSyncEngine({
-      store: new WorkspaceStore({
-        identity: rootId,
-        snapshot: rootStore.getSnapshot(),
-        now: () => rootClock,
-      }),
-      transport: {
-        listOnlinePeers: () => [fastId.deviceId],
-        send: (_peerId, msg) => {
-          legacySent.push(msg)
-        },
-        disconnectPeer: () => {},
-      },
-    })
-
-    // 模拟双向投递（首轮收敛 NS1 并识别 legacy 对端，次轮反熵收敛 NS2 并通过 supersededDelta 打破脑裂）
-    const pumpLegacy = async (): Promise<void> => {
-      for (
-        let round = 0;
-        round < 20 && (legacySent.length > 0 || rootSeenFromLegacy.length > 0);
-        round += 1
-      ) {
-        while (legacySent.length > 0) {
-          const msg = legacySent.shift()!
-          if (msg.type === 'sync.keyIndexRes' && msg.epochs !== undefined) continue
-          await legacyNode.handleMessage(rootId.deviceId, msg)
-        }
-        while (rootSeenFromLegacy.length > 0) {
-          const msg = rootSeenFromLegacy.shift()!
-          await rootCompat.handleMessage(fastId.deviceId, msg)
-        }
-      }
-    }
-    await rootCompat.onPeerConnected(fastId.deviceId)
-    await legacyNode.onPeerConnected(rootId.deviceId)
-    await pumpLegacy()
-    expect(legacyNode.store.configEpoch).toBe(2)
-
-    await rootCompat.runAntiEntropyRound()
-    await pumpLegacy()
-    expect(legacyNode.store.getConfigValue('shared.cfg')).toEqual({ from: 'root-epoch2' })
-    expect(legacyNode.store.getDigests()).toEqual(rootCompat.store.getDigests())
-
-    // 一旦 rootCompat 记住了 legacy 对端，后续回应 keyIndexReq 时不再附加 epochs
-    legacySent.length = 0
-    await rootCompat.handleMessage(fastId.deviceId, {
-      type: 'sync.keyIndexReq',
-      workspaceId: rootCompat.store.workspaceId,
-      namespace: 'ns2',
-    })
-    expect(legacySent).toHaveLength(1)
-    expect(legacySent[0]?.type).toBe('sync.keyIndexRes')
-    if (legacySent[0]?.type === 'sync.keyIndexRes') {
-      expect(legacySent[0].epochs).toBeUndefined()
-    }
-  })
-
-  it('13. 跨版本向后兼容：向未声明 tasks.v2 的旧版 0.39.0 节点同步时自动过滤含 tasks.v2 的 NS4，不中断 NS2 同步', async () => {
-    const { net, nowMs, mba, glu, res } = await createBaseCluster()
-    const legacyFeatures = new Set(['mesh.v1', 'workspace.v1', 'tasks.v1'])
-    const modernFeatures = new Set(['mesh.v1', 'workspace.v1', 'tasks.v1', 'tasks.v2'])
-    net.peerFeatures.set(res.store.identity.deviceId, legacyFeatures)
-    net.peerFeatures.set(glu.store.identity.deviceId, modernFeatures)
-
-    const sentToLegacy: WorkspaceSyncMessage[] = []
-    net.dropFilter = (_from, to, msg) => {
-      if (to === res.store.identity.deviceId) sentToLegacy.push(structuredClone(msg))
-      return false
-    }
-
-    // 新节点写入带 tasks.v2 的 NS4 presence，旧节点写入仅含旧特性的 NS4 presence
-    nowMs.value += 1_000
-    const { delta: mbaNs4 } = mba.store.updateSelfPresence({
-      peerPort: 8445,
-      hostname: 'mba-0.40',
-      os: 'darwin',
-      arch: 'arm64',
-      version: '0.40.1',
-      webEnabled: true,
-      features: ['mesh.v1', 'workspace.v1', 'tasks.v1', 'tasks.v2'],
-      caps: ['fs'],
-    })
-    await mba.broadcastLocalDelta(mbaNs4)
-    const { delta: cfgDelta } = mba.store.putConfig('release.auto_update', {
-      gateway: false,
-      devices: { [res.store.identity.deviceId]: true },
-    })
-    await mba.broadcastLocalDelta(cfgDelta)
-    await net.drain()
-
-    // 反熵全量对账与显式 getEntriesReq / snapshotReq 都不向旧端发送含 tasks.v2 的 NS4
-    await net.handshakePair(mba.store.identity.deviceId, res.store.identity.deviceId)
-    await mba.handleMessage(res.store.identity.deviceId, {
-      type: 'sync.getEntriesReq',
-      workspaceId: mba.store.workspaceId,
-      namespace: 'ns4',
-      keys: [mba.store.identity.deviceId],
-    })
-    await mba.handleMessage(res.store.identity.deviceId, {
-      type: 'sync.snapshotReq',
-      workspaceId: mba.store.workspaceId,
-    })
-    await net.drain()
-
-    for (const msg of sentToLegacy) {
-      if (msg.type === 'sync.delta' || msg.type === 'sync.getEntriesRes') {
-        for (const item of msg.delta.ns4 ?? []) {
-          expect(item.data.features).not.toContain('tasks.v2')
-        }
-      } else if (msg.type === 'sync.snapshotRes') {
-        for (const item of Object.values(msg.snapshot.ns4)) {
-          expect(item.data.features).not.toContain('tasks.v2')
-        }
-      }
-    }
-
-    // 新节点 glu 正常收到带 tasks.v2 的 NS4；旧节点 res 正常收到 NS2 自动更新配置
-    expect(glu.store.getSnapshot().ns4[mba.store.identity.deviceId]?.data.features).toContain('tasks.v2')
-    expect(res.store.getConfigValue('release.auto_update')).toEqual({
-      gateway: false,
-      devices: { [res.store.identity.deviceId]: true },
-    })
   })
 
   it('14. 安全对抗：拒绝未请求/超时的 sync.snapshotRes，并拦截旧快照吊销复活与 epoch/gcFloor/webAuth 倒退', async () => {
@@ -1042,7 +892,7 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       deviceId: subTrustedId.deviceId,
       signPubKey: subTrustedId.sign.pubKey,
       boxPubKey: subTrustedId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'Sub Trusted',
     })
     nowMs.value += 1_000
@@ -1066,5 +916,118 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
     const mbaDigestAfterGc = mba.store.getDigests()
     expect(() => mba.store.applySnapshotReset(snapBeforeGc)).toThrow(/gcFloor rollback/i)
     expect(mba.store.getDigests()).toEqual(mbaDigestAfterGc)
+  })
+
+  it('15. NS4 Presence 启动空推自愈、NS1 摘要不等不饿死、已吊销节点严格拒收与 schema/runtime 节流告警', async () => {
+    const { net, nowMs, mba, glu, res } = await createBaseCluster()
+
+    // ① 启动空推自愈 + NS1 摘要不等不饿死：
+    //    glu 离线状态下更新本机自签名 NS4（0.198.5，发往 0 在线节点）；
+    //    同时 mba 在 NS1 上新增一名成员导致 mba/glu 的 NS1 摘要不等，且拦截 NS1 keyIndexReq 模拟 NS1 暂未收敛。
+    net.setOffline(glu.store.identity.deviceId)
+    nowMs.value += 1_000
+    const { delta: gluNs4Delta } = glu.store.updateSelfPresence({
+      peerPort: 8445,
+      hostname: 'hub-node',
+      os: 'linux',
+      arch: 'x64',
+      version: '0.198.5',
+      webEnabled: true,
+      features: ['mesh.v1', 'workspace.v1'],
+      caps: ['fs', 'git'],
+    })
+    await glu.broadcastLocalDelta(gluNs4Delta) // 发往 0 在线节点
+
+    const extraId = generateDeviceIdentity('dev_extra_ns1_diff')
+    mba.store.approveDevice({
+      deviceId: extraId.deviceId,
+      signPubKey: extraId.sign.pubKey,
+      boxPubKey: extraId.box.pubKey,
+      role: 'member',
+      label: 'extra-node',
+    })
+    expect(mba.store.getDigests().ns1).not.toBe(glu.store.getDigests().ns1)
+
+    // 阻止 NS1 反熵对账，验证 onPeerConnected 主动补推的 sync.delta({ ns4: [selfPresence] }) 仍直接经 verifyPeerPresence 收敛
+    net.dropFilter = (_from, _to, msg) => msg.type === 'sync.keyIndexReq' && msg.namespace === 'ns1'
+    await net.handshakePair(glu.store.identity.deviceId, mba.store.identity.deviceId)
+    net.dropFilter = null
+    expect(mba.store.getPeerPresence(glu.store.identity.deviceId)?.data.version).toBe('0.198.5')
+
+    // ② 安全红线：已吊销设备 res 主动推送自签名 NS4 必须被 verifyPeerPresence 严格拒绝
+    nowMs.value += 1_000
+    res.store.updateSelfPresence({
+      peerPort: 8445,
+      hostname: 'gpu-node',
+      os: 'linux',
+      arch: 'x64',
+      version: '0.199.0',
+      webEnabled: false,
+      features: ['mesh.v1', 'workspace.v1'],
+      caps: ['fs'],
+    })
+    const revokedPresence = res.store.getPeerPresence(res.store.identity.deviceId)!
+    mba.store.revokeDevice({ deviceId: res.store.identity.deviceId, reason: 'revoked_test' })
+    await mba.handleMessage(glu.store.identity.deviceId, {
+      type: 'sync.delta',
+      workspaceId: mba.store.workspaceId,
+      delta: { ns4: [revokedPresence] },
+    })
+    expect(mba.store.getPeerPresence(res.store.identity.deviceId)?.data.version).not.toBe('0.199.0')
+    expect(
+      net.rejected.some(
+        r =>
+          r.node === mba.store.identity.deviceId &&
+          r.reasons.includes(`ns4:${res.store.identity.deviceId}:invalid_sig`),
+      ),
+    ).toBe(true)
+
+    // ③ schema 校验失败上报 onRejected（不再静默丢帧）
+    await mba.handleMessage(glu.store.identity.deviceId, { type: 'sync.unknown_bad_frame', broken: true })
+    expect(
+      net.rejected.some(
+        r =>
+          r.node === mba.store.identity.deviceId &&
+          r.from === glu.store.identity.deviceId &&
+          r.reasons.includes('sync_frame:invalid_schema'),
+      ),
+    ).toBe(true)
+
+    // ④ WorkspaceRuntime 绑定 onRejected 至 KeyedLogThrottler + logger.warn（同因节流不刷屏，新因立即告警）
+    const tempDir = mkdtempSync(join(tmpdir(), 'starhive-ws-reject-warn-'))
+    try {
+      const warns: string[] = []
+      const runtime = WorkspaceRuntime.importSnapshot({
+        root: tempDir,
+        identity: mba.store.identity,
+        snapshot: mba.store.getSnapshot(),
+        logger: {
+          debug: () => undefined,
+          info: () => undefined,
+          warn: msg => warns.push(msg),
+          error: () => undefined,
+        },
+        now: () => nowMs.value,
+      })
+      try {
+        // 连续 3 次同类坏帧只输出 1 条节流 warn
+        for (let i = 0; i < 3; i += 1) {
+          await runtime.syncEngine.handleMessage(glu.store.identity.deviceId, { bad: i })
+        }
+        expect(warns.filter(m => m.includes('sync_frame:invalid_schema'))).toHaveLength(1)
+
+        // 换一种拒收原因（已吊销 NS4 invalid_sig）立即透出第二条 warn
+        await runtime.syncEngine.handleMessage(glu.store.identity.deviceId, {
+          type: 'sync.delta',
+          workspaceId: runtime.workspaceId,
+          delta: { ns4: [revokedPresence] },
+        })
+        expect(warns.filter(m => m.includes(`ns4:${res.store.identity.deviceId}:invalid_sig`))).toHaveLength(1)
+      } finally {
+        runtime.close()
+      }
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true })
+    }
   })
 })

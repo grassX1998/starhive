@@ -13,6 +13,7 @@ import { expect, vi } from 'vitest'
 
 import { App } from '../App'
 import type { ApiClient } from '../api/client'
+import type { GatewayWorkspaceInfo } from '../api/types'
 import { ProjectsApi } from '../api/projects'
 import { ApiTransport } from '../api/transport'
 import type { SocketLike } from '../conn/types'
@@ -180,8 +181,9 @@ export interface FakeApiOptions {
   artifacts?: ArtifactInfo[]
   config?: ConfigResponse
   gatewayVersion?: string
-  gatewayUpdate?: string | null
   gatewayTls?: { caFingerprint: string; serverPin: string; caUrl: string }
+  /** 默认按 Zero-Hub 注入 root 可写工作区；传 `null` 可模拟未就绪/降级缺 `workspace` 场景。 */
+  gatewayWorkspace?: GatewayWorkspaceInfo | null
   installCommand?: string
   githubReleases?: import('@starhive/protocol').GitHubReleasesResponse
 }
@@ -197,7 +199,15 @@ export function createFakeApi(options: FakeApiOptions = {}) {
   )
   let config = options.config ?? makeConfig()
   const gatewayVersion = options.gatewayVersion ?? '0.1.1'
-  const gatewayUpdate = options.gatewayUpdate === undefined ? '0.1.2' : options.gatewayUpdate
+  const gatewayWorkspace: GatewayWorkspaceInfo | undefined =
+    options.gatewayWorkspace === null
+      ? undefined
+      : (options.gatewayWorkspace ?? {
+          workspaceId: 'ws-test',
+          deviceId: devices[0]?.deviceId ?? 'd-1',
+          role: 'root',
+          canWrite: true,
+        })
 
   let githubState: import('@starhive/protocol').GitHubReleasesResponse = options.githubReleases ?? {
     source: {
@@ -211,7 +221,6 @@ export function createFakeApi(options: FakeApiOptions = {}) {
     syncing: false,
     releases: [],
     autoUpdate: {
-      gateway: false,
       devices: Object.fromEntries(devices.map(d => [d.deviceId, false])),
     },
   }
@@ -225,8 +234,8 @@ export function createFakeApi(options: FakeApiOptions = {}) {
       version: gatewayVersion,
       protocol: 1,
       startedAt: iso(-3600_000),
-      ...(gatewayUpdate === null ? {} : { updateAvailable: { version: gatewayUpdate } }),
       ...(options.gatewayTls === undefined ? {} : { tls: options.gatewayTls }),
+      ...(gatewayWorkspace === undefined ? {} : { workspace: gatewayWorkspace }),
     })),
     listUpdates: vi.fn(async () => ({ updates: options.updates ?? [] })),
     listArtifacts: vi.fn(async () => ({ artifacts: options.artifacts ?? [] })),
@@ -283,13 +292,9 @@ export function createFakeApi(options: FakeApiOptions = {}) {
     setAutoUpdate: vi.fn(async (target: string, enabled: boolean) => {
       githubState = {
         ...githubState,
-        autoUpdate:
-          target === 'gateway'
-            ? { ...githubState.autoUpdate, gateway: enabled }
-            : {
-                ...githubState.autoUpdate,
-                devices: { ...githubState.autoUpdate.devices, [target]: enabled },
-              },
+        autoUpdate: {
+          devices: { ...githubState.autoUpdate.devices, [target]: enabled },
+        },
       }
       return { autoUpdate: githubState.autoUpdate }
     }),

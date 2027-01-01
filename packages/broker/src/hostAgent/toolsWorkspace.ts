@@ -32,17 +32,16 @@ export function buildWorkspaceControlTools(
   if (backend.mergeTaskLocal !== undefined) {
     tools.push({
       name: 'merge_task_local',
-      description: '将纯本地 Git Task 分支本地合并回基准分支（默认 ff-only）。',
+      description: 'Merge local Git task branch (default ff-only).',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
           strategy: { type: 'string', enum: ['ff-only', 'merge', 'squash'] },
           autoArchive: { type: 'boolean' },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
@@ -65,7 +64,7 @@ export function buildWorkspaceControlTools(
           ...(input.autoArchive === true ? { autoArchive: true } : {}),
         })
         return {
-          text: JSON.stringify(res, null, 2),
+          text: JSON.stringify(res),
           ...(res.merged === false && res.reason === 'policy_denied' ? { isError: true } : {}),
         }
       },
@@ -75,17 +74,16 @@ export function buildWorkspaceControlTools(
   if (backend.getTaskDiff !== undefined) {
     tools.push({
       name: 'get_task_diff',
-      description: '获取指定任务（Git 或非 Git inplace/copy）相对基线的统一变更文件与 Diff。',
+      description: 'Get task diff vs base.',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
-          baseRef: { type: 'string', description: '可选：Git 基准引用（非 Git 忽略）' },
-          maxChars: { type: 'number', description: '可选：返回补丁最大字符数' },
+          baseRef: { type: 'string' },
+          maxChars: { type: 'number' },
         },
-        additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
@@ -102,7 +100,7 @@ export function buildWorkspaceControlTools(
           ...(baseRef !== undefined ? { baseRef } : {}),
           ...(maxChars !== undefined ? { maxChars } : {}),
         })
-        return { text: JSON.stringify(res, null, 2) }
+        return { text: JSON.stringify(res) }
       },
     })
   }
@@ -110,18 +108,17 @@ export function buildWorkspaceControlTools(
   if (backend.applyTaskCopy !== undefined) {
     tools.push({
       name: 'apply_task_copy',
-      description: '将非 Git 副本隔离（copy）Task 的变更三方比对后回写至主项目目录。',
+      description: 'Apply copy task changes to main dir.',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
-          overwriteConflicts: { type: 'boolean', description: '是否覆盖三方冲突（仅 user Turn 允许）' },
-          paths: { type: 'array', items: { type: 'string' }, description: '可选：仅回写指定相对路径列表' },
-          autoArchive: { type: 'boolean', description: '回写成功后是否自动安全归档' },
+          overwriteConflicts: { type: 'boolean' },
+          paths: { type: 'array', items: { type: 'string' } },
+          autoArchive: { type: 'boolean' },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
@@ -145,7 +142,7 @@ export function buildWorkspaceControlTools(
           res.applied === false &&
           (res.blockedReason === 'policy_denied' || res.blockedReason === 'high_risk_paths')
         return {
-          text: JSON.stringify(res, null, 2),
+          text: JSON.stringify(res),
           ...(blocked ? { isError: true } : {}),
         }
       },
@@ -155,16 +152,15 @@ export function buildWorkspaceControlTools(
   if (backend.rollbackTaskChanges !== undefined) {
     tools.push({
       name: 'rollback_task_changes',
-      description: '按基线快照回滚非 Git 原地（inplace）Task 的全部或指定文件改动（含自动回收后 24h 内备份）。',
+      description: 'Rollback inplace task changes (24h backup).',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
-          paths: { type: 'array', items: { type: 'string' }, description: '可选：仅回滚指定相对路径列表' },
+          paths: { type: 'array', items: { type: 'string' } },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -184,7 +180,7 @@ export function buildWorkspaceControlTools(
         })
         const isDenied = 'reason' in res && res.reason === 'policy_denied'
         return {
-          text: JSON.stringify(res, null, 2),
+          text: JSON.stringify(res),
           ...(isDenied ? { isError: true } : {}),
         }
       },

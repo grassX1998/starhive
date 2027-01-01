@@ -2,6 +2,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { arch as osArch, hostname as osHostname, platform as osPlatform } from 'node:os'
 
 import {
+  WORKSPACE_BOTS_REGISTRY_KEY,
   workspaceSnapshotSchema,
   type ClientMode,
   type DesktopPairingState,
@@ -33,7 +34,7 @@ import {
   probeEndpointReachability,
   submitPairRequestToPeer,
 } from '../workspace/pairClient.js'
-import { decodePairingToken } from '../workspace/pairing.js'
+import { collectPairingEndpoints, decodePairingToken } from '../workspace/pairing.js'
 import { WorkspaceRuntime, workspaceSnapshotPath } from '../workspace/runtime.js'
 import { ClientOnlyPeerRouter } from './clientOnlyRouter.js'
 import type { MtlsPeerPool } from './peerPool.js'
@@ -123,6 +124,12 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
       workspace !== null
         ? new WorkspaceBotRegistryService(workspace).listBots({ includeArchived: false })
         : [],
+    setBotDefaultEngine: async (botId, defaultEngine) => {
+      if (workspace === null) {
+        throw new BrokerRequestError('CONFLICT', 'workspace not paired')
+      }
+      return new WorkspaceBotRegistryService(workspace).setDefaultEngine(botId, defaultEngine)
+    },
     logger,
   })
 
@@ -167,7 +174,10 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
 
   const callbacks = {
     onDeviceChanged: (summary: DeviceSummary) => uiHub.deviceStatus(summary),
-    onPeerDisconnected: (deviceId: string, gen: number) => uiHub.peerDisconnected(deviceId, gen),
+    onPeerDisconnected: (deviceId: string, gen: number) => {
+      router.clearPeerExecs(deviceId)
+      uiHub.peerDisconnected(deviceId, gen)
+    },
     onExecOutput: (deviceId: string, body: Parameters<MeshUiHub['execOutput']>[1]) =>
       uiHub.execOutput(deviceId, body),
     onExecExit: (deviceId: string, body: Parameters<MeshUiHub['execExit']>[1]) => {
@@ -188,6 +198,15 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
       deviceId: string,
       body: { engines: Parameters<MeshUiHub['enginesStatus']>[1] },
     ) => uiHub.enginesStatus(deviceId, body.engines),
+    onAgentConfigApplied: (
+      deviceId: string,
+      body: import('@starhive/protocol').BrokerEvtBody<'agentConfig.applied'>,
+    ) =>
+      uiHub.agentConfigDeviceStatus(
+        body.ok
+          ? { deviceId, appliedRev: body.rev }
+          : { deviceId, pendingRev: body.rev, error: body.error },
+      ),
     onProjectsChanged: (
       deviceId: string,
       body: { projects: readonly { path: string; addedAt: string }[] },
@@ -227,13 +246,18 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
       disconnectPeer: peerId => {
         nextPool.disconnectPeer(peerId)
       },
-      getPeerFeatures: peerId => nextPool.getPeerFeatures(peerId),
     })
+    const botRegistry = new WorkspaceBotRegistryService(rt)
     rt.addListeners({
       onDirectoryChanged: doc => {
         nextPool.syncDirectory(doc)
         for (const summary of router.listSummaries()) {
           uiHub.deviceStatus(summary)
+        }
+      },
+      onStateChanged: delta => {
+        if (delta.ns2?.some(entry => entry.data.key === WORKSPACE_BOTS_REGISTRY_KEY) === true) {
+          uiHub.botsChanged({ bots: botRegistry.listBots({ includeArchived: false }) })
         }
       },
       onDeviceRevoked: deviceId => {
@@ -277,6 +301,7 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
     nextPool.setActive(true)
     rt.startBackgroundSync()
     clientMode = 'paired'
+    uiHub.botsChanged({ bots: botRegistry.listBots({ includeArchived: false }) })
   }
 
   if (options.initialIdentity !== undefined) {
@@ -369,7 +394,7 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
       const token = decodePairingToken(req.pairingToken)
       // 预检至少一个端点可达，若未连上 Tailnet 给出明确提示。
       let anyReachable = false
-      for (const ep of token.endpoints) {
+      for (const ep of collectPairingEndpoints(token)) {
         const probe = await probeEndpointReachability(ep, 3_000)
         if (seq !== pairSeq || closing) return buildDesktopStatus()
         if (probe.reachable) {

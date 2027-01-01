@@ -15,7 +15,7 @@ function makeTask(
   return {
     chatId,
     title: `任务 ${chatId}`,
-    engine: 'claude',
+    engine: 'agy',
     projectPath: '/workspace/starhive',
     turnState: 'idle',
     prNumber: 100,
@@ -232,5 +232,32 @@ describe('batchArchiveMerged', () => {
     expect(result.toastMessage).toBe(
       '未归档任何任务，1 个被门禁拦截保留，1 个因子任务阻断保留，1 个归档失败（保留项可单独点击归档查看原因）',
     )
+  })
+
+  it('Mission 归档返回 archivedOwnerPlanChatId 时一并写入 archived 清理列表且 Toast 按主任务计数', async () => {
+    const archiveTask = vi.fn(async (): Promise<TaskArchiveResult> => ({
+      ...ARCHIVED_OK,
+      archivedOwnerPlanChatId: 'plan-owner-1',
+    }))
+    const missionTask = makeTask('miss-done-1', {
+      taskKind: 'orchestrator',
+      missionProgress: {
+        phase: 'completed',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 0,
+        autoAdvanceEnabled: true,
+        doneStages: 2,
+        totalStages: 2,
+      },
+    })
+    const result = await batchArchiveMerged({
+      connection: { archiveTask },
+      defaultDeviceId: 'dev-1',
+      tasks: [missionTask],
+    })
+    expect(archiveTask).toHaveBeenCalledTimes(1)
+    expect(result.archived.map(e => e.chatId)).toEqual(['miss-done-1', 'plan-owner-1'])
+    expect(result.toastMessage).toBe('已归档 1 个已合并任务')
   })
 })

@@ -31,9 +31,7 @@ function makeDevice(overrides: Partial<DeviceSummary> = {}): DeviceSummary {
     status: 'online',
     lastSeenAt: new Date().toISOString(),
     engines: {
-      claude: { status: 'ready', activeVersion: '2.1.100', auth: { loggedIn: true, account: 'a@b.c' } },
       codex: { status: 'missing' },
-      opencode: { status: 'missing' },
       dsh: { status: 'ready', activeVersion: '0.12.0' },
       agy: { status: 'missing', auth: { loggedIn: false } },
     },
@@ -41,21 +39,12 @@ function makeDevice(overrides: Partial<DeviceSummary> = {}): DeviceSummary {
   }
 }
 
-function makeRouter(devices: DeviceSummary[], opts?: {
-  features?: Record<string, Set<string>>
-}): PeerRouter {
+function makeRouter(devices: DeviceSummary[]): PeerRouter {
   const byId = new Map(devices.map(d => [d.deviceId, d]))
-  const hasFeat = (deviceId: string, feat: string): boolean => {
-    const custom = opts?.features?.[deviceId]
-    if (custom !== undefined) return custom.has(feat)
-    return true
-  }
   return {
     selfDeviceId: devices[0]?.deviceId ?? 'dev-self',
     isOnline: id => byId.get(id)?.status === 'online',
     hasCap: () => true,
-    hasFeature: (id, feat) => hasFeat(id, feat),
-    hasEnginesV2: id => hasFeat(id, 'engines.v1') && hasFeat(id, 'engines.v2'),
     currentGen: () => 1,
     getSummary: id => byId.get(id),
     listSummaries: () => [...byId.values()],
@@ -160,19 +149,19 @@ describe('MeshWebServer engine management routes', () => {
       policy,
     }))
     const ensureDeviceEngine = vi.fn(
-      async (_id: string, engine: 'agy' | 'claude' | 'codex' | 'opencode' | 'dsh') => ({
+      async (_id: string, engine: 'agy' | 'codex' | 'dsh') => ({
         engine,
         version: ENGINE_LOCK[engine]?.['linux-x64'].version ?? 'system',
       }),
     )
     const updateDeviceSystemEngine = vi.fn(
-      async (_id: string, engine: 'agy' | 'claude' | 'codex' | 'opencode' | 'dsh') => ({
+      async (_id: string, engine: 'agy' | 'codex' | 'dsh') => ({
         engine,
         accepted: true as const,
       }),
     )
     const updateSystemEngineAll = vi.fn(
-      async (engine: 'agy' | 'claude' | 'codex' | 'opencode' | 'dsh') => ({
+      async (engine: 'agy' | 'codex' | 'dsh') => ({
         engine,
         dispatched: ['dev-linux'],
         results: [{ deviceId: 'dev-linux', hostname: 'VM-0-5-ubuntu', status: 'accepted' as const }],
@@ -209,12 +198,14 @@ describe('MeshWebServer engine management routes', () => {
         config: {
           rev: 7,
           updatedAt: now,
-          model: { name: 'm', baseUrl: 'https://a.invalid', keySecret: { secretId: 'k' }, defaultModels: {} },
+          engines: {
+            agy: { enabled: true, authMode: 'subscription' },
+            codex: { enabled: true, authMode: 'provider' },
+            dsh: { enabled: true, authMode: 'provider' },
+          },
           instructions: { text: '' },
           skills: [],
           mcp: [],
-          agents: [],
-          engines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
           deviceOverrides: {},
         },
         secrets: {},
@@ -258,7 +249,7 @@ describe('MeshWebServer engine management routes', () => {
     expect(fullBody.policy).toBe('manual')
     expect(fullBody.engines.agy).toBeDefined()
     expect(fullBody.engines.dsh).toEqual({ status: 'ready', activeVersion: '0.12.0' })
-    expect(fullBody.engines.claude.auth?.loggedIn).toBe(true)
+    expect(fullBody.engines.codex).toBeDefined()
 
     // 2. PUT /api/devices/:id/engines/policy
     const putPolicy = await fetch(`${origin}/api/devices/dev-linux/engines/policy`, {
@@ -336,7 +327,7 @@ describe('MeshWebServer engine management routes', () => {
 
     // 10. Member role also allowed (including dsh ensure & update)
     role = 'member'
-    const trustedEnsure = await fetch(`${origin}/api/devices/dev-linux/engines/claude/ensure`, {
+    const trustedEnsure = await fetch(`${origin}/api/devices/dev-linux/engines/codex/ensure`, {
       method: 'POST',
       headers: fullHeaders,
       body: JSON.stringify({}),
@@ -379,23 +370,12 @@ describe('MeshWebServer engine management routes', () => {
     }
   })
 
-  it('handles unknown engine/device, offline, unsupported feature/platform, invalid body and preserves probe-auth/login routes', async () => {
+  it('handles unknown engine/device, invalid body, unavailable controller (501) and preserves probe-auth/login routes', async () => {
     const linux = makeDevice({ deviceId: 'dev-linux', status: 'online' })
-    const offline = makeDevice({ deviceId: 'dev-offline', status: 'offline' })
-    const legacy = makeDevice({ deviceId: 'dev-legacy', status: 'online' })
-    const win = makeDevice({ deviceId: 'dev-win', os: 'win32', arch: 'x64', status: 'online' })
-
-    const router = makeRouter([linux, offline, legacy, win], {
-      features: {
-        'dev-linux': new Set(['engines.v1', 'engines.v2', 'agentConfig.v3']),
-        'dev-offline': new Set(['engines.v1', 'engines.v2']),
-        'dev-legacy': new Set(['engines.v1']),
-        'dev-win': new Set(['engines.v1', 'engines.v2']),
-      },
-    })
+    const router = makeRouter([linux])
     const sampleSession = {
       sessionId: 'sess-1',
-      engine: 'claude',
+      engine: 'agy',
       status: 'awaiting_browser',
       needsInput: true,
       startedAt: Date.now(),
@@ -412,7 +392,7 @@ describe('MeshWebServer engine management routes', () => {
       return {} as never
     })
 
-    // Without zeroHubControl: fallback paths for GET /engines, POST /ensure, POST /update
+    // Without zeroHubControl: GET /engines reads router summary, POST /ensure & /update return 501
     const { origin, cookie } = await startTestServer({ router })
     const headers = { origin, cookie, 'content-type': 'application/json' }
 
@@ -427,24 +407,6 @@ describe('MeshWebServer engine management routes', () => {
       (await fetch(`${origin}/api/devices/dev-linux/engines/bogus/ensure`, { method: 'POST', headers, body: '{}' })).status,
     ).toBe(404)
 
-    // Offline -> 409
-    expect(
-      (await fetch(`${origin}/api/devices/dev-offline/engines/agy/ensure`, { method: 'POST', headers, body: '{}' })).status,
-    ).toBe(409)
-
-    // Missing engines.v2 for agy -> 501
-    expect(
-      (await fetch(`${origin}/api/devices/dev-legacy/engines/agy/ensure`, { method: 'POST', headers, body: '{}' })).status,
-    ).toBe(501)
-
-    // Supported win32/x64 for agy -> 200; unsupported win32/x64 for claude -> 400
-    expect(
-      (await fetch(`${origin}/api/devices/dev-win/engines/agy/ensure`, { method: 'POST', headers, body: '{}' })).status,
-    ).toBe(200)
-    expect(
-      (await fetch(`${origin}/api/devices/dev-win/engines/claude/ensure`, { method: 'POST', headers, body: '{}' })).status,
-    ).toBe(400)
-
     // Invalid body -> 400
     expect(
       (await fetch(`${origin}/api/devices/dev-linux/engines/agy/ensure`, {
@@ -454,17 +416,13 @@ describe('MeshWebServer engine management routes', () => {
       })).status,
     ).toBe(400)
 
-    // Valid fallback ensure -> 200 and dispatches engines.ensure RPC
-    const okEnsure = await fetch(`${origin}/api/devices/dev-linux/engines/agy/ensure`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({}),
-    })
-    expect(okEnsure.status).toBe(200)
-    expect(router.request).toHaveBeenCalledWith('dev-linux', 'engines.ensure', {
-      engine: 'agy',
-      version: ENGINE_LOCK.agy['linux-x64'].version,
-    })
+    // Without zeroHubControl controller -> 501 UNSUPPORTED_BY_DEVICE
+    expect(
+      (await fetch(`${origin}/api/devices/dev-linux/engines/agy/ensure`, { method: 'POST', headers, body: '{}' })).status,
+    ).toBe(501)
+    expect(
+      (await fetch(`${origin}/api/devices/dev-linux/engines/agy/update`, { method: 'POST', headers, body: '{}' })).status,
+    ).toBe(501)
 
     // Existing probe-auth and login/start routes still work unchanged
     const probeRes = await fetch(`${origin}/api/devices/dev-linux/engines/probe-auth`, {
@@ -474,7 +432,7 @@ describe('MeshWebServer engine management routes', () => {
     })
     expect(probeRes.status).toBe(200)
 
-    const loginRes = await fetch(`${origin}/api/devices/dev-linux/engines/claude/login/start`, {
+    const loginRes = await fetch(`${origin}/api/devices/dev-linux/engines/codex/login/start`, {
       method: 'POST',
       headers,
       body: JSON.stringify({}),
@@ -487,7 +445,7 @@ describe('MeshWebServer engine management routes', () => {
     expect(pollRes.status).toBe(200)
     const pollBody = (await pollRes.json()) as { engines?: EngineStatusMap }
     expect(pollBody.engines?.agy).toBeDefined()
-    expect(pollBody.engines?.claude.auth?.loggedIn).toBe(true)
+    expect(pollBody.engines?.codex).toBeDefined()
 
     const submitRes = await fetch(`${origin}/api/devices/dev-linux/engines/login/sess-1/submit`, {
       method: 'POST',

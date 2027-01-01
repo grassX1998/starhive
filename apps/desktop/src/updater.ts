@@ -222,9 +222,12 @@ export function createDesktopUpdater(options: DesktopUpdaterOptions): DesktopUpd
   const checkForUpdates = async (): Promise<DesktopUpdateState> => {
     if (!options.isPackaged) return getCurrentState()
 
-    // 若整包更新器已有已下载待安装版本，直接复推状态并返回，不覆写为 checking。
+    // 若整包更新器已有已下载待安装或正在安装的版本，直接复推状态并返回，不覆写为 checking。
     const preShellState = getShellState()
-    if (activeSource === 'shell' && preShellState.status === 'downloaded') {
+    if (
+      activeSource === 'shell' &&
+      (preShellState.status === 'downloaded' || preShellState.status === 'installing')
+    ) {
       options.onStateChange(preShellState)
       return preShellState
     }
@@ -286,7 +289,8 @@ export function createDesktopUpdater(options: DesktopUpdaterOptions): DesktopUpd
     if (
       current.status === 'checking' ||
       current.status === 'downloading' ||
-      current.status === 'downloaded'
+      current.status === 'downloaded' ||
+      current.status === 'installing'
     ) {
       return
     }

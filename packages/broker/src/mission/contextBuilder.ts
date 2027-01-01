@@ -52,6 +52,11 @@ export function extractStageArtifactsFromDetail(
 
   const mergedIntoBase = remote?.mergedIntoBase === true
   const branch = asStr(detail.branch) ?? asStr(worktree?.branch) ?? existing?.branch
+  const baseRef =
+    asStr(remote?.baseBranch) ??
+    asStr(detail.baseRef) ??
+    asStr(worktree?.baseBranch) ??
+    existing?.baseRef
   const prNumber = asNum(pr?.number) ?? existing?.prNumber
   const prUrl = asStr(pr?.url) ?? existing?.prUrl
   const rawPrState = asStr(pr?.state)
@@ -62,6 +67,10 @@ export function extractStageArtifactsFromDetail(
       : typeof pr?.draft === 'boolean'
         ? pr.draft
         : existing?.prDraft
+  const existingMergeSha = existing?.prState === 'merged' ? existing.mergeCommitSha : undefined
+  const mergeCommitSha =
+    prState === 'merged' ? (asStr(pr?.mergeCommitSha) ?? existingMergeSha) : undefined
+  const noOp = existing?.noOp
   const rawChanged = Array.isArray(detail.changedFiles)
     ? detail.changedFiles
         .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
@@ -74,10 +83,13 @@ export function extractStageArtifactsFromDetail(
 
   const artifacts: MissionStageArtifacts = {
     ...(branch !== undefined ? { branch } : {}),
+    ...(baseRef !== undefined ? { baseRef } : {}),
     ...(prNumber !== undefined ? { prNumber } : {}),
     ...(prUrl !== undefined ? { prUrl } : {}),
     ...(prState !== undefined ? { prState } : {}),
     ...(prDraft !== undefined ? { prDraft } : {}),
+    ...(mergeCommitSha !== undefined ? { mergeCommitSha } : {}),
+    ...(noOp !== undefined ? { noOp } : {}),
     ...(changedFiles !== undefined && changedFiles.length > 0 ? { changedFiles } : {}),
     ...(summary !== undefined ? { summary } : {}),
     ...(verifyResult !== undefined ? { verifyResult } : {}),
@@ -98,10 +110,13 @@ export function areStageArtifactsEqual(
   if (a === undefined || b === undefined) return false
   if (
     a.branch !== b.branch ||
+    a.baseRef !== b.baseRef ||
     a.prNumber !== b.prNumber ||
     a.prUrl !== b.prUrl ||
     a.prState !== b.prState ||
     a.prDraft !== b.prDraft ||
+    a.mergeCommitSha !== b.mergeCommitSha ||
+    a.noOp !== b.noOp ||
     a.summary !== b.summary
   ) {
     return false
@@ -155,49 +170,73 @@ export function extractDeliveryAlertFromDetail(
   }
 }
 
-/** 将上游已完成阶段的产出摘要、PR 链接与变更文件注入下游阶段 Prompt 上下文。 */
+/** 构造本执行阶段认领的 RTM 验收标准紧凑清单（仅在非 verify 阶段且存在认领项时注入）。 */
+function buildStageAcceptanceCriteriaHeader(
+  ledger: MissionLedger,
+  stage: MissionStage,
+): string | undefined {
+  if (stage.kind === 'verify') return undefined
+  const criteria = ledger.acceptanceCriteria
+  if (criteria === undefined || criteria.length === 0) return undefined
+  const owned = criteria.filter(ac => ac.ownerStageId === stage.id)
+  if (owned.length === 0) return undefined
+  const lines = owned.map(
+    ac => `- [${ac.id}] (${ac.verifyKind} · ${ac.mandatory ? '必达' : '可选'}) ${ac.summary}`,
+  )
+  return `【本阶段认领的验收标准（RTM）】\n${lines.join('\n')}`
+}
+
+/** 将本阶段认领的 RTM AC 与上游已完成阶段的产出摘要、PR 链接与变更文件注入下游阶段 Prompt 上下文。 */
 export function buildStagePromptWithUpstreamContext(
   ledger: MissionLedger,
   stage: MissionStage,
 ): string {
+  const sections: string[] = []
+  const acHeader = buildStageAcceptanceCriteriaHeader(ledger, stage)
+  if (acHeader !== undefined) sections.push(acHeader)
+
   const stages = ledger.stages ?? []
-  if (stage.dependsOn.length === 0 || stages.length === 0) return stage.prompt
+  if (stage.dependsOn.length > 0 && stages.length > 0) {
+    const byId = new Map<string, MissionStage>()
+    for (const s of stages) byId.set(s.id, s)
 
-  const byId = new Map<string, MissionStage>()
-  for (const s of stages) byId.set(s.id, s)
+    const blocks: string[] = []
+    for (const depId of stage.dependsOn) {
+      const dep = byId.get(depId)
+      if (dep === undefined) continue
+      const lines: string[] = [`- 阶段「${dep.title}」(${dep.id}) | 状态：${dep.status}`]
+      if (dep.chatId !== undefined) lines.push(`  任务 ID：${dep.chatId}`)
+      const art = dep.artifacts
+      if (art?.branch !== undefined) lines.push(`  分支：${art.branch}`)
+      if (art?.prNumber !== undefined) {
+        const prMeta = art.prState !== undefined ? ` (${art.prState})` : ''
+        const prLink = art.prUrl !== undefined ? ` ${art.prUrl}` : ''
+        lines.push(`  PR：#${art.prNumber}${prMeta}${prLink}`)
+      }
+      if (art?.changedFiles !== undefined && art.changedFiles.length > 0) {
+        const preview = art.changedFiles.slice(0, 20).join(', ')
+        const more = art.changedFiles.length > 20 ? ` 等共 ${art.changedFiles.length} 个文件` : ''
+        lines.push(`  变更文件：${preview}${more}`)
+      }
+      const summaryText = dep.summary ?? art?.summary
+      if (summaryText !== undefined && summaryText.length > 0) {
+        lines.push(`  产出摘要：${summaryText.slice(0, 800)}`)
+      }
+      blocks.push(lines.join('\n'))
+    }
 
-  const blocks: string[] = []
-  for (const depId of stage.dependsOn) {
-    const dep = byId.get(depId)
-    if (dep === undefined) continue
-    const lines: string[] = [`- 阶段「${dep.title}」(${dep.id}) | 状态：${dep.status}`]
-    if (dep.chatId !== undefined) lines.push(`  任务 ID：${dep.chatId}`)
-    const art = dep.artifacts
-    if (art?.branch !== undefined) lines.push(`  分支：${art.branch}`)
-    if (art?.prNumber !== undefined) {
-      const prMeta = art.prState !== undefined ? ` (${art.prState})` : ''
-      const prLink = art.prUrl !== undefined ? ` ${art.prUrl}` : ''
-      lines.push(`  PR：#${art.prNumber}${prMeta}${prLink}`)
+    if (blocks.length > 0) {
+      let header = `【上游阶段产出上下文 · Mission: ${ledger.goal.slice(0, 120)}】\n${blocks.join('\n\n')}`
+      if (header.length > MAX_UPSTREAM_CONTEXT_CHARS) {
+        header = `${header.slice(0, MAX_UPSTREAM_CONTEXT_CHARS - 20)}\n…(已截断)`
+      }
+      sections.push(header)
     }
-    if (art?.changedFiles !== undefined && art.changedFiles.length > 0) {
-      const preview = art.changedFiles.slice(0, 20).join(', ')
-      const more = art.changedFiles.length > 20 ? ` 等共 ${art.changedFiles.length} 个文件` : ''
-      lines.push(`  变更文件：${preview}${more}`)
-    }
-    const summaryText = dep.summary ?? art?.summary
-    if (summaryText !== undefined && summaryText.length > 0) {
-      lines.push(`  产出摘要：${summaryText.slice(0, 800)}`)
-    }
-    blocks.push(lines.join('\n'))
   }
 
-  if (blocks.length === 0) return stage.prompt
-
-  let header = `【上游阶段产出上下文 · Mission: ${ledger.goal.slice(0, 120)}】\n${blocks.join('\n\n')}`
-  if (header.length > MAX_UPSTREAM_CONTEXT_CHARS) {
-    header = `${header.slice(0, MAX_UPSTREAM_CONTEXT_CHARS - 20)}\n…(已截断)`
-  }
-  return `${header}\n\n${stage.prompt}`
+  if (sections.length === 0) return stage.prompt
+  sections.push(stage.prompt)
+  return sections.join('\n\n')
 }
 
 /** 构造派发子阶段任务所需的标准化入参。 */
@@ -207,37 +246,52 @@ export function buildCreateStageTaskInput(
   stage: MissionStage,
   options?: {
     fetchRemote?: boolean
+    strictFetch?: boolean
+    baseRef?: string
     workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
     autoApplyCopy?: boolean
     overridePrompt?: string
   },
 ): CreateMissionStageTaskInput {
   const isVerify = stage.kind === 'verify'
+  const isCrossWorkspaceTarget =
+    !isVerify && (stage.workspaceTarget === 'device_workspace' || stage.workspaceTarget === 'bot_ui')
   const promptWithCtx = options?.overridePrompt ?? buildStagePromptWithUpstreamContext(ledger, stage)
-  const deliveryOverride = isVerify
-    ? undefined
-    : mergeDeliveryOverrides(ledger.deliveryOverride, stage.deliveryOverride)
+  const deliveryOverride =
+    isVerify || isCrossWorkspaceTarget
+      ? undefined
+      : mergeDeliveryOverrides(ledger.deliveryOverride, stage.deliveryOverride)
   const effectiveWorkspaceMode = isVerify
     ? 'auto'
-    : (options?.workspaceMode ?? stage.workspaceMode)
-  const effectiveAutoApplyCopy = isVerify
-    ? undefined
-    : (options?.autoApplyCopy ?? stage.autoApplyCopy ?? ledger.autoApplyCopy)
+    : isCrossWorkspaceTarget
+      ? 'inplace'
+      : (options?.workspaceMode ?? stage.workspaceMode)
+  const effectiveAutoApplyCopy =
+    isVerify || isCrossWorkspaceTarget
+      ? undefined
+      : (options?.autoApplyCopy ?? stage.autoApplyCopy ?? ledger.autoApplyCopy)
+  const effectiveBaseRef = isCrossWorkspaceTarget ? undefined : (options?.baseRef ?? stage.baseRef)
+  const effectiveFetchRemote = isCrossWorkspaceTarget ? false : (options?.fetchRemote ?? true)
   return {
     missionChatId,
     stageId: stage.id,
     ...(stage.kind !== undefined ? { stageKind: stage.kind } : {}),
+    ...(stage.workspaceTarget !== undefined ? { workspaceTarget: stage.workspaceTarget } : {}),
     projectPath: stage.projectPath,
     title: stage.title,
     prompt: promptWithCtx,
-    fetchRemote: options?.fetchRemote ?? true,
+    fetchRemote: effectiveFetchRemote,
+    ...(options?.strictFetch === true && effectiveFetchRemote ? { strictFetch: true } : {}),
     ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
     ...(effectiveAutoApplyCopy !== undefined ? { autoApplyCopy: effectiveAutoApplyCopy } : {}),
-    ...(!isVerify && stage.baseRef !== undefined ? { baseRef: stage.baseRef } : {}),
-    ...(!isVerify && stage.branch !== undefined ? { branch: stage.branch } : {}),
+    ...(effectiveBaseRef !== undefined ? { baseRef: effectiveBaseRef } : {}),
+    ...(!isVerify && !isCrossWorkspaceTarget && stage.branch !== undefined
+      ? { branch: stage.branch }
+      : {}),
     ...(stage.engine !== undefined ? { engine: stage.engine } : {}),
     ...(stage.model !== undefined ? { model: stage.model } : {}),
     ...(effectiveWorkspaceMode !== undefined ? { workspaceMode: effectiveWorkspaceMode } : {}),
+    ...(isCrossWorkspaceTarget ? { allowSharedInplace: true } : {}),
     ...(stage.deviceId !== undefined ? { deviceId: stage.deviceId } : {}),
     ...(ledger.ownerBotId !== undefined ? { ownerBotId: ledger.ownerBotId } : {}),
   }
@@ -262,10 +316,27 @@ export function buildMissionFinalSummary(
     if (prRef !== undefined) {
       deliverables.push(`${s.title}: ${prRef}`.slice(0, 512))
     } else if (verifyRes !== undefined) {
-      const p2Count = verifyRes.findings.filter(f => f.severity === 'P2').length
-      const p2Tag = p2Count > 0 ? `，P2 建议 ${p2Count} 条` : ''
+      let p2Count = 0
+      let p3Count = 0
+      let infoCount = 0
+      for (const f of verifyRes.findings) {
+        if (f.severity === 'P2') p2Count += 1
+        else if (f.severity === 'P3') p3Count += 1
+        else if (f.severity === 'info') infoCount += 1
+      }
+      const nonBlockingTotal = p2Count + p3Count + infoCount
+      const nonBlockingTag =
+        nonBlockingTotal === 0
+          ? ''
+          : p3Count === 0 && infoCount === 0
+            ? `，P2 建议 ${p2Count} 条`
+            : `，非阻断建议 ${nonBlockingTotal} 条（${[
+                ...(p2Count > 0 ? [`P2=${p2Count}`] : []),
+                ...(p3Count > 0 ? [`P3=${p3Count}`] : []),
+                ...(infoCount > 0 ? [`info=${infoCount}`] : []),
+              ].join('/')}）`
       deliverables.push(
-        `${s.title}: [${verifyRes.tier} ${verifyRes.verdict.toUpperCase()}${p2Tag}] ${verifyRes.summary}`.slice(
+        `${s.title}: [${verifyRes.tier} ${verifyRes.verdict.toUpperCase()}${nonBlockingTag}] ${verifyRes.summary}`.slice(
           0,
           512,
         ),

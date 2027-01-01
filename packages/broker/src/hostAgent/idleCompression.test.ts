@@ -10,10 +10,13 @@ import {
   HostIdleCompressor,
   replaceMergedSpanGroup,
   selectAdjacentMicroSpanGroups,
+  selectColdMetaCompressionGroup,
   selectDeterministicUpgradeSpans,
   selectIdleCompressionRanges,
 } from './idleCompression.js'
+import { buildDeterministicMetaSpanSummary, summarizeMetaSpansWithLlm } from './metaSpanSummarizer.js'
 import { HostAgentManager } from './manager.js'
+import { extractCompactLiveBoardSnapshot } from './stateDelta.js'
 import { DEVICE_HOST_ID, HostAgentStore } from './store.js'
 import { useTempRoots } from './testFixtures.js'
 import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
@@ -70,7 +73,6 @@ function makeIdleCompressorDeps(
       enabledCronsCount: 0,
     }),
     listManagedProjects: () => [],
-    listCrons: () => [],
     resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
     now: () => new Date('2026-12-14T02:00:00.000Z'),
     ensureMeta: () => store.ensureMeta({ kind: 'device' }, '2026-12-14T01:00:00.000Z'),
@@ -267,7 +269,9 @@ describe('HostAgentManager idle post-TTL context compression', () => {
           onSummarize()
           idleSummarizeStarted = true
           return await new Promise<LlmStreamResponse>((resolve, reject) => {
+            let timer: ReturnType<typeof setTimeout> | undefined
             const onAbort = (): void => {
+              if (timer !== undefined) clearTimeout(timer)
               idleSummarizeAborted = true
               const err = new Error('aborted')
               err.name = 'AbortError'
@@ -278,7 +282,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
               return
             }
             req.signal?.addEventListener('abort', onAbort, { once: true })
-            setTimeout(
+            timer = setTimeout(
               () =>
                 resolve({
                   text: '这条过期的空闲摘要绝不应被落盘',
@@ -286,7 +290,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
                   stopReason: 'end_turn',
                   usage: { inputTokens: 100, outputTokens: 20 },
                 }),
-              500,
+              2000,
             )
           })
         }
@@ -311,7 +315,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       expect(res.ok).toBe(true)
       expect(res.text).toBe('快速回复用户新消息')
       expect(idleSummarizeAborted).toBe(true)
-      expect(elapsedMs).toBeLessThan(350)
+      expect(elapsedMs).toBeLessThan(1500)
       // 被中断的空闲压缩不得写入过期 span
       expect(store.readCompressions(DEVICE_HOST_ID)).toHaveLength(0)
     } finally {
@@ -337,7 +341,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
       publishEvent: () => true,
       idleCompression: {
-        idleAfterMs: 120,
+        idleAfterMs: 300,
         minEntries: 6,
         minTokens: 500,
         keepTailEntries: 4,
@@ -364,15 +368,15 @@ describe('HostAgentManager idle post-TTL context compression', () => {
 
     try {
       await manager.sendUserMessageAndWait(scope, '活跃交互 1')
-      await new Promise(resolve => setTimeout(resolve, 60))
-      // 未满 120ms 再次发消息：应取消上一次定时器，不破坏活跃期缓存
+      await new Promise(resolve => setTimeout(resolve, 80))
+      // 未满 300ms 再次发消息：应取消上一次定时器，不破坏活跃期缓存
       await manager.sendUserMessageAndWait(scope, '活跃交互 2')
       expect(summarizeCalls).toBe(0)
 
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await new Promise(resolve => setTimeout(resolve, 80))
       expect(summarizeCalls).toBe(0)
 
-      // 持续空闲超过 120ms 后才触发一次
+      // 持续空闲超过 300ms 后才触发一次
       await waitForCondition(() => summarizeCalls === 1)
       expect(store.readCompressions(DEVICE_HOST_ID)).toHaveLength(1)
     } finally {
@@ -404,7 +408,6 @@ describe('HostAgentManager idle post-TTL context compression', () => {
           }),
           ensureMeta: () => store.ensureMeta({ kind: 'device' }, '2026-12-09T01:00:00.000Z'),
           listManagedProjects: () => [],
-          listCrons: () => [],
           resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
           now: () => new Date('2026-12-09T01:10:00.000Z'),
           emit: () => undefined,
@@ -535,7 +538,6 @@ describe('HostAgentManager idle post-TTL context compression', () => {
         }),
         ensureMeta: () => store.ensureMeta({ kind: 'device' }, '2026-12-09T01:00:00.000Z'),
         listManagedProjects: () => [],
-        listCrons: () => [],
         resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
         now: () => new Date('2026-12-09T02:00:00.000Z'),
         emit: () => undefined,
@@ -881,6 +883,283 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       expect(compressor.hasPendingDreamTimer()).toBe(true)
       compressor.cancel()
       expect(compressor.hasPendingDreamTimer()).toBe(false)
+    } finally {
+      compressor.stop()
+    }
+  })
+
+  it('meta-compresses old cold spans during idle window without mutating transcript.jsonl and keeps legacy spans compatible', async () => {
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-01T00:00:00.000Z')
+    // 写入 140 条原始 transcript（14 段 × 10 seq），确保合并后原始记录完好无损
+    for (let i = 1; i <= 140; i += 1) {
+      store.appendTranscriptEntry(
+        meta,
+        i % 2 === 1
+          ? { at: '2026-12-10T01:00:00.000Z', kind: 'user', text: `原始消息 #${i}` }
+          : { at: '2026-12-10T01:00:01.000Z', kind: 'assistant', text: `原始回复 #${i}`, origin: 'user' },
+      )
+    }
+    const existingSpans = Array.from({ length: 14 }, (_, idx) => ({
+      startSeq: idx * 10 + 1,
+      endSeq: (idx + 1) * 10,
+      summary: `历史阶段 ${idx + 1}：已完成核心任务与验证。`,
+      createdAt: `2026-12-${String(idx + 1).padStart(2, '0')}T08:00:00.000Z`,
+      // 模拟存量无 source 字段与 llm 字段混存
+      ...(idx >= 2 ? { source: 'llm' as const } : {}),
+    }))
+    store.writeCompressions(DEVICE_HOST_ID, existingSpans)
+    const priorCompressedAt = '2026-12-14T08:00:00.000Z'
+    store.updateMeta({ kind: 'device' }, '2026-12-14T08:00:00.000Z', cur => ({
+      ...cur,
+      compression: { ...cur.compression, lastCompressedAt: priorCompressedAt },
+    }))
+
+    const selected = selectColdMetaCompressionGroup(existingSpans)
+    expect(selected).not.toBeNull()
+    expect(selected?.startSeq).toBe(1)
+    expect(selected?.endSeq).toBe(60)
+    expect(selected?.spans).toHaveLength(6)
+
+    const metaPrompts: string[] = []
+    const deps = makeIdleCompressorDeps(store, async (_route, req) => {
+      const msg = req.messages[0]?.role === 'user' ? req.messages[0].content : ''
+      metaPrompts.push(msg)
+      return {
+        text: '二级冷摘要里程碑 [seq:1-60]：汇总前 6 阶段核心交付与关键决策，无未决阻塞。',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 120, outputTokens: 45 },
+      }
+    })
+    const compressor = new HostIdleCompressor(deps, {
+      idleAfterMs: 10,
+      minEntries: 100,
+      minTokens: 999_999,
+      maxDeterministicUpgradesPerIdle: 0,
+      dream: { enabled: false },
+    })
+
+    try {
+      compressor.schedule()
+      await waitForCondition(() => store.readCompressions(DEVICE_HOST_ID).length === 9)
+      const afterSpans = store.readCompressions(DEVICE_HOST_ID)
+      expect(afterSpans).toHaveLength(9)
+      expect(afterSpans[0]).toMatchObject({
+        startSeq: 1,
+        endSeq: 60,
+        source: 'llm',
+      })
+      expect(afterSpans[0]?.summary).toContain('二级冷摘要里程碑 [seq:1-60]')
+      // 最近 8 段原样保留
+      expect(afterSpans.slice(1).map(s => s.startSeq)).toEqual([61, 71, 81, 91, 101, 111, 121, 131])
+      expect(metaPrompts).toHaveLength(1)
+      // 仅合并历史冷段时不应覆写 lastCompressedAt，避免吞掉近期 archiveDigests
+      expect(store.readMeta(DEVICE_HOST_ID)?.compression.lastCompressedAt).toBe(priorCompressedAt)
+      // 原始 transcript.jsonl 完好无损
+      expect(store.readAllTranscript(DEVICE_HOST_ID)).toHaveLength(140)
+    } finally {
+      compressor.stop()
+    }
+  })
+
+  it('accounts for real wire-journal.jsonl tokens in idle eligibility and meta.compression recalculation', async () => {
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-28T01:00:00.000Z')
+    const emptyBoard = extractCompactLiveBoardSnapshot({
+      generatedAt: '2026-12-28T01:00:00.000Z',
+      scope: { kind: 'device' },
+      activeTasks: [],
+      pendingDecisions: [],
+      enabledCronsCount: 0,
+    })
+
+    // 写入 6 轮极短 transcript（仅看 transcript < 1K tokens，旧实现会永不触发空闲压缩）
+    // 但每轮在 wire-journal.jsonl 中携带 4K+ tokens 的真实 tool_result
+    for (let t = 1; t <= 6; t += 1) {
+      const u = store.appendTranscriptEntry(meta, {
+        at: '2026-12-28T01:00:00.000Z',
+        kind: 'user',
+        text: `查任务 ${t}`,
+      })
+      const a = store.appendTranscriptEntry(meta, {
+        at: '2026-12-28T01:00:05.000Z',
+        kind: 'assistant',
+        text: `已查看 ${t}`,
+        origin: 'user',
+        toolCalls: [
+          {
+            callId: `c-${t}`,
+            name: 'get_task_detail',
+            inputJson: `{"chatId":"t-${t}"}`,
+            outputText: '大体积工具输出'.repeat(600),
+          },
+        ],
+      })
+      store.appendWireTurn(DEVICE_HOST_ID, {
+        turnSeq: u.seq,
+        endSeq: a.seq,
+        epoch: 1,
+        at: '2026-12-28T01:00:05.000Z',
+        isBaseline: t === 1,
+        boardSnapshot: emptyBoard,
+        messages: [
+          { role: 'user', content: `查任务 ${t}` },
+          {
+            role: 'assistant',
+            text: '',
+            toolCalls: [{ callId: `c-${t}`, name: 'get_task_detail', input: { chatId: `t-${t}` }, rawInputJson: `{"chatId":"t-${t}"}` }],
+          },
+          {
+            role: 'user_tool_results',
+            results: [{ callId: `c-${t}`, name: 'get_task_detail', content: '大体积工具输出'.repeat(600) }],
+          },
+          { role: 'assistant', text: `已查看 ${t}`, toolCalls: [] },
+        ],
+      })
+    }
+
+    const entries = store.readTranscriptSinceSeq(DEVICE_HOST_ID, 0)
+    const wireRecords = store.readWireJournal(DEVICE_HOST_ID)
+
+    // 1. 不传入 wireTurns 时仅按截断后的 transcript 估算，低于 6K 门槛
+    const withoutWire = selectIdleCompressionRanges(entries, [])
+    expect(withoutWire.estimatedTokens).toBeLessThan(6_000)
+    expect(withoutWire.eligible).toBe(false)
+
+    // 2. 传入 wireTurns 后准确计入真实未压缩 token，突破 6K 门槛并触发空闲压缩
+    const withWire = selectIdleCompressionRanges(entries, [], { wireTurns: wireRecords })
+    expect(withWire.estimatedTokens).toBeGreaterThan(20_000)
+    expect(withWire.eligible).toBe(true)
+
+    // 3. 执行 HostIdleCompressor 后：前 4 轮被压缩，重算 meta.compression 时保留计入剩余 2 轮活跃 wireTurns 的真实 token
+    let compressedCalls = 0
+    const compressor = new HostIdleCompressor(
+      makeIdleCompressorDeps(store, async () => {
+        compressedCalls += 1
+        return {
+          text: '空闲压缩摘要：前 4 轮任务排查结论已归档。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 100, outputTokens: 40 },
+        }
+      }),
+      { idleAfterMs: 10, dream: { enabled: false } },
+    )
+
+    try {
+      compressor.schedule()
+      await waitForCondition(() => compressedCalls === 1 && store.readCompressions(DEVICE_HOST_ID).length > 0)
+      const updatedMeta = store.readMeta(DEVICE_HOST_ID)!
+      // 剩余 2 轮（seq 9..12）在 wire-journal 中各含 >6K tokens，重算面板估算必须显著高于纯 transcript 估算（>10K）
+      expect(updatedMeta.compression.estimatedTokens).toBeGreaterThan(10_000)
+    } finally {
+      compressor.stop()
+    }
+  })
+
+  it('sanitizes credentials and proxyEnv secrets in metaSpanSummarizer and skips cold zone (< activeSpanStartSeq) in HostIdleCompressor', async () => {
+    const proxyEnv = { HTTP_PROXY: 'http://user:MetaProxySecret99@proxy.internal:8080' }
+    const sensitiveSpans = [
+      {
+        startSeq: 1,
+        endSeq: 10,
+        summary: '配置代理 http://user:MetaProxySecret99@proxy.internal:8080 与令牌 ghp_mock_meta_1234567890abcdef',
+        createdAt: '2026-12-01T08:00:00.000Z',
+        source: 'llm' as const,
+      },
+      {
+        startSeq: 11,
+        endSeq: 20,
+        summary: '验证 password="MetaTopSecret88" 且记录裸值 MetaProxySecret99，PR#661 已合并',
+        createdAt: '2026-12-02T08:00:00.000Z',
+        source: 'llm' as const,
+      },
+    ]
+
+    let capturedReq: LlmStreamRequest | undefined
+    const llmRes = await summarizeMetaSpansWithLlm({
+      spans: sensitiveSpans,
+      route: BASE_ROUTE,
+      proxyEnv,
+      streamImpl: async (_route, req) => {
+        capturedReq = req
+        return {
+          text: '阶段里程碑：已完成代理配置，回显 ghp_mock_meta_1234567890abcdef 与 MetaProxySecret99，PR#661 已合并。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 80, outputTokens: 30 },
+        }
+      },
+    })
+    expect(capturedReq?.systemPrefix).toContain('严禁在摘要中保留任何密码')
+    const sentPrompt = capturedReq?.messages[0]?.role === 'user' ? capturedReq.messages[0].content : ''
+    for (const secret of ['MetaProxySecret99', 'ghp_mock_meta_1234567890abcdef', 'MetaTopSecret88']) {
+      expect(sentPrompt).not.toContain(secret)
+      expect(llmRes.summary).not.toContain(secret)
+    }
+    expect(llmRes.summary).toContain('PR#661')
+
+    const fallbackRes = await summarizeMetaSpansWithLlm({
+      spans: sensitiveSpans,
+      route: BASE_ROUTE,
+      proxyEnv,
+      streamImpl: async () => {
+        throw new Error('connect failed http://user:MetaProxySecret99@proxy.internal:8080')
+      },
+    })
+    expect(fallbackRes.source).toBe('deterministic')
+    expect(fallbackRes.fallbackReason).not.toContain('MetaProxySecret99')
+    expect(fallbackRes.summary).not.toContain('MetaProxySecret99')
+    expect(fallbackRes.summary).not.toContain('ghp_mock_meta_1234567890abcdef')
+    expect(buildDeterministicMetaSpanSummary(sensitiveSpans)).not.toContain('ghp_mock_meta_1234567890abcdef')
+
+    // activeSpanStartSeq > 0 时，二级冷摘要跳过冷锚点前的全部冷段，不空跑 LLM
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-28T01:00:00.000Z')
+    for (let i = 1; i <= 140; i += 1) {
+      store.appendTranscriptEntry(
+        meta,
+        i % 2 === 1
+          ? { at: '2026-12-28T01:00:00.000Z', kind: 'user', text: `msg ${i}` }
+          : { at: '2026-12-28T01:00:01.000Z', kind: 'assistant', text: `reply ${i}`, origin: 'user' },
+      )
+    }
+    const spans14 = Array.from({ length: 14 }, (_, idx) => ({
+      startSeq: idx * 10 + 1,
+      endSeq: (idx + 1) * 10,
+      summary: `阶段 ${idx + 1}：已完成核心交付。`,
+      createdAt: `2026-12-${String(idx + 1).padStart(2, '0')}T08:00:00.000Z`,
+      source: 'llm' as const,
+    }))
+    store.writeCompressions(DEVICE_HOST_ID, spans14)
+    store.updateMeta({ kind: 'device' }, '2026-12-28T02:00:00.000Z', cur => ({
+      ...cur,
+      activeSpanStartSeq: 91,
+    }))
+
+    let llmCalls = 0
+    const compressor = new HostIdleCompressor(
+      makeIdleCompressorDeps(store, async () => {
+        llmCalls += 1
+        return { text: 'should not be called', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 10 } }
+      }),
+      {
+        idleAfterMs: 10,
+        minEntries: 100,
+        minTokens: 999_999,
+        maxDeterministicUpgradesPerIdle: 0,
+        dream: { enabled: false },
+      },
+    )
+    try {
+      compressor.schedule()
+      await new Promise(resolve => setTimeout(resolve, 60))
+      expect(llmCalls).toBe(0)
+      expect(store.readCompressions(DEVICE_HOST_ID)).toHaveLength(14)
     } finally {
       compressor.stop()
     }

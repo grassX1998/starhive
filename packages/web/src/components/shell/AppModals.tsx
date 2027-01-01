@@ -16,6 +16,10 @@ import { lazyWithRecovery } from '../../lazy'
 import type { Action, ModalState } from '../../state/appState'
 import { parseProjectKey } from '../../state/projects'
 import { terminalKey } from '../../state/terminalKey'
+import {
+  resolveWorkspacePermissions,
+  type WorkspacePermissions,
+} from '../../state/workspacePermissions'
 import type { WorkspaceV2Action, WorkspaceV2State } from '../../state/workspaceState'
 import type { EditorGuard } from '../editor/EditorWorkspace'
 import { ErrorBoundary } from '../ErrorBoundary'
@@ -49,13 +53,13 @@ export interface AppModalsProps {
   ws: WorkspaceV2State
   config: ConfigResponse | undefined
   gatewayInfo: GatewayInfoResponse | undefined
-  gatewayUpdating: boolean
   updates: UpdateRecord[]
   artifacts: ArtifactInfo[]
   ackedUpdates: string[]
   connectionPhase: ConnectionPhase
   uiConnection?: UiConnection | null
   canWrite: boolean
+  workspacePerms?: WorkspacePermissions
   clock: number
   sessionLabels: Map<string, string>
   editorGuards: MutableRefObject<Map<string, EditorGuard>>
@@ -78,10 +82,8 @@ export interface AppModalsProps {
   onRemoveDevice: (deviceId: string) => void
   onRenameDevice?: (deviceId: string, name: string | null) => Promise<unknown>
   onDeviceUpdate: (deviceId: string, version: string) => void
-  onGatewayUpdate: (version: string) => void
   onApplyConfig?: (params: BrokerConfigParams) => Promise<void>
   onReloadConfig?: () => Promise<void>
-  onUploadArtifact?: (files: { tgz: File; manifest: File; signature: File }) => Promise<void>
   onLogout: () => void
   onOpenAgentConfig: () => void
   onOpenNetworkPolicy?: (deviceId?: string) => void
@@ -95,6 +97,12 @@ export function AppModals(props: AppModalsProps): ReactNode {
   const [closingEditor, setClosingEditor] = useState(false)
   if (modal === null) return null
 
+  const workspacePerms =
+    props.workspacePerms ??
+    resolveWorkspacePermissions({
+      connectionCanWrite: props.canWrite,
+      gatewayWorkspace: props.gatewayInfo?.workspace,
+    })
   const close = (): void => dispatch({ type: 'modal', modal: null })
   const wrapLazy = (content: ReactNode): ReactNode => (
     <ErrorBoundary variant="modal" resetKey={modal.type} onClose={close}>
@@ -217,10 +225,10 @@ export function AppModals(props: AppModalsProps): ReactNode {
           updates={props.updates}
           ackedUpdates={props.ackedUpdates}
           availableVersion={props.availableVersionFor(device)}
-          gatewayUpdating={props.gatewayUpdating}
           now={props.clock}
           api={props.api}
           canWrite={props.canWrite}
+          canRemoveDevice={workspacePerms.canRemoveDevice}
           {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
           onClose={close}
           onUpdate={version => props.onDeviceUpdate(device.deviceId, version)}
@@ -317,6 +325,7 @@ export function AppModals(props: AppModalsProps): ReactNode {
             <button
               type="button"
               className="btn danger"
+              disabled={!workspacePerms.canRemoveDevice}
               onClick={() => props.onRemoveDevice(modal.deviceId)}
             >
               移除设备
@@ -331,7 +340,8 @@ export function AppModals(props: AppModalsProps): ReactNode {
         <AddDeviceWizardModal
           api={props.api}
           canWrite={props.canWrite}
-          workspaceCanWrite={props.canWrite && (props.gatewayInfo?.workspace?.canWrite ?? true)}
+          workspaceCanWrite={workspacePerms.canWriteWorkspace}
+          isRoot={workspacePerms.isRoot}
           now={props.clock}
           onClose={close}
           {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
@@ -354,7 +364,6 @@ export function AppModals(props: AppModalsProps): ReactNode {
           devices={ws.devices}
           config={props.config}
           gatewayInfo={props.gatewayInfo}
-          gatewayUpdating={props.gatewayUpdating}
           updates={props.updates}
           artifacts={props.artifacts}
           connection={props.connectionPhase}
@@ -367,9 +376,7 @@ export function AppModals(props: AppModalsProps): ReactNode {
           onPane={pane => dispatch({ type: 'modal', modal: { type: 'prefs', pane } })}
           {...(props.onApplyConfig !== undefined ? { onApplyConfig: props.onApplyConfig } : {})}
           {...(props.onReloadConfig !== undefined ? { onReloadConfig: props.onReloadConfig } : {})}
-          onGatewayUpdate={props.onGatewayUpdate}
           onDeviceUpdate={props.onDeviceUpdate}
-          {...(props.onUploadArtifact !== undefined ? { onUpload: props.onUploadArtifact } : {})}
           onArtifactsSynced={() => {
             void props.api
               .getGatewayInfo()

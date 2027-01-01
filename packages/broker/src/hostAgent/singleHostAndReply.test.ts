@@ -2,13 +2,15 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { hostAgentReplyContextSchema } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { writeChatMeta } from '../chat/log.js'
-import { CronScheduler } from '../cron/scheduler.js'
+import { buildPrunedLlmMessages } from './contextPruner.js'
 import { HostEventBus } from './eventBus.js'
 import { HostAgentManager } from './manager.js'
+import { buildDrainedSteerResult } from './managerHelpers.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './store.js'
 import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
 
@@ -39,7 +41,7 @@ async function writeTaskMeta(
   await writeChatMeta(root, {
     chatId,
     kind: 'task',
-    engine: 'claude',
+    engine: 'agy',
     mode: 'default',
     cwd: projectPath,
     projectPath,
@@ -63,30 +65,10 @@ afterEach(() => {
 })
 
 describe('Single-Host Agent: layered memory, anti-storm, reply & confirmations', () => {
-  it('supports layered memory, combined Cron Scout memory, and full device-wide cron management', async () => {
+  it('supports layered global and project memory retrieval via getAgent', async () => {
     const root = makeRoot()
     const projA = '/workspace/alpha'
     const projB = '/workspace/beta'
-    let capturedScoutMemory = ''
-    let managerRef: HostAgentManager | null = null
-
-    const cron = new CronScheduler({
-      brokerRoot: root,
-      getChat: () => null,
-      getHostAgent: () => managerRef,
-      isManagedProject: p => p === projA || p === projB,
-      gateImpl: async () => ({ pass: true, reason: 'ok' }),
-      scoutImpl: async input => {
-        capturedScoutMemory = input.memory
-        return {
-          scoutChatId: 'scout-1',
-          summary: '巡检无异常',
-          findings: [],
-          timedOut: false,
-          aborted: false,
-        }
-      },
-    })
 
     const manager = new HostAgentManager({
       brokerRoot: root,
@@ -96,7 +78,6 @@ describe('Single-Host Agent: layered memory, anti-storm, reply & confirmations',
       listLlmModels: () => [],
       resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
       publishEvent: () => true,
-      getCronBridge: () => cron,
       streamImpl: async () => ({
         text: 'ok',
         toolCalls: [],
@@ -104,42 +85,33 @@ describe('Single-Host Agent: layered memory, anti-storm, reply & confirmations',
         usage: { inputTokens: 10, outputTokens: 5 },
       }),
     })
-    managerRef = manager
 
-    await manager.configureAgent({
-      scope: DEVICE_HOST_SCOPE,
-      memory: '全局红线：所有回复使用中文',
-    })
-    await manager.configureAgent({
-      scope: DEVICE_HOST_SCOPE,
-      memoryTarget: { kind: 'project', projectPath: projA },
-      memory: 'Alpha 红线：禁止引入循环依赖',
-    })
+    manager.memoryStore.upsertTopic(
+      { kind: 'global' },
+      {
+        slug: 'lang-rule',
+        title: '语言规范',
+        summary: '全局红线：所有回复使用中文',
+        origin: 'explicit',
+        body: '全局红线：所有回复使用中文',
+      },
+    )
+    manager.memoryStore.upsertTopic(
+      { kind: 'project', projectPath: projA },
+      {
+        slug: 'arch-rule',
+        title: '架构红线',
+        summary: 'Alpha 红线：禁止引入循环依赖',
+        origin: 'explicit',
+        body: 'Alpha 红线：禁止引入循环依赖',
+      },
+    )
 
     const got = await manager.getAgent(DEVICE_HOST_SCOPE)
     expect(got.memory).toContain('所有回复使用中文')
     expect(got.projectMemories?.[projA]).toContain('禁止引入循环依赖')
 
-    // 设备级调用方可以直接创建并运行项目级 Cron
-    const job = cron.upsert(
-      {
-        scope: { kind: 'project', projectPath: projA },
-        name: 'Alpha 夜间架构巡检',
-        enabled: true,
-        trigger: { kind: 'schedule', expr: '0 3 * * *' },
-        action: { mode: 'report_only', engine: 'claude', promptTemplate: '检查循环依赖' },
-      },
-      DEVICE_HOST_SCOPE,
-    )
-    expect(cron.list(DEVICE_HOST_SCOPE).jobs).toHaveLength(1)
-    expect((await manager.listAgents()).agents[0]?.enabledCronsCount).toBe(1)
-
-    await cron.runNow(job.id, DEVICE_HOST_SCOPE)
-    expect(capturedScoutMemory).toContain('所有回复使用中文')
-    expect(capturedScoutMemory).toContain('禁止引入循环依赖')
-
     manager.stop()
-    await cron.stop()
   })
 
   it('implements 4-layer anti-storm coalescing: priority folding, in-flight batching, and circuit breaker', async () => {
@@ -557,6 +529,104 @@ describe('Single-Host Agent: layered memory, anti-storm, reply & confirmations',
       expect(lastAssistant.relatedTasks).toBeUndefined()
     }
 
+    manager.stop()
+  })
+
+  it('supports task-only replyTo without replyToSeq (no #1 or #undefined leakage)', async () => {
+    // 1. Protocol schema: allows taskRef-only or replyToSeq-only, rejects both missing
+    expect(
+      hostAgentReplyContextSchema.safeParse({
+        quotedExcerpt: '调研任务摘要',
+        quotedRole: 'assistant',
+        taskRef: { chatId: 'task-no-seq', title: '调研任务', projectPath: '/workspace/alpha' },
+      }).success,
+    ).toBe(true)
+    expect(
+      hostAgentReplyContextSchema.safeParse({
+        quotedExcerpt: '无关联且无序号',
+        quotedRole: 'assistant',
+      }).success,
+    ).toBe(false)
+
+    // 2. Steer & contextPruner format without #undefined
+    const drained = await buildDrainedSteerResult({
+      segmented: false,
+      entries: [
+        {
+          text: '请继续执行',
+          replyTo: {
+            quotedExcerpt: '调研任务摘要',
+            quotedRole: 'assistant',
+            taskRef: { chatId: 'task-no-seq', title: '调研任务', projectPath: '/workspace/alpha' },
+          },
+        },
+      ],
+    })
+    expect(drained.texts[0]).toContain('【引用任务（关联任务 chatId=task-no-seq「调研任务」）】')
+    expect(drained.texts[0]).not.toContain('#undefined')
+
+    const assembled = buildPrunedLlmMessages({
+      systemPrefix: 'sys',
+      transcript: [
+        {
+          seq: 5,
+          kind: 'user',
+          at: '2026-02-01T00:00:00.000Z',
+          text: '按方案落地',
+          replyTo: {
+            quotedExcerpt: '调研任务摘要',
+            quotedRole: 'assistant',
+            taskRef: { chatId: 'task-no-seq', title: '调研任务', projectPath: '/workspace/alpha' },
+          },
+        },
+      ],
+      compressions: [],
+      liveTailMessage: 'tail',
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+      softBudgetTokens: 20_000,
+    })
+    const assembledUser = assembled.messages[0]?.role === 'user' ? assembled.messages[0].content : ''
+    expect(assembledUser).toContain('[引用任务 · Task:task-no-seq(调研任务)]')
+    expect(assembledUser).not.toContain('#undefined')
+
+    // 3. turnRunner injects task context directly without reading transcript seq #1
+    const root = makeRoot()
+    const projA = '/workspace/alpha'
+    await writeTaskMeta(root, 'task-no-seq', projA, '调研任务')
+    const capturedPayloads: string[] = []
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => [projA],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      streamImpl: async (_route, req: LlmStreamRequest): Promise<LlmStreamResponse> => {
+        const lastUser = [...req.messages].reverse().find(m => m.role === 'user')
+        if (lastUser?.role === 'user') capturedPayloads.push(lastUser.content)
+        return { text: '收到，已按任务上下文处理。', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 20, outputTokens: 10 } }
+      },
+    })
+    await manager.sendUserMessageAndWait(DEVICE_HOST_SCOPE, '历史第一条无关消息')
+    const res = await manager.sendUserMessageAndWait(
+      DEVICE_HOST_SCOPE,
+      '基于这个调研任务推进',
+      undefined,
+      undefined,
+      {
+        quotedExcerpt: '调研任务摘要',
+        quotedRole: 'assistant',
+        taskRef: { chatId: 'task-no-seq', title: '调研任务', projectPath: '/workspace/alpha' },
+      },
+    )
+    expect(res.ok).toBe(true)
+    const prompt = capturedPayloads[capturedPayloads.length - 1] ?? ''
+    expect(prompt).toContain('引用任务摘要：调研任务摘要')
+    expect(prompt).toContain('chatId=task-no-seq')
+    expect(prompt).not.toContain('历史第一条无关消息')
+    expect(prompt).not.toContain('引用历史消息 #')
+    expect(prompt).not.toContain('#undefined')
     manager.stop()
   })
 })

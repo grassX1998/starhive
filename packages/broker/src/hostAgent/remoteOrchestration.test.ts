@@ -6,21 +6,28 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   BROKER_FEATURES,
+  STARHIVE_BOT_ID,
+  parseBrokerFrame,
+  taskCreateBodySchema,
   type BrokerEvtBody,
   type BrokerFeature,
   type BrokerReqBody,
   type BrokerReqOp,
   type BrokerResBody,
   type DeviceSummary,
+  type HostAgentStreamEvent,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { readChatMeta, writeChatMeta, type ChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
+import { resolveTaskCreateGovernance } from '../chat/managerParts/taskGovernance.js'
 import { silentLogger } from '../log.js'
 import { PeerPoolEventHub, type PeerPoolEventListener } from '../mesh/peerPoolEvents.js'
 import { UNTRUSTED_DATA_NOTICE } from '../shared/untrustedFence.js'
 import { HostAgentManager } from './manager.js'
+import { processDeviceEventBatch } from './managerHelpers.js'
+import { HostOwnerGuard } from './ownerGuard.js'
 import type { HostRemotePeerPool } from './remoteCluster.js'
 import type { LlmStreamRequest, LlmStreamResponse, PeerEffectiveRole } from './types.js'
 
@@ -60,7 +67,7 @@ function makeFakeChat(root: string, ops: Array<{ op: string; body: unknown }>): 
       if (op === 'task.create') {
         seq += 1
         const chatId = `rem00000000${seq}`.slice(0, 12)
-        const b = body as { projectPath: string; engine: 'claude' | 'codex' | 'agy' | 'opencode'; branch?: string }
+        const b = body as { projectPath: string; engine: 'agy' | 'codex' | 'dsh'; branch?: string }
         const now = new Date().toISOString()
         const meta: ChatMeta = {
           chatId,
@@ -285,7 +292,7 @@ describe('HostAgent cross-device orchestration (hostAgent.remote.v1)', () => {
                   projectPath: '/srv/api',
                   title: '修复跨设备鉴权',
                   prompt: '补齐单测并验证',
-                  engine: 'claude',
+                  engine: 'agy',
                   idempotencyKey: 'idem-001',
                 },
                 rawInputJson: '{}',
@@ -513,5 +520,272 @@ describe('HostAgent cross-device orchestration (hostAgent.remote.v1)', () => {
     ).rejects.toThrow(/托管项目白名单/)
 
     managerB.stop()
+  })
+
+  it('parses and forwards sourceTrust/taintSources across hostAgent.remote.taskCreate and triggers untrusted fence', async () => {
+    const rootB = makeRoot('starhive-ha-taint-b-')
+    const opsB: Array<{ op: string; body: unknown }> = []
+    const chatB = makeFakeChat(rootB, opsB)
+    const managerB = new HostAgentManager({
+      brokerRoot: rootB,
+      hostname: 'Node-B',
+      getChat: () => chatB,
+      listManagedProjects: () => ['/srv/app'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      logger: silentLogger,
+      remote: {
+        selfDeviceId: 'dev-b',
+        getSelfHostname: () => 'Node-B',
+      },
+      streamImpl: async () => ({
+        text: 'OK',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 1, outputTokens: 1 },
+      }),
+    })
+
+    const createSpy = vi.spyOn(managerB.getTaskBridge(), 'createTask')
+
+    // 1. untrusted + taintSources 经 parseBrokerFrame -> HostRemoteRpcHandler -> taskBridge.createTask -> task.create 全链路闭环
+    const untrustedFrame = parseBrokerFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'rem-taint-1',
+        op: 'hostAgent.remote.taskCreate',
+        body: {
+          projectPath: '/srv/app',
+          title: '外部 Webhook 告警分析',
+          prompt: '请分析外部告警',
+          workspaceMode: 'worktree',
+          taskIntent: 'execute',
+          sourceTrust: 'untrusted',
+          taintSources: ['webhook'],
+        },
+      }),
+    )
+    expect(untrustedFrame.ok).toBe(true)
+    if (!untrustedFrame.ok || untrustedFrame.frame.t !== 'req') {
+      throw new Error('expected valid hostAgent.remote.taskCreate frame')
+    }
+
+    await managerB.remote.rpcHandler.dispatch(
+      untrustedFrame.frame.op,
+      untrustedFrame.frame.body as Record<string, unknown>,
+      { peer: { deviceId: 'dev-a', role: 'root', isLocal: false }, negotiated: BROKER_FEATURES },
+    )
+
+    expect(createSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectPath: '/srv/app',
+        sourceTrust: 'untrusted',
+        taintSources: ['webhook'],
+      }),
+    )
+
+    const untrustedTaskCreateCall = opsB.find(o => o.op === 'task.create')
+    expect(untrustedTaskCreateCall).toBeDefined()
+    const parsedUntrustedBody = taskCreateBodySchema.parse(untrustedTaskCreateCall!.body)
+    expect(parsedUntrustedBody.sourceTrust).toBe('untrusted')
+    expect(parsedUntrustedBody.taintSources).toEqual(['webhook'])
+
+    const untrustedGov = resolveTaskCreateGovernance(parsedUntrustedBody)
+    expect(untrustedGov.isTainted).toBe(true)
+    expect(untrustedGov.effectiveIntent).toBe('plan')
+    expect(untrustedGov.effectiveReadonly).toBe(true)
+    expect(untrustedGov.requestedMode).toBe('inplace')
+    expect(untrustedGov.triggerOrigin).toBe('external')
+    expect(untrustedGov.allowAutoMergeLocal).toBe(false)
+    expect(untrustedGov.governanceMeta.sourceTrust).toBe('untrusted')
+    expect(untrustedGov.governanceMeta.taintSources).toEqual(['webhook'])
+
+    // 2. trusted 来源正常透传且不误触发 untrusted 围栏
+    const trustedFrame = parseBrokerFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'rem-taint-2',
+        op: 'hostAgent.remote.taskCreate',
+        body: {
+          projectPath: '/srv/app',
+          title: '受信任巡检修复',
+          prompt: '执行修复',
+          workspaceMode: 'worktree',
+          taskIntent: 'execute',
+          sourceTrust: 'trusted',
+        },
+      }),
+    )
+    expect(trustedFrame.ok).toBe(true)
+    if (!trustedFrame.ok || trustedFrame.frame.t !== 'req') {
+      throw new Error('expected valid trusted hostAgent.remote.taskCreate frame')
+    }
+
+    await managerB.remote.rpcHandler.dispatch(
+      trustedFrame.frame.op,
+      trustedFrame.frame.body as Record<string, unknown>,
+      { peer: { deviceId: 'dev-a', role: 'root', isLocal: false }, negotiated: BROKER_FEATURES },
+    )
+
+    const taskCreateCalls = opsB.filter(o => o.op === 'task.create')
+    expect(taskCreateCalls).toHaveLength(2)
+    const parsedTrustedBody = taskCreateBodySchema.parse(taskCreateCalls[1]!.body)
+    expect(parsedTrustedBody.sourceTrust).toBe('trusted')
+    expect(parsedTrustedBody.taintSources).toBeUndefined()
+
+    const trustedGov = resolveTaskCreateGovernance(parsedTrustedBody)
+    expect(trustedGov.isTainted).toBe(false)
+    expect(trustedGov.effectiveIntent).toBe('execute')
+    expect(trustedGov.effectiveReadonly).toBe(false)
+    expect(trustedGov.requestedMode).toBe('worktree')
+
+    managerB.stop()
+  })
+
+  it('prevents remote Scenario Bot failover takeover, avoids writing suppressedOnly events to transcript, and drops non-owned local events', async () => {
+    // 1. HostOwnerGuard：归属远端 Scenario Bot 的任务即使 Owner 离线超时，也绝不触发本机降级接管唤醒
+    const guard = new HostOwnerGuard({
+      selfDeviceId: 'dev-local',
+      hasActivePeer: () => false,
+      graceMs: 1_000,
+      now: () => new Date('2026-12-28T10:10:00.000Z'),
+    })
+    const remoteBotOrch = {
+      deviceId: 'dev-remote',
+      hostId: 'bot:scn_personal_assistant',
+      botId: 'bot:scn_personal_assistant',
+      botName: 'Personal Assistant',
+      boundAt: '2026-12-28T10:00:00.000Z',
+    }
+    for (const source of ['task.error', 'task.decision_needed', 'task.delivery_paused', 'task.stalled'] as const) {
+      expect(guard.shouldSuppressLocalWakeup(remoteBotOrch, source)).toEqual({
+        suppress: true,
+        failoverTakeover: false,
+      })
+    }
+
+    // 2. processDeviceEventBatch(suppressedOnly = true)：仅刷新状态板与摘要，不落盘 system_event 且不广播 entry_appended
+    const emitted: HostAgentStreamEvent[] = []
+    const appendTranscriptEntry = vi.fn()
+    const runEventTurn = vi.fn(async () => undefined)
+    const emptyBoard = {
+      scope: { kind: 'device' as const },
+      activeTasks: [],
+      pendingDecisions: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+      updatedAt: '2026-12-28T10:10:00.000Z',
+    }
+    const outcome = await processDeviceEventBatch(
+      {
+        store: { appendTranscriptEntry } as never,
+        confirmations: {} as never,
+        taskBridge: { invalidateStateBoardCache: vi.fn(), buildStateBoard: async () => emptyBoard } as never,
+        resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+        now: () => new Date('2026-12-28T10:10:00.000Z'),
+        emit: (_id, _scope, ev) => emitted.push(ev),
+        buildSummary: async () => ({
+          hostId: 'device:self',
+          scope: { kind: 'device' },
+          title: 'Starhive',
+          modelSelection: {},
+          turnState: 'idle',
+          activeTasksCount: 0,
+          runningTasksCount: 0,
+          pendingDecisionsCount: 0,
+          unconfirmedTasksCount: 0,
+          enabledCronsCount: 0,
+          singleHostMode: true,
+          compression: {
+            estimatedTokens: 0,
+            softBudgetTokens: 10_000,
+            hardBudgetTokens: 20_000,
+            compressedSpans: 0,
+            prunedToolResults: 0,
+            archiveDigestCount: 0,
+            memoryBytes: 0,
+          },
+          lastSeq: 0,
+          updatedAt: '2026-12-28T10:10:00.000Z',
+        }),
+        ensureMeta: () => ({ hostId: 'device:self', scope: { kind: 'device' }, title: 'Starhive', lastSeq: 0, updatedAt: '2026-12-28T10:10:00.000Z', compression: { totalTokens: 0, memoryBytes: 0, summaryCount: 0 } }) as never,
+        addPendingSeq: vi.fn(),
+        runEventTurn,
+      },
+      {
+        hostId: 'device:self',
+        scope: { kind: 'device' },
+        events: [{
+          scope: { kind: 'device' },
+          source: 'task.completed',
+          summary: '远端 Scenario Bot 任务完成',
+          chatId: 'rem-pa-1',
+          orchestrator: remoteBotOrch,
+          at: '2026-12-28T10:10:00.000Z',
+        }],
+      },
+      true,
+    )
+    expect(outcome).toEqual({ wokeTurn: false, autoArchivedCount: 0 })
+    expect(appendTranscriptEntry).not.toHaveBeenCalled()
+    expect(runEventTurn).not.toHaveBeenCalled()
+    expect(emitted.map(e => e.type)).toEqual(['state_board', 'summary_updated'])
+
+    // 3. HostAgentManager 防御性归属双保险：bot:starhive 即使被直接投递活跃 Scenario Bot 的本地事件也会静默丢弃
+    const root = makeRoot('starhive-ha-guard-')
+    const ops: Array<{ op: string; body: unknown }> = []
+    const chat = makeFakeChat(root, ops)
+    const starhiveEvents: HostAgentStreamEvent[] = []
+    let llmCalls = 0
+    const starhiveMgr = new HostAgentManager({
+      brokerRoot: root,
+      hostname: 'Node-Local',
+      getChat: () => chat,
+      listManagedProjects: () => ['/srv/app'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: body => { starhiveEvents.push(body.event); return true },
+      eventCoalesceWindowMs: 5,
+      botContext: {
+        id: STARHIVE_BOT_ID,
+        kind: 'starhive',
+        name: 'Starhive',
+        description: 'main',
+        personaPrompt: 'main',
+        hostDeviceId: 'dev-local',
+      },
+      listActiveScenarioBotIds: () => new Set(['bot:scn_personal_assistant']),
+      remote: { selfDeviceId: 'dev-local', getSelfHostname: () => 'Node-Local' },
+      streamImpl: async () => {
+        llmCalls += 1
+        return { text: 'OK', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } }
+      },
+    })
+    try {
+      await writeChatMeta(root, {
+        chatId: 'pa-local-1',
+        engine: 'agy',
+        cwd: '/srv/app',
+        projectPath: '/srv/app',
+        kind: 'task',
+        mode: 'default',
+        title: 'PA Task',
+        orchestrator: remoteBotOrch,
+        createdAt: '2026-12-28T10:00:00.000Z',
+        updatedAt: '2026-12-28T10:00:00.000Z',
+        configRev: 1,
+        baseSeq: 0,
+        hostInstances: [],
+        pendingNativeConfirms: [],
+      })
+      starhiveMgr.onChatEvent({ chatId: 'pa-local-1', seq: 1, event: { type: 'turn_state', state: 'idle' } })
+      await new Promise(r => setTimeout(r, 80))
+      expect(llmCalls).toBe(0)
+      expect(starhiveEvents.filter(e => e.type === 'entry_appended')).toHaveLength(0)
+      expect(starhiveMgr.store.readAllTranscript('device:self')).toHaveLength(0)
+    } finally {
+      starhiveMgr.stop()
+    }
   })
 })

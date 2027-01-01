@@ -34,32 +34,29 @@ const session = {
 }
 
 const engines = {
-  claude: { status: 'ready', activeVersion: '2.1.330' },
   codex: { status: 'missing' },
-  opencode: { status: 'installing', targetVersion: '2.2.1', progress: 0.5 },
-}
-
-const engineUse = {
-  claude: { enabled: true },
-  codex: { enabled: true },
-  opencode: { enabled: true },
 }
 
 const effectiveConfig = {
   rev: 3,
   updatedAt: createdAt,
   deviceId: 'dev-1',
-  model: {
-    name: 'magpie',
-    baseUrl: 'http://192.0.2.23:3425',
-    keySecret: { secretId: 'magpie-key' },
-    defaultModels: { claude: 'main' },
+  engines: {
+    agy: { enabled: true, authMode: 'subscription' as const },
+    codex: { enabled: true, authMode: 'provider' as const, providerId: 'magpie', defaultModel: 'main' },
+    dsh: { enabled: true, authMode: 'provider' as const, providerId: 'magpie' },
   },
+  providers: [
+    {
+      id: 'magpie',
+      name: 'magpie',
+      baseUrl: 'http://192.0.2.23:3425',
+      keySecret: { secretId: 'magpie-key' },
+    },
+  ],
   instructions: { text: '全局指令' },
-  engines: engineUse,
   skills: [],
   mcp: [],
-  agents: [],
 }
 
 const importScan = {
@@ -190,7 +187,7 @@ const brokerReqCases: ReqCase[] = [
     op: 'engines.updateSystem',
     body: { engine: 'agy' },
     response: {},
-    invalid: { engine: 'unknown-engine' },
+    invalid: { engine: '../invalid' },
   },
   {
     op: 'agentConfig.scan',
@@ -269,7 +266,7 @@ const brokerEvtCases: EvtCase[] = [
     op: 'engines.status',
     body: { engines },
     invalid: {
-      engines: { claude: { status: 'ready' } },
+      engines: { codex: { status: 'bad' } },
     },
   },
   {
@@ -478,5 +475,31 @@ describe('hello 回执保持旧形状 + 升级头协商', () => {
     expect(negotiateFeatures(['engines.v1', 'unknown'], ['chat.v2', 'engines.v1'])).toEqual([
       'engines.v1',
     ])
+  })
+
+  it('parseBrokerFrame 对未知 req/evt op 保留 unknownOp 元信息，畸形帧不附带 unknownOp', () => {
+    const reqRes = parseBrokerFrame(
+      JSON.stringify({ t: 'req', id: 'req-42', op: 'future.unknownOp', body: {} }),
+    )
+    expect(reqRes.ok).toBe(false)
+    if (!reqRes.ok) {
+      expect(reqRes.unknownOp).toEqual({ t: 'req', op: 'future.unknownOp', id: 'req-42' })
+    }
+
+    const evtRes = parseBrokerFrame(
+      JSON.stringify({ t: 'evt', op: 'future.unknownEvt', body: { hello: 1 } }),
+    )
+    expect(evtRes.ok).toBe(false)
+    if (!evtRes.ok) {
+      expect(evtRes.unknownOp).toEqual({ t: 'evt', op: 'future.unknownEvt' })
+    }
+
+    const badJson = parseBrokerFrame('{not-json')
+    expect(badJson.ok).toBe(false)
+    if (!badJson.ok) expect(badJson.unknownOp).toBeUndefined()
+
+    const badEnvelope = parseBrokerFrame(JSON.stringify({ t: 'req', op: 'projects.list', body: {} }))
+    expect(badEnvelope.ok).toBe(false)
+    if (!badEnvelope.ok) expect(badEnvelope.unknownOp).toBeUndefined()
   })
 })

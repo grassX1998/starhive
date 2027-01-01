@@ -14,6 +14,7 @@ import { extractScmApiError, mapScmHttpError, safeUrl } from './providerShared.j
 export interface GitLabRequestOptions {
   responseMode?: 'full' | 'tail'
   maxResponseBytes?: number
+  timeoutMs?: number
 }
 
 export type GitLabRequestFn = (

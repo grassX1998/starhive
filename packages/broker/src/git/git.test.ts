@@ -135,6 +135,49 @@ describe('git.discard', () => {
     await manager.discard({ root: repo, paths: ['a.txt'] })
     expect(await readFile(join(repo, 'a.txt'), 'utf8')).toBe('base\n')
   })
+
+  it('在子目录 root 下正确换算 repo 相对 porcelain 路径且不倍增路径、不越界误删', async () => {
+    const repo = await createRepo()
+    const subRoot = join(repo, 'apps', 'web')
+    const decoyDir = join(subRoot, 'apps', 'web')
+    await mkdir(decoyDir, { recursive: true })
+    await writeFile(join(subRoot, 'tracked.txt'), 'orig-sub\n')
+    await writeFile(join(subRoot, 'rename-src.txt'), 'rename-body\n')
+    await writeFile(join(repo, 'outside.txt'), 'outside-orig\n')
+    await git(repo, ['add', '--', 'apps/web/tracked.txt', 'apps/web/rename-src.txt', 'outside.txt'])
+    await git(repo, ['commit', '-m', 'add subproject files'])
+
+    // 预置同名倍增路径诱饵文件（若误用 join(root, porcelainPath) 将会误删这些诱饵）
+    await writeFile(join(decoyDir, 'untracked.txt'), 'decoy-keep-1\n')
+    await writeFile(join(decoyDir, 'staged-new.txt'), 'decoy-keep-2\n')
+
+    // 子目录内：修改已跟踪文件、新增未跟踪文件、暂存新增文件、子目录内重命名、跨边界从仓库根 mv 进子目录
+    await writeFile(join(subRoot, 'tracked.txt'), 'dirty-sub\n')
+    await writeFile(join(subRoot, 'untracked.txt'), 'drop-me\n')
+    await writeFile(join(subRoot, 'staged-new.txt'), 'drop-staged\n')
+    await git(repo, ['add', '--', 'apps/web/staged-new.txt'])
+    await git(repo, ['mv', 'apps/web/rename-src.txt', 'apps/web/rename-dst.txt'])
+    await git(repo, ['mv', 'outside.txt', 'apps/web/moved-in.txt'])
+
+    const manager = createManager(repo)
+    await manager.discard({
+      root: subRoot,
+      paths: ['tracked.txt', 'untracked.txt', 'staged-new.txt', 'rename-src.txt', 'rename-dst.txt', 'moved-in.txt'],
+    })
+
+    // 子目录内的改动全部正确回滚/删除
+    expect(await readFile(join(subRoot, 'tracked.txt'), 'utf8')).toBe('orig-sub\n')
+    await expect(stat(join(subRoot, 'untracked.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(stat(join(subRoot, 'staged-new.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(stat(join(subRoot, 'rename-dst.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(join(subRoot, 'rename-src.txt'), 'utf8')).toBe('rename-body\n')
+    await expect(stat(join(subRoot, 'moved-in.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+
+    // 倍增路径诱饵文件完好无损，且未越界写回子目录外的 outside.txt
+    expect(await readFile(join(decoyDir, 'untracked.txt'), 'utf8')).toBe('decoy-keep-1\n')
+    expect(await readFile(join(decoyDir, 'staged-new.txt'), 'utf8')).toBe('decoy-keep-2\n')
+    await expect(stat(join(repo, 'outside.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
 })
 
 describe('git.diffBase', () => {

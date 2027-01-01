@@ -3,7 +3,7 @@ import type {
   ChatEngine,
   ChatMessageAction,
 } from '@starhive/protocol'
-import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
@@ -16,16 +16,22 @@ import type {
 import { DelegationToolCard, type DelegationTaskTarget } from './DelegationToolCard'
 import { isDelegationToolItem } from './delegationTool'
 import { DiffPreviewCard } from './DiffPreviewCard'
+import type { FileAttachmentCardTarget } from './FileAttachmentCard'
 import { formatTokenCount } from './formatTokens'
 import { MarkdownView } from './MarkdownView'
 import { ReasoningBlock, ReasoningGroup } from './ReasoningBlock'
 import { SendMessageCard } from './SendMessageCard'
+import { StepsToolCard } from './StepsToolCard'
 import type { BlobLoader } from './ToolBlobOutput'
 import { ToolCard } from './ToolCard'
 import { ToolGroup } from './ToolGroup'
 import { protocolToolKind, summarizeSubagentChildren, toolDetailLines } from './toolKind'
+import { useReasoningDurations } from './useReasoningDurations'
 import { MessageTime, UserMessage } from './UserMessage'
+import { useWorkBlockExpandState } from './useWorkBlockExpandState'
 import { isEmptyAssistantItem, isGroupableTool, scanWorkBlockRun, toolKindOf } from './workBlock'
+import { WorkspacePromotionCard } from './WorkspacePromotionCard'
+import type { InlinePromotionActions } from '../hostAgent/promotionDecisionActions'
 
 /** 自适应刷新时钟：1 分钟内消息每秒刷新，1 小时内每 30 秒，更早每 60 秒；无时间戳消息不启动定时器。 */
 function useRelativeClock(items: readonly ChatItem[]): number {
@@ -49,62 +55,6 @@ function useRelativeClock(items: readonly ChatItem[]): number {
   }, [items, now])
 
   return now
-}
-
-type ReasoningTiming = { start: number; last: number; trusted: boolean; length: number; ended: boolean }
-
-/**
- * 协议还没有 reasoning_end：用首次看到（或首个增量）到最后一个增量/结束的时间估算。
- * 从历史里一次性载入的思考块没有可观测的增量，不显示秒数。
- */
-function useReasoningDurations(items: readonly ChatItem[]): Record<string, number> {
-  const timings = useRef(new Map<string, ReasoningTiming>())
-  const [durations, setDurations] = useState<Record<string, number>>({})
-
-  useEffect(() => {
-    const now = Date.now()
-    const tracked = timings.current
-    const seen = new Set<string>()
-    for (const item of items) {
-      if (item.kind !== 'reasoning') continue
-      seen.add(item.id)
-      const timing = tracked.get(item.id)
-      if (timing === undefined) {
-        tracked.set(item.id, {
-          start: now,
-          last: now,
-          trusted: item.draft,
-          length: item.text.length,
-          ended: !item.draft,
-        })
-        continue
-      }
-      if (item.text.length !== timing.length) {
-        timing.length = item.text.length
-        timing.last = now
-        timing.trusted = true
-      }
-      if (!item.draft && !timing.ended) {
-        timing.ended = true
-        timing.last = now
-      }
-    }
-    for (const id of tracked.keys()) {
-      if (!seen.has(id)) tracked.delete(id)
-    }
-    setDurations(previous => {
-      const next: Record<string, number> = {}
-      let changed = false
-      for (const [id, timing] of tracked) {
-        if (timing.trusted) next[id] = Math.max(0, timing.last - timing.start)
-        if (previous[id] !== next[id]) changed = true
-      }
-      if (Object.keys(previous).length !== Object.keys(next).length) changed = true
-      return changed ? next : previous
-    })
-  }, [items])
-
-  return durations
 }
 
 /**
@@ -279,6 +229,7 @@ export const MessageList = memo(function MessageList({
   initialDimmed = false,
   onOpenDiff,
   onOpenFile,
+  onDownloadAttachment,
   onUserAction,
   onOpenChildSession,
   onOpenTask,
@@ -286,6 +237,7 @@ export const MessageList = memo(function MessageList({
   loadImage,
   loadBlob,
   focusTarget,
+  promotionActions,
   v3 = false,
   features,
 }: {
@@ -303,6 +255,7 @@ export const MessageList = memo(function MessageList({
   initialDimmed?: boolean
   onOpenDiff?: (path: string) => void
   onOpenFile?: (path: string, line?: number) => void
+  onDownloadAttachment?: (target: FileAttachmentCardTarget) => Promise<void> | void
   onUserAction?: (item: ChatUserItem, action: ChatMessageAction) => void
   onOpenChildSession?: (childRef: string, summary: string) => void
   onOpenTask?: (target: DelegationTaskTarget) => void
@@ -311,11 +264,13 @@ export const MessageList = memo(function MessageList({
   loadBlob?: BlobLoader
   /** 后台任务「定位」目标；命中折叠组内工具时自动展开。 */
   focusTarget?: { toolId: string; seq: number }
+  promotionActions?: InlinePromotionActions
   v3?: boolean
   /** catalog.features；v3 状态事件按能力逐项显示。 */
   features?: ReadonlySet<ChatCatalogFeature>
 }): ReactNode {
   const durations = useReasoningDurations(items)
+  const expandState = useWorkBlockExpandState()
   const now = useRelativeClock(items)
   const subagents = features?.has('subagents') === true
   const showToolOutput = features?.has('toolOutput') === true
@@ -356,9 +311,10 @@ export const MessageList = memo(function MessageList({
           cursor += 1
         }
         if (group.length >= 2) {
+          const nestedKey = `nested-${child.id}`
           nodes.push(
             <ToolGroup
-              key={`nested-group-${child.id}`}
+              key={child.id}
               items={group}
               {...(cwd === undefined ? {} : { cwd })}
               {...(deviceHome === undefined ? {} : { deviceHome })}
@@ -368,6 +324,10 @@ export const MessageList = memo(function MessageList({
               {...(loadBlob === undefined ? {} : { loadBlob })}
               {...(onOpenDiff === undefined ? {} : { onOpenDiff })}
               {...(onOpenFile === undefined ? {} : { onOpenFile })}
+              defaultOpen={expandState.getToolGroupDefaultOpen(nestedKey, group)}
+              initialExpandedIds={expandState.getInitialExpandedToolIds(group)}
+              onOpenChange={open => expandState.setToolGroupOpen(nestedKey, open)}
+              onToggleItem={expandState.setToolExpanded}
             />,
           )
           index = cursor
@@ -384,6 +344,15 @@ export const MessageList = memo(function MessageList({
     const item = displayTool(source)
     const children = childrenByParent.get(item.toolId) ?? []
     const nested = children.length === 0 ? undefined : renderNestedTools(children)
+    if (toolKindOf(item, v3) === 'steps') {
+      return (
+        <StepsToolCard
+          item={item}
+          {...(loadBlob === undefined ? {} : { loadBlob })}
+          v3={v3}
+        />
+      )
+    }
     if (toolKindOf(item, v3) === 'message') {
       return (
         <SendMessageCard
@@ -400,7 +369,12 @@ export const MessageList = memo(function MessageList({
         />
       )
     }
-    const childStats = children.length === 0 ? undefined : summarizeSubagentChildren(children)
+    const detailStepCount =
+      item.detail !== undefined && 'stepCount' in item.detail ? (item.detail.stepCount ?? 0) : 0
+    const childStats =
+      children.length === 0 && detailStepCount === 0
+        ? undefined
+        : summarizeSubagentChildren(children, item.detail)
     if (isDelegationToolItem(item, v3)) {
       return (
         <DelegationToolCard
@@ -438,6 +412,8 @@ export const MessageList = memo(function MessageList({
           : {})}
         {...(onOpenTask === undefined ? {} : { onOpenTask })}
         {...(onOpenProject === undefined ? {} : { onOpenProject })}
+        defaultOpen={expandState.isToolExpanded(item.id)}
+        onOpenChange={open => expandState.setToolExpanded(item.id, open)}
         v3={v3}
       />
     )
@@ -455,6 +431,7 @@ export const MessageList = memo(function MessageList({
             now={now}
             loadImage={loadImage}
             {...(onOpenFile === undefined ? {} : { onOpenFile })}
+            {...(onDownloadAttachment === undefined ? {} : { onDownloadAttachment })}
             {...(onUserAction === undefined ? {} : { onUserAction })}
           />
         )
@@ -481,6 +458,8 @@ export const MessageList = memo(function MessageList({
             draft={item.draft}
             {...(duration === undefined ? {} : { durationMs: duration })}
             {...(loadBlob === undefined ? {} : { loadBlob })}
+            defaultOpen={expandState.getReasoningDefaultOpen(item.id)}
+            onOpenChange={open => expandState.setReasoningOpen(item.id, open)}
           />
         )
       }
@@ -506,6 +485,13 @@ export const MessageList = memo(function MessageList({
         return <AnsweredRecord item={item} />
       case 'workspace_promoted':
         return <WorkspacePromotedMilestone item={item} />
+      case 'workspace_promotion_req':
+        return (
+          <WorkspacePromotionCard
+            item={item}
+            {...(promotionActions === undefined ? {} : { actions: promotionActions })}
+          />
+        )
     }
   }
 
@@ -545,6 +531,8 @@ export const MessageList = memo(function MessageList({
               }
             })}
             {...(loadBlob === undefined ? {} : { loadBlob })}
+            defaultOpen={expandState.getReasoningDefaultOpen(item.id)}
+            onOpenChange={open => expandState.setReasoningOpen(item.id, open)}
           />
         )
       const singleTool = run.tools.length === 1 ? run.tools[0] : undefined
@@ -575,6 +563,10 @@ export const MessageList = memo(function MessageList({
             {...(loadBlob === undefined ? {} : { loadBlob })}
             {...(onOpenDiff === undefined ? {} : { onOpenDiff })}
             {...(onOpenFile === undefined ? {} : { onOpenFile })}
+            defaultOpen={expandState.getToolGroupDefaultOpen(item.id, run.tools)}
+            initialExpandedIds={expandState.getInitialExpandedToolIds(run.tools)}
+            onOpenChange={open => expandState.setToolGroupOpen(item.id, open)}
+            onToggleItem={expandState.setToolExpanded}
           />
         )
       const stacked =
@@ -590,7 +582,7 @@ export const MessageList = memo(function MessageList({
           </>
         )
       const workNode = (
-        <Fragment key={`work-${item.id}`}>
+        <Fragment key={item.id}>
           {stacked}
           {run.standaloneTools.map(standalone => (
             <Fragment key={standalone.id}>{renderToolTree(standalone)}</Fragment>
@@ -599,7 +591,7 @@ export const MessageList = memo(function MessageList({
       )
       rendered.push(
         dimmed ? (
-          <div key={`dim-work-${item.id}`} className="cmsg dim">
+          <div key={item.id} className="cmsg dim">
             {workNode}
           </div>
         ) : (

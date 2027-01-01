@@ -208,7 +208,7 @@ export default [
     files: ['packages/broker/src/chat/adapters/shared/**/*.ts'],
     ignores: ['**/*.test.ts'],
     rules: ban(
-      ['../claude', '../claude.*', '../claude/**', '../codex', '../codex.*', '../codex/**', '../opencode', '../opencode.*', '../opencode/**', '../agy', '../agy.*', '../agy/**', '../../host/*', '../../managerParts/*', '../../storage/*', '../../agent-host*', '../../manager*'],
+      ['../codex', '../codex.*', '../codex/**', '../opencode', '../opencode.*', '../opencode/**', '../agy', '../agy.*', '../agy/**', '../../host/*', '../../managerParts/*', '../../storage/*', '../../agent-host*', '../../manager*'],
       'chat/adapters/shared primitives must stay adapter- and host-agnostic.',
     ),
   },
@@ -229,10 +229,6 @@ export default [
     files: ['packages/broker/src/chat/host/**/*.ts'],
     ignores: ['**/*.test.ts'],
     rules: ban(['../agent-host', '../agent-host.*', '../manager', '../manager.*', '../managerParts/*'], 'chat/host controllers must not import back into agent-host or manager.'),
-  },
-  {
-    files: ['packages/broker/src/chat/adapters/claude/**/*.ts'],
-    rules: ban(['../claude', '../claude.*'], 'claude adapter submodules must not import back into ../claude.'),
   },
   {
     files: ['packages/broker/src/chat/adapters/codex/**/*.ts'],
@@ -368,7 +364,13 @@ export default [
     ),
   },
   {
-    files: ['packages/*/src/**/*.{ts,tsx}', 'apps/*/src/**/*.{ts,tsx}', 'apps/*/scripts/**/*.{js,mjs}', 'scripts/**/*.{js,mjs}'],
+    files: [
+      'packages/*/src/**/*.{ts,tsx}',
+      'packages/*/scripts/**/*.{js,mjs}',
+      'apps/*/src/**/*.{ts,tsx}',
+      'apps/*/scripts/**/*.{js,mjs}',
+      'scripts/**/*.{js,mjs}',
+    ],
     ignores: ['**/*.test.*', '**/*.spec.*', '**/__fixtures__/**', '**/test/**', '**/contract/**'],
     rules: {
       'max-lines': ['error', { max: 650, skipBlankLines: false, skipComments: false }],

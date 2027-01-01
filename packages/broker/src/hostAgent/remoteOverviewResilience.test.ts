@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   BROKER_FEATURES,
@@ -199,7 +199,7 @@ describe('HostAgent remote overview & overlay resilience', () => {
         selfDeviceId: 'dev-root',
         getSelfHostname: () => 'glu-server',
         getPeerPool: () => mock.pool,
-        overviewRpcTimeoutMs: 60,
+        overviewRpcTimeoutMs: 500,
         overviewFailureCooldownMs: 30_000,
       },
     })
@@ -213,27 +213,31 @@ describe('HostAgent remote overview & overlay resilience', () => {
       ])
       const elapsedMs = Date.now() - startMs
 
-      // 非阻塞首屏返回：远低于 10s，且不阻塞等待 60ms 的挂起探测
-      expect(elapsedMs).toBeLessThan(150)
+      // 非阻塞首屏返回：严格低于 500ms 挂起探测超时，同时容忍高负载 CI 调度抖动
+      expect(elapsedMs).toBeLessThan(450)
       expect(subRes.board.clusterDevices?.some(d => d.deviceId === 'dev-root')).toBe(true)
       expect(getRes.board.clusterDevices?.some(d => d.deviceId === 'legacy-hung')).toBe(true)
       expect(boardRes.clusterDevices?.some(d => d.deviceId === 'remote-hung')).toBe(true)
 
-      // 等待后台刷新完成（健康节点返回，挂起节点在 60ms 短超时后失败）
-      await new Promise(resolve => setTimeout(resolve, 120))
+      // 等待后台刷新完成（健康节点返回，挂起节点在 500ms 短超时后失败）
+      await vi.waitFor(
+        () => {
+          expect(events.some(e => e.event.type === 'state_board')).toBe(true)
+        },
+        { timeout: 2000 },
+      )
 
-      // 确认所有单节点探测均使用短超时（60ms），且 in-flight 去重避免重复并发请求
+      // 确认所有单节点探测均使用短超时（500ms），且 in-flight 去重避免重复并发请求
       const legacyReqs = mock.requests.filter(r => r.deviceId === 'legacy-hung')
       const remoteHungReqs = mock.requests.filter(r => r.deviceId === 'remote-hung')
       expect(legacyReqs.length).toBe(1)
       expect(legacyReqs[0]?.op).toBe('projects.list')
-      expect(legacyReqs[0]?.timeoutMs).toBe(60)
+      expect(legacyReqs[0]?.timeoutMs).toBe(500)
       expect(remoteHungReqs.length).toBe(1)
       expect(remoteHungReqs[0]?.op).toBe('hostAgent.remote.board')
-      expect(remoteHungReqs[0]?.timeoutMs).toBe(60)
+      expect(remoteHungReqs[0]?.timeoutMs).toBe(500)
 
       // 健康节点后台刷新完成后广播 state_board，后续 getAgent 直接命中缓存
-      expect(events.some(e => e.event.type === 'state_board')).toBe(true)
       const refreshed = await manager.getAgent({ kind: 'device' })
       const healthyItem = refreshed.board.clusterDevices?.find(d => d.deviceId === 'healthy-peer')
       expect(healthyItem?.managedProjectsCount).toBe(1)
@@ -366,7 +370,7 @@ describe('HostAgent remote overview & overlay resilience', () => {
                     {
                       chatId: 'rem-task-1',
                       title: '远端任务 1',
-                      engine: 'claude',
+                      engine: 'agy',
                       projectPath: '/srv/app',
                       turnState: 'running',
                       updatedAt: '2026-01-01T00:00:00.000Z',
@@ -449,16 +453,14 @@ describe('HostAgent remote overview & overlay resilience', () => {
     }
   })
 
-  it('gives aggregate hostAgent read ops higher mesh timeout than inner per-peer probe timeouts', () => {
-    expect(defaultTimeoutForMeshOp('hostAgent.subscribe')).toBeGreaterThanOrEqual(20_000)
-    expect(defaultTimeoutForMeshOp('hostAgent.get')).toBeGreaterThanOrEqual(20_000)
-    expect(defaultTimeoutForMeshOp('hostAgent.list')).toBeGreaterThanOrEqual(20_000)
+  it('gives aggregate bot/remote read ops higher mesh timeout than inner per-peer probe timeouts', () => {
+    expect(defaultTimeoutForMeshOp('bot.summaries')).toBeGreaterThanOrEqual(20_000)
     expect(defaultTimeoutForMeshOp('hostAgent.remote.board')).toBeGreaterThanOrEqual(20_000)
   })
 
-  it('gives hostAgent.compress a long mesh timeout to cover LLM summarization and turn lock queueing', () => {
-    expect(defaultTimeoutForMeshOp('hostAgent.compress')).toBe(180_000)
-    expect(defaultTimeoutForMeshOp('hostAgent.compress', 240_000)).toBe(240_000)
-    expect(defaultTimeoutForMeshOp('hostAgent.compress', 2_000)).toBe(2_000)
+  it('gives bot.rpc a long mesh timeout to cover LLM summarization and turn lock queueing', () => {
+    expect(defaultTimeoutForMeshOp('bot.rpc')).toBe(180_000)
+    expect(defaultTimeoutForMeshOp('bot.rpc', 240_000)).toBe(240_000)
+    expect(defaultTimeoutForMeshOp('bot.rpc', 2_000)).toBe(2_000)
   })
 })

@@ -78,27 +78,15 @@ function makeBoard(activeTriggersCount?: number): HostAgentStateBoard {
 }
 
 describe('TaskTrigger 客户端与 useHostAgentSession 数据层', () => {
-  it('HostAgentRpcClient 与 BotRpcClient 正确转发 triggers.list / triggers.cancel', async () => {
+  it('BotRpcClient 正确转发 triggers.list / triggers.cancel，HostAgentRpcClient 仅保留 memory.*', async () => {
     const request = vi.fn().mockResolvedValue({ triggers: [], recentRuns: [], cancelledIds: ['trg-1'] })
     const host = { request } as unknown as ConnChannelHost
     const hostClient = new HostAgentRpcClient(host)
     const botClient = new BotRpcClient(host)
 
-    await hostClient.listTriggers('dev-1', { scope: DEVICE_SCOPE, status: 'active', limit: 20 })
-    expect(request).toHaveBeenCalledWith('hostAgent.triggers.list', {
-      deviceId: 'dev-1',
-      scope: DEVICE_SCOPE,
-      status: 'active',
-      limit: 20,
-    })
-
-    await hostClient.cancelTrigger('dev-1', { scope: DEVICE_SCOPE, triggerId: 'trg-1', reason: '手动取消' })
-    expect(request).toHaveBeenCalledWith('hostAgent.triggers.cancel', {
-      deviceId: 'dev-1',
-      scope: DEVICE_SCOPE,
-      triggerId: 'trg-1',
-      reason: '手动取消',
-    })
+    expect('listTriggers' in hostClient).toBe(false)
+    expect('listCrons' in hostClient).toBe(false)
+    expect(typeof hostClient.inspectMemory).toBe('function')
 
     await botClient.listTriggers('bot:scn_demo', { status: 'all', chatId: 'chat-a' })
     expect(request).toHaveBeenCalledWith('bot.rpc', {
@@ -141,11 +129,10 @@ describe('TaskTrigger 客户端与 useHostAgentSession 数据层', () => {
           models: [],
         }),
         listProposals: vi.fn().mockResolvedValue({ proposals: [] }),
-        listCrons: vi.fn().mockResolvedValue({ jobs: [], recentRuns: [] }),
         listTriggers: vi.fn().mockResolvedValue({ triggers: [t1, t2], recentRuns: [] }),
         cancelTrigger: cancelTriggerMock,
       },
-    } as unknown as UiConnection
+    } as unknown as import('../bot/botConnectionAdapter').BotAdaptedConnection
 
     const onToast = vi.fn()
     const { result } = renderHook(() =>
@@ -220,11 +207,10 @@ describe('TaskTrigger 客户端与 useHostAgentSession 数据层', () => {
         }),
         unsubscribe: vi.fn().mockResolvedValue({}),
         listProposals: vi.fn().mockResolvedValue({ proposals: [] }),
-        listCrons: vi.fn().mockResolvedValue({ jobs: [], recentRuns: [] }),
         listTriggers,
         cancelTrigger,
       },
-    } as unknown as UiConnection
+    } as unknown as import('../bot/botConnectionAdapter').BotAdaptedConnection
 
     const adapted = createBotConnectionAdapter(rawConn, 'bot:scn_ops', 'dev-2')
     const { result } = renderHook(() =>
@@ -252,5 +238,25 @@ describe('TaskTrigger 客户端与 useHostAgentSession 数据层', () => {
     })
     expect(result.current.triggers[0]?.status).toBe('fired')
     expect(result.current.activeTriggersCount).toBe(0)
+
+    // triggers_changed 后应防抖补拉 listTriggers 以刷新 triggerRecentRuns 与 triggerTaskMeta
+    listTriggers.mockResolvedValueOnce({
+      triggers: [makeTrigger({ status: 'fired' })],
+      recentRuns: [
+        {
+          runId: 'trun-1',
+          triggerId: 'trg-1',
+          triggerName: 'PR 合入后启动冒烟',
+          firedAt: '2026-12-14T08:05:00.000Z',
+          outcome: 'woke_bot',
+        },
+      ],
+      taskMeta: { 'chat-a': { title: '发布任务', projectPath: '/repo/a' } },
+    })
+    await waitFor(() => expect(listTriggers).toHaveBeenCalledTimes(2), { timeout: 1500 })
+    await waitFor(() => {
+      expect(result.current.triggerRecentRuns).toHaveLength(1)
+      expect(result.current.triggerTaskMeta['chat-a']?.title).toBe('发布任务')
+    })
   })
 })

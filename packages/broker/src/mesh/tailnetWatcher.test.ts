@@ -8,7 +8,14 @@ import type { DeviceSummary, TailnetInfo } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { silentLogger } from '../log.js'
-import { filterNonLoopbackIps, isLoopbackIp } from '../tailnet.js'
+import {
+  filterLanIps,
+  filterNonLoopbackIps,
+  isLinkLocalIp,
+  isLoopbackIp,
+  isTailnetIp,
+  isWildcardBindIp,
+} from '../tailnet.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
 import type { LocalWebService } from './localWeb.js'
 import type { MtlsPeerPool } from './peerPool.js'
@@ -65,6 +72,73 @@ describe('isLoopbackIp & filterNonLoopbackIps', () => {
     expect(
       filterNonLoopbackIps(['127.0.0.1', '::1', '::ffff:127.0.0.1', '100.64.0.6', '10.0.0.8']),
     ).toEqual(['100.64.0.6', '10.0.0.8'])
+  })
+})
+
+describe('isTailnetIp, isLinkLocalIp, isWildcardBindIp & filterLanIps', () => {
+  const belowCgnat = [100, 63, 255, 255].join('.')
+  const aboveCgnat = [100, 128, 0, 0].join('.')
+
+  it.each([
+    ['100.64.0.1', true],
+    ['100.127.255.254', true],
+    ['::ffff:100.64.0.3', true],
+    ['0:0:0:0:0:ffff:100.127.0.1', true],
+    ['fd7a:115c:a1e0::1', true],
+    ['[FD7A:115C:A1E0::2]', true],
+    [belowCgnat, false],
+    [aboveCgnat, false],
+    ['192.168.1.55', false],
+    ['10.0.0.8', false],
+    ['', false],
+  ])('isTailnetIp(%s) -> %s', (ip, expected) => {
+    expect(isTailnetIp(ip)).toBe(expected)
+  })
+
+  it.each([
+    ['169.254.1.2', true],
+    ['::ffff:169.254.10.20', true],
+    ['fe80::1', true],
+    ['fe80::1%eth0', true],
+    ['febf::1', true],
+    ['fec0::1', false],
+    ['192.168.1.1', false],
+  ])('isLinkLocalIp(%s) -> %s', (ip, expected) => {
+    expect(isLinkLocalIp(ip)).toBe(expected)
+  })
+
+  it.each([
+    ['0.0.0.0', true],
+    ['::', true],
+    ['[::]', true],
+    ['0:0:0:0:0:0:0:0', true],
+    ['127.0.0.1', false],
+    ['192.168.1.1', false],
+  ])('isWildcardBindIp(%s) -> %s', (ip, expected) => {
+    expect(isWildcardBindIp(ip)).toBe(expected)
+  })
+
+  it('filterLanIps retains only real deduplicated LAN IPs', () => {
+    expect(
+      filterLanIps([
+        '',
+        '127.0.0.1',
+        '::1',
+        '100.64.0.1',
+        '100.127.255.254',
+        '::ffff:100.64.0.3',
+        'fd7a:115c:a1e0::1',
+        '169.254.1.2',
+        'fe80::1%eth0',
+        '0.0.0.0',
+        '::',
+        '10.0.0.8',
+        '192.168.1.55',
+        '192.168.1.55',
+        belowCgnat,
+        aboveCgnat,
+      ]),
+    ).toEqual(['10.0.0.8', '192.168.1.55', belowCgnat, aboveCgnat])
   })
 })
 
@@ -141,9 +215,10 @@ describe('TailnetWatcher', () => {
     expect(watcher.currentTailnet).toEqual(nextInfo)
 
     // Transient detect() returning null on fingerprint change does not clear currentTailnet
+    // and schedules a short-backoff retry rather than committing the new fingerprint
     fingerprint = 'eth0=192.168.1.11,tailscale0=100.64.0.99'
     detected = null
-    await vi.advanceTimersByTimeAsync(100)
+    await vi.advanceTimersByTimeAsync(50)
     expect(detect).toHaveBeenCalledTimes(4)
     expect(onTailnetChanged).toHaveBeenCalledTimes(2)
     expect(watcher.currentTailnet).toEqual(nextInfo)
@@ -182,6 +257,68 @@ describe('TailnetWatcher', () => {
     await vi.advanceTimersByTimeAsync(40)
     expect(onTailnetChanged).toHaveBeenCalledTimes(3)
     expect(watcher.currentTailnet).toEqual(detected)
+  })
+
+  it('keeps retrying with short backoff in steady state when rebind or detect fails on IP change', async () => {
+    vi.useFakeTimers()
+    const initial: TailnetInfo = { ip: '100.64.0.6', name: 'ivo-wsl' }
+    const nextInfo: TailnetInfo = { ip: '100.64.0.99', name: 'ivo-wsl' }
+    let fingerprint = 'eth0=192.168.1.10,tailscale0=100.64.0.6'
+    let detected: TailnetInfo | null = nextInfo
+    let rebindAttempt = 0
+    const detect = vi.fn(async () => detected)
+    const onTailnetChanged = vi.fn(async () => {
+      rebindAttempt += 1
+      if (rebindAttempt === 1) return false
+      if (rebindAttempt === 2) throw new Error('temporary bind error')
+      return true
+    })
+
+    const watcher = new TailnetWatcher({
+      initialTailnet: initial,
+      detect,
+      getNetworkFingerprint: () => fingerprint,
+      onTailnetChanged,
+      coldStartBackoffMs: [10, 20, 40],
+      steadyPollMs: 100,
+    })
+    cleanups.push(() => watcher.stop())
+    watcher.start()
+
+    // 稳态下网卡指纹变更，首次重绑返回 false，不得覆写 lastFingerprint，进入短退避 pendingRetry
+    fingerprint = 'eth0=192.168.1.10,tailscale0=100.64.0.99'
+    await vi.advanceTimersByTimeAsync(100)
+    expect(detect).toHaveBeenCalledTimes(1)
+    expect(onTailnetChanged).toHaveBeenCalledTimes(1)
+    expect(watcher.currentTailnet).toEqual(initial)
+
+    // 10ms 短退避重试（指纹未再变），第 2 次抛错，继续短退避
+    await vi.advanceTimersByTimeAsync(10)
+    expect(detect).toHaveBeenCalledTimes(2)
+    expect(onTailnetChanged).toHaveBeenCalledTimes(2)
+    expect(watcher.currentTailnet).toEqual(initial)
+
+    // 20ms 短退避重试，第 3 次成功，提交 lastFingerprint 并恢复稳态
+    await vi.advanceTimersByTimeAsync(20)
+    expect(detect).toHaveBeenCalledTimes(3)
+    expect(onTailnetChanged).toHaveBeenCalledTimes(3)
+    expect(watcher.currentTailnet).toEqual(nextInfo)
+
+    // 恢复稳态且指纹未变 -> 零子进程探测
+    await vi.advanceTimersByTimeAsync(350)
+    expect(detect).toHaveBeenCalledTimes(3)
+
+    // 稳态下指纹变化但 detect() 暂时失败返回 null -> 同样走短退避直至探测确认未变后恢复稳态
+    fingerprint = 'eth0=192.168.1.11,tailscale0=100.64.0.99'
+    detected = null
+    await vi.advanceTimersByTimeAsync(50)
+    expect(detect).toHaveBeenCalledTimes(4)
+    detected = nextInfo
+    await vi.advanceTimersByTimeAsync(10)
+    expect(detect).toHaveBeenCalledTimes(5)
+    expect(onTailnetChanged).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(350)
+    expect(detect).toHaveBeenCalledTimes(5)
   })
 })
 
@@ -234,6 +371,46 @@ describe('NS4 directory anti-pollution & loopback fallback guard', () => {
     expect(presence?.tailnetName).toBe('ivo-wsl')
     expect(presence?.lanIps).toEqual([])
     expect(ws.toPeerDirectoryDocument().devices[0]?.tailnetIp).toBe('100.64.0.6')
+  })
+
+  it('publishBrokerSelfPresence keeps only real LAN IPs in lanIps while preserving tailnetIp', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-presence-lan-filter-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const { runtime: ws } = WorkspaceRuntime.initRoot({
+      root,
+      label: 'node-lan-filter',
+      webPassphrase: 'passphrase-strong-1234',
+    })
+    cleanups.push(() => ws.close())
+
+    await publishBrokerSelfPresence({
+      deviceId: ws.deviceId,
+      workspace: ws,
+      tailnet: { ip: '100.64.0.6', name: 'node-lan-filter' },
+      boundHosts: [
+        '127.0.0.1',
+        '100.64.0.6',
+        'fd7a:115c:a1e0::1',
+        '169.254.1.2',
+        'fe80::1%eth0',
+        '0.0.0.0',
+        '::',
+        '192.168.1.55',
+      ],
+      peerPort: 8445,
+      hostname: 'node-lan-filter',
+      os: 'linux',
+      arch: 'x64',
+      version: '0.60.0',
+      home: '/home/test',
+      webController: null,
+      requestedFeatures: () => ['mesh.v1', 'workspace.v1'],
+      buildLocalSummary: () => makeSummary(ws.deviceId),
+    })
+
+    const presence = ws.store.getSnapshot().ns4[ws.deviceId]?.data
+    expect(presence?.tailnetIp).toBe('100.64.0.6')
+    expect(presence?.lanIps).toEqual(['192.168.1.55'])
   })
 
   it('skips loopback lanIps in toPeerDirectoryDocument fallback while keeping explicit 127.0.0.1 tailnetIp', async () => {
@@ -370,7 +547,7 @@ describe('rebindBrokerOnTailnetChange & PeerServer.reconcileHosts', () => {
     expect(localWeb.syncTailnetIp).toHaveBeenCalledWith('100.64.0.6')
     const presence = ws.store.getSnapshot().ns4[ws.deviceId]?.data
     expect(presence?.tailnetIp).toBe('100.64.0.6')
-    expect(presence?.lanIps).toEqual(['100.64.0.6'])
+    expect(presence?.lanIps).toEqual([])
     expect(presence?.peerPort).toBe(listenRes.port)
     expect(peerPool.syncDirectory).toHaveBeenCalledTimes(1)
     expect(peerPool.nudgeReconnect).toHaveBeenCalledTimes(1)
@@ -390,6 +567,7 @@ describe('rebindBrokerOnTailnetChange & PeerServer.reconcileHosts', () => {
       runtime: {} as DeviceRuntime,
       tls: ws.ensureTlsMaterial(),
       isRevoked: () => false,
+      classifyPeerCert: cert => ws.classifyPeerCert(cert),
       getSummary: () => makeSummary(ws.deviceId),
       logger: silentLogger,
     })
@@ -440,6 +618,7 @@ describe('rebindBrokerOnTailnetChange & PeerServer.reconcileHosts', () => {
       runtime: {} as DeviceRuntime,
       tls: ws.ensureTlsMaterial(),
       isRevoked: () => false,
+      classifyPeerCert: cert => ws.classifyPeerCert(cert),
       getSummary: () => makeSummary(ws.deviceId),
       logger: silentLogger,
     })

@@ -187,4 +187,103 @@ describe('Host Agent LLM 代理传输层（Batch 5 P1-12）', () => {
       ),
     ).rejects.toSatisfy((err: Error) => !err.message.includes('topSecretPass') && !err.message.includes('secretUser'))
   })
+
+  it('forceFreshConnection 打破 Keep-Alive 连接复用、透传 x-client-request-id 且严格白名单脱敏诊断响应头', async () => {
+    const seenRequests: Array<{
+      clientRequestId?: string
+      connection?: string
+      remotePort?: number
+    }> = []
+    const apiSecret = 'sk-test-mock-diag-secret-999'
+    const longChannelVal = `chan-${'x'.repeat(200)}`
+
+    const target = await startHttpServer((req, res) => {
+      seenRequests.push({
+        ...(typeof req.headers['x-client-request-id'] === 'string'
+          ? { clientRequestId: req.headers['x-client-request-id'] }
+          : {}),
+        ...(typeof req.headers.connection === 'string'
+          ? { connection: req.headers.connection.toLowerCase() }
+          : {}),
+        ...(req.socket.remotePort !== undefined ? { remotePort: req.socket.remotePort } : {}),
+      })
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'x-request-id': `req-upstream-${apiSecret}`,
+        'anthropic-request-id': 'ant-req-42',
+        'x-upstream-channel': longChannelVal,
+        'x-gateway-route': 'pool-b',
+        'cf-ray': '8f123456-SJC',
+        via: '1.1 magpie',
+        // 敏感头及含敏感关键词的前缀头绝不可透出
+        authorization: 'Bearer ultra-secret',
+        'x-api-key': apiSecret,
+        'set-cookie': 'sid=secret-cookie; HttpOnly',
+        'proxy-authorization': 'Basic dXNlcjpwYXNz',
+        'x-upstream-token': 'leak-token',
+        'x-provider-api-key': 'leak-key',
+      })
+      res.end(
+        'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_9","model":"claude-real-model","usage":{"input_tokens":10}}}\n\nevent: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
+      )
+    })
+
+    const route: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/main',
+      protocol: 'anthropic-messages',
+      endpointUrl: `http://127.0.0.1:${target.port}/v1/messages`,
+      apiKey: apiSecret,
+      proxyMode: 'direct',
+    }
+
+    const res1 = await streamHostLlm(route, {
+      systemPrefix: 'sys',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      clientRequestId: 'sh_req_001',
+    })
+    const res2 = await streamHostLlm(route, {
+      systemPrefix: 'sys',
+      messages: [{ role: 'user', content: 'hi again' }],
+      tools: [],
+      clientRequestId: 'sh_req_002',
+      forceFreshConnection: true,
+    })
+
+    expect(seenRequests).toHaveLength(2)
+    expect(seenRequests[0]?.clientRequestId).toBe('sh_req_001')
+    expect(seenRequests[1]?.clientRequestId).toBe('sh_req_002')
+    expect(seenRequests[1]?.connection).toBe('close')
+    expect(seenRequests[1]?.remotePort).not.toBe(seenRequests[0]?.remotePort)
+
+    expect(res1.responseMeta?.clientRequestId).toBe('sh_req_001')
+    expect(res1.responseMeta?.responseModel).toBe('claude-real-model')
+    expect(res1.responseMeta?.responseId).toBe('msg_9')
+    expect(res2.responseMeta?.clientRequestId).toBe('sh_req_002')
+
+    const diagHeaders = res1.responseMeta?.diagnosticHeaders
+    expect(diagHeaders).toBeDefined()
+    expect(diagHeaders?.['x-request-id']).toBe('req-upstream-[redacted]')
+    expect(diagHeaders?.['anthropic-request-id']).toBe('ant-req-42')
+    expect(diagHeaders?.['x-gateway-route']).toBe('pool-b')
+    expect(diagHeaders?.['cf-ray']).toBe('8f123456-SJC')
+    expect(diagHeaders?.via).toBe('1.1 magpie')
+    expect((diagHeaders?.['x-upstream-channel'] ?? '').length).toBeLessThanOrEqual(128)
+    // 确认任何敏感头都未被采集
+    for (const forbidden of [
+      'authorization',
+      'x-api-key',
+      'set-cookie',
+      'proxy-authorization',
+      'x-upstream-token',
+      'x-provider-api-key',
+    ]) {
+      expect(diagHeaders?.[forbidden]).toBeUndefined()
+    }
+    expect(JSON.stringify(diagHeaders)).not.toContain(apiSecret)
+    expect(JSON.stringify(diagHeaders)).not.toContain('secret-cookie')
+    expect(JSON.stringify(diagHeaders)).not.toContain('ultra-secret')
+  })
 })

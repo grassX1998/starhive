@@ -26,8 +26,6 @@ function makeRouter(): PeerRouter {
     selfDeviceId: 'dev-root',
     isOnline: () => true,
     hasCap: () => true,
-    hasFeature: () => true,
-    hasEnginesV2: () => true,
     currentGen: () => 1,
     getSummary: () => undefined,
     listSummaries: () => [],
@@ -188,7 +186,6 @@ describe('MeshWebServer desktop IPC auth, device challenge login, RBAC & WS revo
           releases: [],
           syncing: false,
           autoUpdate: {
-            gateway: false,
             devices: {},
           },
         },
@@ -251,7 +248,7 @@ describe('MeshWebServer desktop IPC auth, device challenge login, RBAC & WS revo
         await fetch(`${origin}/api/desktop/pair/start`, {
           method: 'POST',
           headers: desktopHeaders,
-          body: JSON.stringify({ pairingToken: 'starhive-pair-v1:abc' }),
+          body: JSON.stringify({ pairingToken: 'starhive-pair-v2:abc' }),
         })
       ).status,
     ).toBe(200)

@@ -10,8 +10,9 @@ import {
   type DreamRunResult, type HierarchicalMemoryStore, type MemoryActor, type MemoryScopeRef,
 } from '../memory/index.js'
 import {
-  appendDreamScheduleTelemetry, hasUnconsumedTelemetryDigests,
-  type DreamScheduleOutcome, type DreamScheduleTrigger,
+  appendDreamScheduleTelemetry, classifyDreamErrorCode, hasUnconsumedTelemetryDigests,
+  sanitizeDreamErrorSummary,
+  type DreamScheduleErrorCode, type DreamScheduleOutcome, type DreamScheduleTrigger,
 } from '../telemetry/dreamTelemetry.js'
 import {
   runTelemetryPhase2Cycle,
@@ -20,6 +21,7 @@ import {
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { streamHostLlm, type HostLlmFetch } from './llmClient.js'
 import { buildMemoryActor } from './memoryBridge.js'
+import { createStreamAbortGuard } from './sseStream.js'
 import type { HostAgentBotContext } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID } from './storeHelpers.js'
@@ -27,7 +29,7 @@ import type { HostTaskBridge } from './taskBridge.js'
 import type { HostCreateTaskInput } from './taskBridgeHelpers.js'
 import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
 
-export const DEFAULT_DREAM_TIMEOUT_MS = 60_000
+export const DEFAULT_DREAM_TIMEOUT_MS = 180_000
 export const DEFAULT_DREAM_MAX_TOKENS = 2_048
 
 export type SilentDreamActivityKind = 'auto_archive' | 'task_terminal' | 'silent_event'
@@ -157,9 +159,10 @@ export class HostIdleDreamRunner {
   }
 
   private telemetryScope(): string {
-    return this.deps.botContext !== undefined
-      ? `bot:${this.deps.botContext.id}`
-      : 'global'
+    if (this.deps.botContext === undefined) return 'global'
+    const id = this.deps.botContext.id.trim()
+    if (id.length === 0) return 'global'
+    return id.startsWith('bot:') ? id : `bot:${id}`
   }
 
   private buildActor(): MemoryActor {
@@ -174,6 +177,8 @@ export class HostIdleDreamRunner {
     outcome: DreamScheduleOutcome
     track?: DreamRunResult['track']
     reason?: string
+    errorCode?: DreamScheduleErrorCode
+    errorSummary?: string
     nextPlannedAt?: string
     idleMs?: number
   }): void {
@@ -186,6 +191,8 @@ export class HostIdleDreamRunner {
         outcome: event.outcome,
         ...(event.track !== undefined ? { track: event.track } : {}),
         ...(event.reason !== undefined ? { reason: event.reason } : {}),
+        ...(event.errorCode !== undefined ? { errorCode: event.errorCode } : {}),
+        ...(event.errorSummary !== undefined ? { errorSummary: event.errorSummary } : {}),
         ...(event.nextPlannedAt !== undefined ? { nextPlannedAt: event.nextPlannedAt } : {}),
         pendingSilentCount: this.pendingSilentCount,
         ...(event.idleMs !== undefined ? { idleMs: event.idleMs } : {}),
@@ -453,7 +460,14 @@ export class HostIdleDreamRunner {
       return await runPromise
     } catch (error) {
       this.logger.warn(`hostAgent idle dreaming failed: ${String(error)}`)
-      this.recordTelemetry({ trigger, outcome: 'failed', reason: 'unexpected_error' })
+      const rawError = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+      this.recordTelemetry({
+        trigger,
+        outcome: 'failed',
+        reason: 'unexpected_error',
+        errorCode: 'unexpected_error',
+        errorSummary: sanitizeDreamErrorSummary(rawError),
+      })
       return null
     } finally {
       if (this.activeRun === runPromise) this.activeRun = null
@@ -522,23 +536,29 @@ export class HostIdleDreamRunner {
         callLlm: async ({ systemPrompt, userPrompt, signal }) => {
           const routeRes = routeResolver(meta.modelSelection)
           if (!routeRes.ok) throw new Error(routeRes.reason)
-          const combinedSignal = AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)])
-          const callStream =
-            this.deps.streamImpl ??
-            ((route: ResolvedHostLlmRoute, req: LlmStreamRequest) =>
-              streamHostLlm(route, proxyEnv !== undefined ? { ...req, proxyEnv } : req, this.deps.fetchImpl))
-          const res = await callStream(routeRes.route, {
-            systemPrefix: systemPrompt,
-            messages: [{ role: 'user', content: userPrompt }],
-            tools: [],
-            maxTokens: this.maxTokens,
-            signal: combinedSignal,
-            timeoutMs: this.timeoutMs,
-          })
-          return {
-            text: res.text,
-            ...(res.usage?.inputTokens !== undefined ? { inputTokens: res.usage.inputTokens } : {}),
-            ...(res.usage?.outputTokens !== undefined ? { outputTokens: res.usage.outputTokens } : {}),
+          const guard = createStreamAbortGuard(signal, this.timeoutMs)
+          try {
+            const callStream =
+              this.deps.streamImpl ??
+              ((route: ResolvedHostLlmRoute, req: LlmStreamRequest) =>
+                streamHostLlm(route, proxyEnv !== undefined ? { ...req, proxyEnv } : req, this.deps.fetchImpl))
+            const res = await guard.race(
+              callStream(routeRes.route, {
+                systemPrefix: systemPrompt,
+                messages: [{ role: 'user', content: userPrompt }],
+                tools: [],
+                maxTokens: this.maxTokens,
+                signal: guard.signal,
+                timeoutMs: this.timeoutMs,
+              }),
+            )
+            return {
+              text: res.text,
+              ...(res.usage?.inputTokens !== undefined ? { inputTokens: res.usage.inputTokens } : {}),
+              ...(res.usage?.outputTokens !== undefined ? { outputTokens: res.usage.outputTokens } : {}),
+            }
+          } finally {
+            guard.dispose()
           }
         },
       })
@@ -567,7 +587,15 @@ export class HostIdleDreamRunner {
       return
     }
     if (result.error !== undefined) {
-      this.recordTelemetry({ trigger, outcome: 'failed', track: result.track, reason: result.reason, idleMs })
+      this.recordTelemetry({
+        trigger,
+        outcome: 'failed',
+        track: result.track,
+        reason: result.reason,
+        errorCode: classifyDreamErrorCode(result.error),
+        errorSummary: sanitizeDreamErrorSummary(result.error),
+        idleMs,
+      })
       return
     }
     this.recordTelemetry({

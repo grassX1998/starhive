@@ -23,7 +23,8 @@ import {
 } from '@starhive/protocol'
 
 import { ChatOpError } from '../errors.js'
-import { patchChatMeta, readChatLog, readChatMeta, withChatMetaLock } from '../log.js'
+import { readChatLog, readChatMeta, withChatMetaLock } from '../log.js'
+import { patchChatMetaAndInvalidate } from './runtimeLifecycle.js'
 import {
   applyCopyWorkspaceToProject,
   computeCopyWorkspaceDiff,
@@ -52,16 +53,17 @@ export function createTaskWorkspaceOpHandlers(
   ctx: ChatManagerOpsContext,
   archiveTask: (input: TaskArchiveInternalInput) => Promise<TaskArchiveResponse>,
 ): TaskWorkspaceOpHandlers {
-  const { root, now, listSummaryCache, notifyChatsChanged } = ctx
+  const { root, now, notifyChatsChanged } = ctx
 
   async function handleProjectInspect(body: unknown): Promise<ProjectInspectResponse> {
     const parsed = projectInspectBodySchema.safeParse(body)
     if (!parsed.success) {
       throw new ChatOpError('BAD_REQUEST', 'invalid project.inspect body')
     }
-    const projectPath = await ctx.resolveChatCwd(parsed.data.projectPath).catch(() =>
-      resolve(parsed.data.projectPath),
-    )
+    const projectPath = await ctx.resolveChatCwd(parsed.data.projectPath).catch(error => {
+      if (error instanceof ChatOpError && error.code === 'UNAUTHORIZED') throw error
+      return resolve(parsed.data.projectPath)
+    })
     const dirInfo = await stat(projectPath).catch(() => null)
     const exists = dirInfo !== null && dirInfo.isDirectory()
 
@@ -86,7 +88,11 @@ export function createTaskWorkspaceOpHandlers(
         ? ctx.isProjectScmBound(projectPath).catch(() => false)
         : Promise.resolve(false),
       exists && gitInspect.vcsKind === 'non-git'
-        ? evaluateCopyEligibility(projectPath).catch(() => ({
+        ? evaluateCopyEligibility(projectPath, {
+            root,
+            ...(ctx.home !== undefined ? { home: ctx.home } : {}),
+            ...(ctx.deniedRoots !== undefined ? { deniedRoots: ctx.deniedRoots } : {}),
+          }).catch(() => ({
             eligible: false,
             reason: '无法评估目录体积',
             fileCount: 0,
@@ -192,12 +198,11 @@ export function createTaskWorkspaceOpHandlers(
         rootPath: current.worktree?.path ?? current.cwd,
         vcsKind: 'git-local' as const,
       }
-      await patchChatMeta(root, meta.chatId, {
+      await patchChatMetaAndInvalidate(ctx, meta.chatId, {
         workspace: { ...existingWs, mergedLocallyAt: stamp },
         updatedAt: stamp,
       })
     })
-    listSummaryCache.delete(meta.chatId)
     notifyChatsChanged()
 
     if (parsed.data.autoArchive === true) {
@@ -372,7 +377,7 @@ export function createTaskWorkspaceOpHandlers(
     await withChatMetaLock(root, meta.chatId, async () => {
       const current = (await readChatMeta(root, meta.chatId)) ?? meta
       if (current.workspace !== undefined) {
-        await patchChatMeta(root, meta.chatId, {
+        await patchChatMetaAndInvalidate(ctx, meta.chatId, {
           ...(allChangesApplied
             ? { workspace: { ...current.workspace, appliedCopyAt: stamp } }
             : {}),
@@ -380,7 +385,6 @@ export function createTaskWorkspaceOpHandlers(
         })
       }
     })
-    listSummaryCache.delete(meta.chatId)
     notifyChatsChanged()
     if (allChangesApplied) {
       ctx.onTaskCopyApplied?.(meta.chatId)

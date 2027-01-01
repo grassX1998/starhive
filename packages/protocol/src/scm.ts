@@ -11,6 +11,7 @@ import { markStrictResponseSchema } from './opChannel.js'
 import { chatIdSchema } from './chatSchemas/primitives.js'
 import { projectVcsKindSchema, taskWorkspaceModeSchema } from './taskWorkspacePrimitives.js'
 import {
+  stripLegacyBlastRadiusFields,
   GIT_REMOTE_TRANSPORTS,
   PROJECT_DELIVERY_MODES,
   SCM_PROVIDERS,
@@ -263,7 +264,7 @@ export const scmAccountTestResponseSchema = z
 
 export type ScmAccountTestResponse = z.infer<typeof scmAccountTestResponseSchema>
 
-export const projectDeliveryDefaultsSchema = z
+const projectDeliveryDefaultsObjectSchema = z
   .object({
     mode: projectDeliveryModeSchema.optional(),
     autoMerge: z.boolean().optional(),
@@ -275,12 +276,15 @@ export const projectDeliveryDefaultsSchema = z
     conflictStrategy: taskConflictStrategySchema.optional(),
     maxCiFixRounds: z.number().int().min(0).max(10).optional(),
     maxConflictRounds: z.number().int().min(0).max(10).optional(),
-    maxAutoMergeFiles: z.number().int().min(0).max(500).optional(),
-    maxAutoMergeDiffLines: z.number().int().min(0).max(50_000).optional(),
   })
   .strict()
 
-export type ProjectDeliveryDefaults = z.infer<typeof projectDeliveryDefaultsSchema>
+export type ProjectDeliveryDefaults = z.infer<typeof projectDeliveryDefaultsObjectSchema>
+
+export const projectDeliveryDefaultsSchema = z.preprocess(
+  stripLegacyBlastRadiusFields,
+  projectDeliveryDefaultsObjectSchema,
+) as unknown as z.ZodType<ProjectDeliveryDefaults, z.ZodTypeDef, ProjectDeliveryDefaults>
 
 export const nodeDeliveryDefaultsSchema = projectDeliveryDefaultsSchema
 

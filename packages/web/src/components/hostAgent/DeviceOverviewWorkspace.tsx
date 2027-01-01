@@ -1,7 +1,10 @@
 import {
+  foldPlanMissionTasks,
   isHiddenSystemWorkspacePath,
+  isSubtaskSummary,
   type ChatSummary,
   type DeviceSummary,
+  type FoldedPlanMissionItem,
   type HostAgentProjectOverview,
   type Project,
 } from '@starhive/protocol'
@@ -15,12 +18,13 @@ import {
   basename,
   deviceStatusText,
   folderEntryUnavailableText,
-  formatGigabytes,
 } from '../../copy'
 import { Icon } from '../../icons'
 import { keyForProject } from '../../state/workspaceState'
+import { formatMissionBadge } from '../chat/MissionBoard'
 import { SessionStatusIcon } from '../chat/SessionStatusIcon'
 import { DeviceIcon } from '../DeviceIcon'
+import { DeviceMetricsStrip } from '../DeviceMetricsStrip'
 import { RelativeTime } from '../RelativeTime'
 import { formatDeviceOsLabel, formatDeviceVersion } from '../sidebar/devicesList'
 import { DeviceManagedProjectsCard } from './DeviceManagedProjectsCard'
@@ -76,6 +80,7 @@ export function DeviceOverviewWorkspace(props: DeviceOverviewWorkspaceProps): Re
   const [focusedProjectPath, setFocusedProjectPath] = useState<string | null>(
     props.initialFocusProjectPath ?? null,
   )
+  const [expandedMissions, setExpandedMissions] = useState<Record<string, boolean>>({})
 
   useEffect(() => {
     setFocusedProjectPath(props.initialFocusProjectPath ?? null)
@@ -88,24 +93,38 @@ export function DeviceOverviewWorkspace(props: DeviceOverviewWorkspaceProps): Re
   const managedPaths = useMemo(() => deviceProjects.map(p => p.path), [deviceProjects])
 
   const activeTasks = useMemo(() => {
-    const list = (props.deviceChats ?? []).filter(chat => chat.archived !== true)
-    return list
-      .map(chat => ({
-        chat,
-        projectPath: resolveChatProjectPath(chat, managedPaths),
+    const rawList = (props.deviceChats ?? []).filter(
+      chat => chat.archived !== true && !isSubtaskSummary(chat),
+    )
+    const folded = foldPlanMissionTasks(rawList, {
+      skipArchived: true,
+      getDeviceId: () => device.deviceId,
+    })
+    const isItemAttention = (item: FoldedPlanMissionItem<ChatSummary>): boolean =>
+      item.pendingApprovalsCount > 0 ||
+      item.isBlocked ||
+      item.missionProgress?.phase === 'paused' ||
+      item.missionProgress?.phase === 'waiting_decision' ||
+      (item.missionProgress?.failedStages ?? 0) > 0
+    return folded.items
+      .map(item => ({
+        item,
+        chat: item.primary,
+        projectPath: resolveChatProjectPath(item.primary, managedPaths),
+        needsAttention: isItemAttention(item),
       }))
       .sort((a, b) => {
-        const aWait = a.chat.pendingApprovals > 0 ? 1 : 0
-        const bWait = b.chat.pendingApprovals > 0 ? 1 : 0
+        const aWait = a.needsAttention ? 1 : 0
+        const bWait = b.needsAttention ? 1 : 0
         if (aWait !== bWait) return bWait - aWait
-        const aRun = a.chat.turnState === 'running' ? 1 : 0
-        const bRun = b.chat.turnState === 'running' ? 1 : 0
+        const aRun = a.item.isRunning ? 1 : 0
+        const bRun = b.item.isRunning ? 1 : 0
         if (aRun !== bRun) return bRun - aRun
-        const aMs = Date.parse(a.chat.updatedAt) || 0
-        const bMs = Date.parse(b.chat.updatedAt) || 0
+        const aMs = Date.parse(a.item.updatedAt ?? a.chat.updatedAt) || 0
+        const bMs = Date.parse(b.item.updatedAt ?? b.chat.updatedAt) || 0
         return bMs - aMs
       })
-  }, [managedPaths, props.deviceChats])
+  }, [device.deviceId, managedPaths, props.deviceChats])
 
   const normFocused = focusedProjectPath !== null ? normalizePath(focusedProjectPath) : null
   const visibleTasks = useMemo(
@@ -118,11 +137,11 @@ export function DeviceOverviewWorkspace(props: DeviceOverviewWorkspaceProps): Re
 
   const projectOverviews = useMemo<HostAgentProjectOverview[]>(() => {
     const byPath = new Map<string, { activeTasks: number; attention: number }>()
-    for (const item of activeTasks) {
-      const cur = byPath.get(item.projectPath) ?? { activeTasks: 0, attention: 0 }
+    for (const entry of activeTasks) {
+      const cur = byPath.get(entry.projectPath) ?? { activeTasks: 0, attention: 0 }
       cur.activeTasks += 1
-      if (item.chat.pendingApprovals > 0) cur.attention += 1
-      byPath.set(item.projectPath, cur)
+      if (entry.needsAttention) cur.attention += 1
+      byPath.set(entry.projectPath, cur)
     }
     return managedPaths.map(rawPath => {
       const norm = normalizePath(rawPath)
@@ -240,7 +259,7 @@ export function DeviceOverviewWorkspace(props: DeviceOverviewWorkspaceProps): Re
                       <button
                         type="button"
                         className={`${hostStyles.btn} ${hostStyles.btnXs} ${hostStyles.btnPri}`}
-                        disabled={!canWrite || ops.gatewayUpdating === true}
+                        disabled={!canWrite}
                         onClick={() => ops.onDeviceUpdate?.(ops.availableVersion!)}
                       >
                         <Icon name="up" />
@@ -306,16 +325,17 @@ export function DeviceOverviewWorkspace(props: DeviceOverviewWorkspaceProps): Re
                     {osLabel} ({device.arch})
                   </span>
                   {versionText !== '' ? <span>· 版本 {versionText}</span> : null}
-                  {metrics !== undefined ? (
-                    <span>
-                      · CPU {metrics.cpuLoad.load1.toFixed(2)} · 内存{' '}
-                      {formatGigabytes(metrics.mem.usedBytes)}/{formatGigabytes(metrics.mem.totalBytes)}
-                    </span>
-                  ) : null}
                   <span>· 托管项目 {deviceProjects.length}</span>
                   <span>· 活跃任务 {activeTasks.length}</span>
                 </div>
               </div>
+
+              <DeviceMetricsStrip
+                metrics={metrics}
+                offline={!online}
+                variant="overview"
+                testId={`device-overview-metrics-${device.deviceId}`}
+              />
             </section>
 
             {!online ? (
@@ -350,90 +370,183 @@ export function DeviceOverviewWorkspace(props: DeviceOverviewWorkspaceProps): Re
                     <div className={hostStyles.emptyCard}>
                       {normFocused !== null
                         ? `项目「${basename(normFocused)}」当前暂无活跃任务。`
-                        : '当前设备暂无活跃任务，可在右侧托管项目中新建任务或通过 Scenario Bot 下发。'}
+                        : '当前设备暂无活跃任务，可在右侧托管项目中新建任务或通过场景助手下发。'}
                     </div>
                   ) : (
                     <div className={styles.deviceOverviewCronList}>
-                      {visibleTasks.map(({ chat, projectPath }) => {
+                      {visibleTasks.map(({ item, chat, projectPath }) => {
                         const title = chat.title?.trim() || KIND_LABEL[chat.engine]
                         const projLabel = projectPath !== '' ? basename(projectPath) : ''
                         const hasProject = deviceProjects.some(
                           p => normalizePath(p.path) === projectPath,
                         )
+                        const isComposite = item.kind === 'composite'
+                        const archiveTarget = item.mission ?? chat
+                        const archiveProjectPath = resolveChatProjectPath(archiveTarget, managedPaths)
+                        const stageChildren = item.children
+                        const stageOpen =
+                          stageChildren.length > 0 && expandedMissions[chat.chatId] === true
+                        const missionBadge =
+                          item.missionProgress !== undefined
+                            ? formatMissionBadge(item.missionProgress)
+                            : null
+                        const updatedAt = item.updatedAt ?? chat.updatedAt
                         return (
-                          <div
-                            key={chat.chatId}
-                            className={styles.deviceOverviewCronRow}
-                            data-testid={`device-active-task-${chat.chatId}`}
-                          >
+                          <div key={chat.chatId}>
                             <div
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: 8,
-                                minWidth: 0,
-                                flex: 1,
-                              }}
+                              className={styles.deviceOverviewCronRow}
+                              data-testid={`device-active-task-${chat.chatId}`}
                             >
-                              <SessionStatusIcon chat={chat} />
-                              <div style={{ minWidth: 0, flex: 1 }}>
-                                <div className={styles.deviceOverviewCronName} title={title}>
-                                  {title}
-                                </div>
-                                <div
-                                  style={{
-                                    fontSize: 11,
-                                    color: 'var(--muted)',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: 6,
-                                    flexWrap: 'wrap',
-                                  }}
-                                >
-                                  {projLabel !== '' ? <span>{projLabel}</span> : null}
-                                  {chat.worktree?.branch !== undefined ? (
-                                    <span>· {chat.worktree.branch}</span>
-                                  ) : null}
-                                  <span>· {KIND_LABEL[chat.engine]}</span>
-                                  {chat.updatedAt !== '' ? (
-                                    <>
-                                      <span>·</span>
-                                      <RelativeTime
-                                        timestamp={chat.updatedAt}
-                                        variant="message"
-                                        {...(ops?.now !== undefined ? { now: ops.now } : {})}
-                                      />
-                                    </>
-                                  ) : null}
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 8,
+                                  minWidth: 0,
+                                  flex: 1,
+                                }}
+                              >
+                                <SessionStatusIcon chat={chat} />
+                                <div style={{ minWidth: 0, flex: 1 }}>
+                                  <div className={styles.deviceOverviewCronName} title={title}>
+                                    {title}
+                                  </div>
+                                  <div
+                                    style={{
+                                      fontSize: 11,
+                                      color: 'var(--muted)',
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: 6,
+                                      flexWrap: 'wrap',
+                                    }}
+                                  >
+                                    {projLabel !== '' ? <span>{projLabel}</span> : null}
+                                    {isComposite ? (
+                                      <span
+                                        className={hostStyles.pill}
+                                        data-testid={`device-composite-badge-${chat.chatId}`}
+                                      >
+                                        方案+监护
+                                      </span>
+                                    ) : null}
+                                    {missionBadge !== null ? (
+                                      <span
+                                        data-testid={`device-mission-badge-${item.missionChatId ?? chat.chatId}`}
+                                        className={`${hostStyles.pill} ${
+                                          {
+                                            err: hostStyles.pillErr,
+                                            warn: hostStyles.pillWarn,
+                                            ok: hostStyles.pillOk,
+                                            run: hostStyles.pillRun,
+                                            neutral: '',
+                                          }[missionBadge.tone]
+                                        }`}
+                                      >
+                                        {missionBadge.label}
+                                      </span>
+                                    ) : null}
+                                    {chat.worktree?.branch !== undefined ? (
+                                      <span>· {chat.worktree.branch}</span>
+                                    ) : null}
+                                    <span>· {KIND_LABEL[chat.engine]}</span>
+                                    {updatedAt !== '' ? (
+                                      <>
+                                        <span>·</span>
+                                        <RelativeTime
+                                          timestamp={updatedAt}
+                                          variant="message"
+                                          {...(ops?.now !== undefined ? { now: ops.now } : {})}
+                                        />
+                                      </>
+                                    ) : null}
+                                  </div>
                                 </div>
                               </div>
-                            </div>
 
-                            <div className={hostStyles.actionRow} style={{ flexShrink: 0 }}>
-                              {chat.pendingApprovals > 0 ? (
-                                <span className={`${hostStyles.pill} ${hostStyles.pillWarn}`}>
-                                  {chat.pendingApprovals} 待审批
-                                </span>
-                              ) : null}
-                              <button
-                                type="button"
-                                className={`${hostStyles.btn} ${hostStyles.btnXs}`}
-                                disabled={!online}
-                                onClick={() => handleOpenTask(chat, projectPath)}
-                              >
-                                进入
-                              </button>
-                              {hasProject && props.onArchiveProjectChat !== undefined ? (
+                              <div className={hostStyles.actionRow} style={{ flexShrink: 0 }}>
+                                {item.pendingApprovalsCount > 0 ? (
+                                  <span className={`${hostStyles.pill} ${hostStyles.pillWarn}`}>
+                                    {item.pendingApprovalsCount} 待审批
+                                  </span>
+                                ) : null}
+                                {stageChildren.length > 0 ? (
+                                  <button
+                                    type="button"
+                                    className={`${hostStyles.btn} ${hostStyles.btnXs} ${hostStyles.btnGhost}`}
+                                    aria-expanded={stageOpen}
+                                    data-testid={`device-mission-toggle-${chat.chatId}`}
+                                    onClick={() =>
+                                      setExpandedMissions(prev => ({
+                                        ...prev,
+                                        [chat.chatId]: !stageOpen,
+                                      }))
+                                    }
+                                  >
+                                    {stageOpen ? '收起' : '展开'} {stageChildren.length} 阶段
+                                  </button>
+                                ) : null}
                                 <button
                                   type="button"
-                                  className={`${hostStyles.btn} ${hostStyles.btnXs} ${hostStyles.btnGhost}`}
-                                  disabled={!online || !canWrite}
-                                  onClick={() => handleArchiveTask(chat, projectPath)}
+                                  className={`${hostStyles.btn} ${hostStyles.btnXs}`}
+                                  disabled={!online}
+                                  onClick={() => handleOpenTask(chat, projectPath)}
                                 >
-                                  归档
+                                  进入
                                 </button>
-                              ) : null}
+                                {hasProject && props.onArchiveProjectChat !== undefined ? (
+                                  <button
+                                    type="button"
+                                    className={`${hostStyles.btn} ${hostStyles.btnXs} ${hostStyles.btnGhost}`}
+                                    disabled={!online || !canWrite}
+                                    onClick={() => handleArchiveTask(archiveTarget, archiveProjectPath)}
+                                  >
+                                    归档
+                                  </button>
+                                ) : null}
+                              </div>
                             </div>
+                            {stageOpen ? (
+                              <div
+                                style={{ paddingLeft: 20, marginTop: 4, display: 'flex', flexDirection: 'column', gap: 4 }}
+                                data-testid={`device-mission-children-${chat.chatId}`}
+                              >
+                                {stageChildren.map(child => {
+                                  const childPath = resolveChatProjectPath(child, managedPaths)
+                                  const childTitle = child.title?.trim() || KIND_LABEL[child.engine]
+                                  return (
+                                    <div
+                                      key={child.chatId}
+                                      className={styles.deviceOverviewCronRow}
+                                      data-testid={`device-stage-child-${child.chatId}`}
+                                    >
+                                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+                                        <SessionStatusIcon chat={child} />
+                                        <div style={{ minWidth: 0, flex: 1 }}>
+                                          <div className={styles.deviceOverviewCronName} title={childTitle}>
+                                            {childTitle}
+                                          </div>
+                                          <div style={{ fontSize: 11, color: 'var(--muted)', display: 'flex', gap: 6 }}>
+                                            {child.worktree?.branch !== undefined ? <span>{child.worktree.branch}</span> : null}
+                                            <span>{KIND_LABEL[child.engine]}</span>
+                                          </div>
+                                        </div>
+                                      </div>
+                                      <div className={hostStyles.actionRow} style={{ flexShrink: 0 }}>
+                                        <button
+                                          type="button"
+                                          className={`${hostStyles.btn} ${hostStyles.btnXs}`}
+                                          disabled={!online}
+                                          onClick={() => handleOpenTask(child, childPath)}
+                                        >
+                                          进入
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )
+                                })}
+                              </div>
+                            ) : null}
                           </div>
                         )
                       })}

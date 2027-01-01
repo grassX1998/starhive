@@ -1,3 +1,5 @@
+import { X509Certificate } from 'node:crypto'
+import type { IncomingMessage } from 'node:http'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createNetServer, type Server as NetServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -6,16 +8,24 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { BROKER_FEATURES, type BrokerEvtBody, type BrokerEvtOp } from '@starhive/protocol'
+import type { ZeroHubWebController } from '@starhive/web-server'
 
 import { silentLogger } from '../log.js'
 import { DEFAULT_TIMEOUTS } from '../rpc/clientTypes.js'
+import { generateDeviceIdentity } from '../workspace/crypto.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
+import { ensureWorkspaceSelfSignedTls } from '../workspace/tls.js'
 import { LocalControlServer, sendControlCommand } from './controlSocket.js'
+import { ClientOnlyPeerRouter } from './clientOnlyRouter.js'
 import { LocalProjectsStore, normalizeLocalProjectPath } from './localProjects.js'
 import { LocalUsageStore } from './localUsage.js'
 import { LocalWebService } from './localWeb.js'
+import { PeerPoolEventHub } from './peerPoolEvents.js'
+import { MeshPeerRouter } from './peerRouter.js'
 import { PeerServer } from './peerServer.js'
+import { classifyPeerFromSocket } from './peerServerHttp.js'
 import { DeviceRuntime } from './peerSession.js'
+import { createDelegatingZeroHubWebController } from './zeroHubWebController.js'
 
 describe('Phase 1 broker local stores & control socket', () => {
   const dirs: string[] = []
@@ -34,7 +44,7 @@ describe('Phase 1 broker local stores & control socket', () => {
     return dir
   }
 
-  it('persists local projects idempotently and merges migrated projects', () => {
+  it('persists local projects idempotently and supports add/remove reload', () => {
     const root = makeDir()
     expect(normalizeLocalProjectPath('/home/user/repo///')).toBe('/home/user/repo')
     expect(normalizeLocalProjectPath('/')).toBe('/')
@@ -47,22 +57,15 @@ describe('Phase 1 broker local stores & control socket', () => {
     expect(added.changed).toBe(true)
     expect(added.project.path).toBe('/home/user/app')
     expect(store.add('/home/user/app', '2026-11-25T11:00:00.000Z').changed).toBe(false)
+    expect(store.add('/home/user/other', '2026-11-21T00:00:00.000Z').changed).toBe(true)
 
     // Reload from disk
     const reloaded = new LocalProjectsStore(root)
-    expect(reloaded.list()).toEqual([{ path: '/home/user/app', addedAt: '2026-11-25T10:00:00.000Z' }])
-
-    expect(
-      reloaded.mergeFromRemote([
-        { path: '/home/user/app', addedAt: '2026-11-20T00:00:00.000Z' },
-        { path: '/home/user/other', addedAt: '2026-11-21T00:00:00.000Z' },
-      ]),
-    ).toBe(true)
     expect(reloaded.list().map(p => p.path)).toEqual(['/home/user/other', '/home/user/app'])
 
     expect(reloaded.remove('/home/user/other')).toBe(true)
     expect(reloaded.list().map(p => p.path)).toEqual(['/home/user/app'])
-    expect(changes).toEqual([1])
+    expect(changes).toEqual([1, 2])
   })
 
   it('rejects hidden device-workspace registration and prunes legacy dirty entries on load', () => {
@@ -84,9 +87,6 @@ describe('Phase 1 broker local stores & control socket', () => {
     expect(store.list().map(p => p.path)).toEqual(['/home/user/real-repo'])
     expect(() => store.add(hiddenPath)).toThrow(/隐藏系统工作区/)
     expect(() => store.add(join(hiddenPath, 'sub'))).toThrow(/隐藏系统工作区/)
-    expect(
-      store.mergeFromRemote([{ path: hiddenPath, addedAt: '2026-11-19T00:00:00.000Z' }]),
-    ).toBe(false)
     expect(store.list().map(p => p.path)).toEqual(['/home/user/real-repo'])
   })
 
@@ -98,7 +98,7 @@ describe('Phase 1 broker local stores & control socket', () => {
       seq: 1,
       ts: '2026-11-24T00:00:00.000Z',
       cwd: '/repo',
-      engine: 'claude',
+      engine: 'agy',
       authMode: 'provider',
       inputTokens: 100,
       outputTokens: 50,
@@ -112,7 +112,7 @@ describe('Phase 1 broker local stores & control socket', () => {
       seq: 2,
       ts: '2026-11-25T12:00:00.000Z',
       cwd: '/repo',
-      engine: 'claude',
+      engine: 'agy',
       authMode: 'provider',
       inputTokens: 200,
       outputTokens: 80,
@@ -284,7 +284,14 @@ describe('Phase 1 broker local stores & control socket', () => {
     expect(localWeb.getConfig().config.port).toBe(Number(parsedUrl.port))
   })
 
-  it('PeerServer.reloadTls omits ca in Zero-Hub mode and includes ca in classic CA mode', () => {
+  it('PeerServer enforces NS1 verifier, omits ca in reloadTls, and fails closed without legacyId fallback', () => {
+    const dir = makeDir()
+    const peerId = generateDeviceIdentity('dev-unverified')
+    const peerTls = ensureWorkspaceSelfSignedTls({
+      stateDir: join(dir, 'peer'),
+      identity: peerId,
+      persistKey: false,
+    })
     const material = {
       keyPem: 'KEY',
       certPem: 'CERT',
@@ -292,6 +299,8 @@ describe('Phase 1 broker local stores & control socket', () => {
       fingerprint: 'fp',
       expiresAt: new Date().toISOString(),
     }
+
+    // 1. Zero-Hub NS1-only: reloadTls never passes ca to setSecureContext
     const zeroHubCtx = vi.fn()
     const zeroHubServer = new PeerServer({
       runtime: {} as never,
@@ -309,20 +318,122 @@ describe('Phase 1 broker local stores & control socket', () => {
     expect(zeroHubCtx).toHaveBeenCalledTimes(1)
     expect(zeroHubCtx.mock.calls[0]?.[0]).not.toHaveProperty('ca')
 
-    const classicCtx = vi.fn()
-    const classicServer = new PeerServer({
-      runtime: {} as never,
-      tls: material,
-      isRevoked: () => false,
-      getSummary: () => ({}) as never,
-      logger: silentLogger,
+    // 2. Missing both classifyPeerCert and verifyPeerCert fails closed at construction
+    expect(
+      () =>
+        new PeerServer({
+          runtime: {} as never,
+          tls: material,
+          isRevoked: () => false,
+          getSummary: () => ({}) as never,
+          logger: silentLogger,
+        } as never),
+    ).toThrow(/classifyPeerCert or verifyPeerCert/)
+
+    // 3. classifyPeerFromSocket fails closed without NS1 verifier even when cert has valid SAN URI
+    const fakeReq = {
+      socket: {
+        getPeerX509Certificate: () => new X509Certificate(peerTls.certPem),
+      },
+    } as unknown as IncomingMessage
+    expect(classifyPeerFromSocket(fakeReq, undefined, undefined, () => false)).toEqual({
+      status: 'invalid',
     })
-    ;(classicServer as unknown as { servers: Map<string, { setSecureContext: typeof classicCtx }> }).servers.set(
-      '127.0.0.1',
-      { setSecureContext: classicCtx },
-    )
-    classicServer.reloadTls(material)
-    expect(classicCtx).toHaveBeenCalledTimes(1)
-    expect(classicCtx.mock.calls[0]?.[0]).toMatchObject({ ca: 'CA' })
+    expect(classifyPeerFromSocket(fakeReq, undefined, () => peerId.deviceId, () => false)).toEqual({
+      status: 'ok',
+      deviceId: peerId.deviceId,
+    })
+  })
+
+  it('createDelegatingZeroHubWebController delegates all 9 AgentConfig import/sync and Releases/Updates methods', async () => {
+    const spies = {
+      syncAgentConfigProviderModels: vi.fn(async () => ({ models: ['m1'] })),
+      scanAgentConfigImport: vi.fn(async () => ({ deviceId: 'dev-1', items: [] })),
+      applyAgentConfigImport: vi.fn(async () => ({ ok: true as const })),
+      getGitHubReleases: vi.fn(() => ({ syncing: false, releases: [] })),
+      updateReleaseSource: vi.fn(async () => ({ enabled: true, repo: 'a/b' })),
+      syncGitHubReleases: vi.fn(async () => ({ importedCount: 1 })),
+      setAutoUpdate: vi.fn(async () => ({ gateway: false, devices: { 'dev-1': true } })),
+      listUpdates: vi.fn(() => [{ updateId: 'u-1' }]),
+      createDirectUpdate: vi.fn(async () => ({ update: { updateId: 'u-2' } })),
+    }
+    let active: ZeroHubWebController | undefined = {
+      getWorkspaceStatus: vi.fn() as never,
+      createWorkspaceInvite: vi.fn() as never,
+      approveWorkspaceJoin: vi.fn() as never,
+      rejectWorkspaceJoin: vi.fn() as never,
+      revokeWorkspaceMember: vi.fn() as never,
+      ...(spies as unknown as Partial<ZeroHubWebController>),
+    }
+    const delegating = createDelegatingZeroHubWebController(() => active)
+
+    await expect(delegating.syncAgentConfigProviderModels({ providerId: 'p1' } as never)).resolves.toEqual({ models: ['m1'] })
+    await expect(delegating.scanAgentConfigImport('dev-1')).resolves.toEqual({ deviceId: 'dev-1', items: [] })
+    await expect(delegating.applyAgentConfigImport({ deviceId: 'dev-1' } as never)).resolves.toEqual({ ok: true })
+    expect(delegating.getGitHubReleases()).toEqual({ syncing: false, releases: [] })
+    await expect(delegating.updateReleaseSource({ enabled: true } as never)).resolves.toEqual({ enabled: true, repo: 'a/b' })
+    await expect(delegating.syncGitHubReleases({ force: true })).resolves.toEqual({ importedCount: 1 })
+    await expect(delegating.setAutoUpdate('dev-1', true)).resolves.toEqual({ gateway: false, devices: { 'dev-1': true } })
+    expect(delegating.listUpdates({ target: 'dev-1', limit: 5 })).toEqual([{ updateId: 'u-1' }])
+    await expect(
+      delegating.createDirectUpdate('dev-1', '1.2.3', { allowDowngrade: true }),
+    ).resolves.toEqual({ update: { updateId: 'u-2' } })
+
+    expect(spies.syncAgentConfigProviderModels).toHaveBeenCalledWith({ providerId: 'p1' })
+    expect(spies.scanAgentConfigImport).toHaveBeenCalledWith('dev-1')
+    expect(spies.applyAgentConfigImport).toHaveBeenCalledWith({ deviceId: 'dev-1' })
+    expect(spies.getGitHubReleases).toHaveBeenCalledTimes(1)
+    expect(spies.updateReleaseSource).toHaveBeenCalledWith({ enabled: true })
+    expect(spies.syncGitHubReleases).toHaveBeenCalledWith({ force: true })
+    expect(spies.setAutoUpdate).toHaveBeenCalledWith('dev-1', true)
+    expect(spies.listUpdates).toHaveBeenCalledWith({ target: 'dev-1', limit: 5 })
+    expect(spies.createDirectUpdate).toHaveBeenCalledWith('dev-1', '1.2.3', { allowDowngrade: true })
+
+    // Backing controller omitting optional method raises UNSUPPORTED_BY_DEVICE
+    active = {
+      getWorkspaceStatus: vi.fn() as never,
+      createWorkspaceInvite: vi.fn() as never,
+      approveWorkspaceJoin: vi.fn() as never,
+      rejectWorkspaceJoin: vi.fn() as never,
+      revokeWorkspaceMember: vi.fn() as never,
+    }
+    expect(() => delegating.getGitHubReleases()).toThrow(/getGitHubReleases unavailable/)
+
+    // Unpaired state raises CONFLICT
+    active = undefined
+    expect(() => delegating.listUpdates()).toThrow('workspace not paired')
+  })
+
+  it('clears activeExecs on peer disconnect for both MeshPeerRouter and ClientOnlyPeerRouter', async () => {
+    const eventHub = new PeerPoolEventHub()
+    const fakePool = {
+      isOnline: () => true,
+      request: vi.fn(async () => ({})),
+      addEventListener: (listener: Parameters<PeerPoolEventHub['add']>[0]) => eventHub.add(listener),
+    } as never
+    const fakeRuntime = {
+      createSession: () => ({ close: async () => undefined, hasFeature: () => true, negotiated: [] }),
+    } as never
+    const meshRouter = new MeshPeerRouter({
+      selfDeviceId: 'dev-self',
+      runtime: fakeRuntime,
+      getSelfSummary: () => ({ deviceId: 'dev-self', hostname: 'self', os: 'linux', arch: 'x64', version: '1.0.0', status: 'online' }) as never,
+      pool: fakePool,
+      callbacks: {} as never,
+    })
+    const clientRouter = new ClientOnlyPeerRouter()
+    clientRouter.attachPool(fakePool, 'dev-client')
+
+    await meshRouter.startExec('dev-remote', 'exec-1', { execId: 'exec-1', cwd: '/tmp', command: 'echo 1' } as never)
+    await clientRouter.startExec('dev-remote', 'exec-2', { execId: 'exec-2', cwd: '/tmp', command: 'echo 2' } as never)
+    expect(meshRouter.hasActiveExec('dev-remote', 'exec-1')).toBe(true)
+    expect(clientRouter.hasActiveExec('dev-remote', 'exec-2')).toBe(true)
+
+    eventHub.emit('onPeerDisconnected', 'dev-remote', 1)
+    expect(meshRouter.hasActiveExec('dev-remote', 'exec-1')).toBe(false)
+    expect(clientRouter.hasActiveExec('dev-remote', 'exec-2')).toBe(false)
+
+    await meshRouter.close()
+    clientRouter.detachPool()
   })
 })

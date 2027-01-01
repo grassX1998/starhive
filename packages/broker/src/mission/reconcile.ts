@@ -1,5 +1,6 @@
 import {
   isMissionStageSatisfied,
+  type MissionAcceptanceCriterion,
   type MissionLedger,
   type MissionStage,
   type TaskRemoteStatus,
@@ -8,8 +9,15 @@ import {
 import { extractDeliveryAlertFromDetail, extractStageArtifactsFromDetail } from './contextBuilder.js'
 import { resetStageToPending } from './ledgerTransitions.js'
 import { isDetailCopyApplied, isDetailCopyWorkspace } from './nonGitHandoff.js'
+import {
+  evaluateIdlePrStageWithoutPr,
+  hasActiveBackgroundWorkOrDecision,
+  hasUnmergedOpenPr,
+} from './prStageGuard.js'
 import type { MissionTaskSignal } from './types.js'
 import { evaluateVerifyStageOutcome, mergeVerifyOutcomeIntoArtifacts } from './verifyVerdict.js'
+
+export { hasActiveBackgroundWorkOrDecision }
 
 /** 将 `task.remoteStatus` 确定性映射为有序 MissionTaskSignal 列表（merged 优先于降级/暂停）。 */
 export function extractSignalsFromRemoteStatus(
@@ -69,6 +77,8 @@ export interface StageReconcileOutcome {
   blockingPauseReason?: string
   /** 是否需要解绑原 chatId 的事件监听（例如已合并或已重置）。 */
   unbindChatId?: string
+  /** 若该阶段被判定为 B1 no-op 自动跳过，返回需降级 `on_stage_done` 回收的空 worktree chatId。 */
+  recycleNoOpChatId?: string
 }
 
 /**
@@ -83,6 +93,7 @@ export function decideStageAfterReconcile(args: {
   detail: Record<string, unknown> | null
   retryFailed: boolean
   targetStageId?: string
+  acceptanceCriteria?: readonly MissionAcceptanceCriterion[]
   nowIso: string
 }): StageReconcileOutcome {
   const { stage, detail, retryFailed, targetStageId, nowIso } = args
@@ -91,9 +102,15 @@ export function decideStageAfterReconcile(args: {
   const canResetFailed =
     retryFailed && (targetStageId === undefined || targetStageId === stage.id)
 
-  // 无关联子任务：直接决定是否重置为待派发
+  // 无关联子任务：直接决定是否重置为待派发（含 time_gate、INPLACE_LOCKED 与 Pre-Verify 基线退避等待态）
   if (stage.chatId === undefined) {
-    if (stage.status === 'paused' || (stage.status === 'failed' && canResetFailed)) {
+    if (
+      stage.status === 'paused' ||
+      (stage.status === 'failed' && canResetFailed) ||
+      (stage.kind === 'time_gate' && stage.status === 'running') ||
+      stage.waitingHolderChatId !== undefined ||
+      stage.waitingUntil !== undefined
+    ) {
       return { stage: resetStageToPending(stage, nowIso) }
     }
     return { stage }
@@ -105,7 +122,9 @@ export function decideStageAfterReconcile(args: {
   const prDraft = extracted.artifacts?.prDraft === true
   const prNumber = extracted.artifacts?.prNumber
   const isArchived = detail?.archived === true
-  const isTaskActive = detail !== null && !isArchived && detail.turnState !== 'idle'
+  const hasBgOrDecision = hasActiveBackgroundWorkOrDecision(detail)
+  const isTaskActive =
+    detail !== null && !isArchived && (detail.turnState === 'running' || hasBgOrDecision)
 
   // 1) 远端已合并 -> 直接收口 merged，解绑监听，严禁重派
   if (prState === 'merged') {
@@ -121,13 +140,46 @@ export function decideStageAfterReconcile(args: {
     return { stage: merged, unbindChatId: stage.chatId }
   }
 
-  // 2) advanceOn=completed 且原任务已空闲完成、无暂停/失败阻断（copy 模式须已完成回写）-> 直接收口 completed（verify 阶段须过 Fail-Closed Verdict 门禁）
+  const openPr = hasUnmergedOpenPr(detail, stage)
+
+  // 2) 存在活跃未合并 PR（open PR 或活跃 delivery.phase）优先于 advanceOn=completed，严禁提前放行或重复派发
+  if (openPr) {
+    const stillBlocked = alert.downgradedToDraft || alert.paused || prDraft
+    if (stillBlocked) {
+      const prLabel = prNumber !== undefined ? `PR #${prNumber}` : '关联 PR'
+      const reason =
+        alert.downgradeReason ??
+        alert.pausedReason ??
+        `阶段「${stage.title}」的 ${prLabel} 仍为 Draft 或交付托管暂停状态，请先解除降级/恢复托管后再续跑`
+      const keptPaused: MissionStage = {
+        ...stage,
+        status: 'paused',
+        errorReason: reason.slice(0, 1000),
+        ...(extracted.artifacts !== undefined ? { artifacts: extracted.artifacts } : {}),
+        ...(extracted.summary !== undefined ? { summary: extracted.summary } : {}),
+        updatedAt: nowIso,
+      }
+      return { stage: keptPaused, blockingPauseReason: reason }
+    }
+    const resumedPr: MissionStage = {
+      ...stage,
+      status: 'pr_open',
+      ...(extracted.artifacts !== undefined ? { artifacts: extracted.artifacts } : {}),
+      ...(extracted.summary !== undefined ? { summary: extracted.summary } : {}),
+      updatedAt: nowIso,
+    }
+    delete resumedPr.errorReason
+    return { stage: resumedPr }
+  }
+
+  // 3) advanceOn=completed 且无未合并 PR、原任务已空闲完成、无暂停/失败阻断（copy 模式须已完成回写）-> 收口 completed
   const isCopyStage = isDetailCopyWorkspace(detail, stage)
   const copySatisfied = !isCopyStage || isDetailCopyApplied(detail)
   if (
     stage.advanceOn === 'completed' &&
     detail !== null &&
     detail.turnState === 'idle' &&
+    !hasBgOrDecision &&
     copySatisfied &&
     stage.status !== 'failed' &&
     !alert.paused &&
@@ -135,7 +187,13 @@ export function decideStageAfterReconcile(args: {
   ) {
     if (stage.kind === 'verify') {
       const assistantText = typeof detail.lastAssistantText === 'string' ? detail.lastAssistantText : ''
-      const evaluation = evaluateVerifyStageOutcome({ text: assistantText, stageTitle: stage.title })
+      const evaluation = evaluateVerifyStageOutcome({
+        text: assistantText,
+        stageTitle: stage.title,
+        ...(args.acceptanceCriteria !== undefined
+          ? { acceptanceCriteria: args.acceptanceCriteria }
+          : {}),
+      })
       const mergedVerify = mergeVerifyOutcomeIntoArtifacts(extracted.artifacts, evaluation)
       if (!evaluation.passed) {
         const failedVerify: MissionStage = {
@@ -176,7 +234,7 @@ export function decideStageAfterReconcile(args: {
     return { stage: done, unbindChatId: stage.chatId }
   }
 
-  // 2b) 非 Git copy 阶段尚未回写且副本会话仍存活（未归档/非失败）-> 保留原 chatId 与副本成果，绝不重置解绑丢弃副本
+  // 3b) 非 Git copy 阶段尚未回写且副本会话仍存活（未归档/非失败）-> 保留原 chatId 与副本成果，绝不重置解绑丢弃副本
   if (isCopyStage && !copySatisfied && detail !== null && !isArchived && stage.status !== 'failed') {
     const reason =
       stage.errorReason ??
@@ -192,35 +250,32 @@ export function decideStageAfterReconcile(args: {
     return { stage: keptCopy, blockingPauseReason: reason }
   }
 
-  // 3) 存在活跃未合并 PR（prState === 'open'）-> 绝不盲目重派重复 PR
-  if (prState === 'open') {
-    const stillBlocked = alert.downgradedToDraft || alert.paused || prDraft
-    if (stillBlocked) {
-      const prLabel = prNumber !== undefined ? `PR #${prNumber}` : '关联 PR'
-      const reason =
-        alert.downgradeReason ??
-        alert.pausedReason ??
-        `阶段「${stage.title}」的 ${prLabel} 仍为 Draft 或交付托管暂停状态，请先解除降级/恢复托管后再续跑`
-      const keptPaused: MissionStage = {
+  // 3c) advanceOn='pr_merged' 且处于 running 但子任务已 idle 且无 PR -> 走 B1/B2/B3 统一决策器解除死锁
+  if (stage.status === 'running' && stage.advanceOn === 'pr_merged' && !isTaskActive && detail !== null && detail.turnState === 'idle') {
+    const idleDecision = evaluateIdlePrStageWithoutPr(stage, detail, Date.parse(nowIso))
+    if (idleDecision.action === 'skip_noop') {
+      const skipped: MissionStage = {
+        ...stage,
+        status: 'skipped',
+        artifacts: idleDecision.artifacts,
+        summary: idleDecision.summary,
+        completedAt: nowIso,
+        updatedAt: nowIso,
+      }
+      delete skipped.errorReason
+      return { stage: skipped, unbindChatId: stage.chatId, recycleNoOpChatId: stage.chatId }
+    }
+    if (idleDecision.action === 'pause') {
+      const pausedNoPr: MissionStage = {
         ...stage,
         status: 'paused',
-        errorReason: reason.slice(0, 1000),
+        errorReason: idleDecision.reason.slice(0, 1000),
         ...(extracted.artifacts !== undefined ? { artifacts: extracted.artifacts } : {}),
         ...(extracted.summary !== undefined ? { summary: extracted.summary } : {}),
         updatedAt: nowIso,
       }
-      return { stage: keptPaused, blockingPauseReason: reason }
+      return { stage: pausedNoPr, blockingPauseReason: idleDecision.reason }
     }
-    // PR 已就绪且托管正常 -> 恢复为 pr_open 并保留原 chatId 继续监听
-    const resumedPr: MissionStage = {
-      ...stage,
-      status: 'pr_open',
-      ...(extracted.artifacts !== undefined ? { artifacts: extracted.artifacts } : {}),
-      ...(extracted.summary !== undefined ? { summary: extracted.summary } : {}),
-      updatedAt: nowIso,
-    }
-    delete resumedPr.errorReason
-    return { stage: resumedPr }
   }
 
   // 4) 无活跃 PR 但原任务仍在活跃执行中（且非失败态）-> 恢复为 running 继续跟踪
@@ -236,7 +291,53 @@ export function decideStageAfterReconcile(args: {
     return { stage: resumedRunning }
   }
 
-  // 5) 无活跃 PR（未建 PR 或 PR 已 closed）且处于 paused / 允许重试的 failed -> 彻底重置为 pending
+  // 5) 无活跃 PR（未建 PR 或 PR 已 closed）且处于 paused / 允许重试的 failed / 已中断或已归档的 running/pr_open -> 重置为 pending 或 Fail-Closed 暂停
+  if ((stage.status === 'running' || stage.status === 'pr_open') && (detail === null || isArchived)) {
+    if (canResetFailed) {
+      return {
+        stage: resetStageToPending(stage, nowIso),
+        unbindChatId: stage.chatId,
+      }
+    }
+    const reason =
+      detail === null
+        ? `阶段「${stage.title}」关联子任务不存在或已被清理，无法继续跟踪`
+        : `阶段「${stage.title}」关联子任务已归档且未完成交付，无法继续跟踪`
+    return {
+      stage: {
+        ...stage,
+        status: 'paused',
+        errorReason: reason.slice(0, 1000),
+        ...(extracted.artifacts !== undefined ? { artifacts: extracted.artifacts } : {}),
+        ...(extracted.summary !== undefined ? { summary: extracted.summary } : {}),
+        updatedAt: nowIso,
+      },
+      blockingPauseReason: reason,
+      unbindChatId: stage.chatId,
+    }
+  }
+  if (stage.status === 'running' && detail !== null && detail.turnState === 'interrupted') {
+    if (canResetFailed) {
+      return {
+        stage: resetStageToPending(stage, nowIso),
+        unbindChatId: stage.chatId,
+      }
+    }
+    const reason = `阶段「${stage.title}」关联子任务已中断（interrupted），未正常完成`
+    return {
+      stage: {
+        ...stage,
+        status: 'failed',
+        failureCount: stage.failureCount + 1,
+        errorReason: reason.slice(0, 1000),
+        ...(extracted.artifacts !== undefined ? { artifacts: extracted.artifacts } : {}),
+        ...(extracted.summary !== undefined ? { summary: extracted.summary } : {}),
+        updatedAt: nowIso,
+      },
+      blockingPauseReason: reason,
+      unbindChatId: stage.chatId,
+    }
+  }
   if (stage.status === 'paused' || (stage.status === 'failed' && canResetFailed)) {
     return {
       stage: resetStageToPending(stage, nowIso),
@@ -256,6 +357,48 @@ export function decideStageAfterReconcile(args: {
     }
   }
   return { stage }
+}
+
+/** 断点续跑批量对账所有未满足阶段并返回汇总状态。 */
+export async function reconcileStagesForResume(args: {
+  stages: readonly MissionStage[]
+  retryFailed: boolean
+  targetStageId?: string
+  acceptanceCriteria?: readonly MissionAcceptanceCriterion[]
+  nowIso: string
+  fetchDetail: (chatId: string, deviceId?: string) => Promise<Record<string, unknown> | null>
+}): Promise<{
+  nextStages: MissionStage[]
+  blockingReasons: string[]
+  unbindChatIds: string[]
+  recycleNoOpChatIds: string[]
+}> {
+  const nextStages: MissionStage[] = []
+  const blockingReasons: string[] = []
+  const unbindChatIds: string[] = []
+  const recycleNoOpChatIds: string[] = []
+  for (const stage of args.stages) {
+    if (isMissionStageSatisfied(stage)) {
+      nextStages.push(stage)
+      continue
+    }
+    const detail = stage.chatId !== undefined ? await args.fetchDetail(stage.chatId, stage.deviceId) : null
+    const outcome = decideStageAfterReconcile({
+      stage,
+      detail,
+      retryFailed: args.retryFailed,
+      ...(args.targetStageId !== undefined ? { targetStageId: args.targetStageId } : {}),
+      ...(args.acceptanceCriteria !== undefined
+        ? { acceptanceCriteria: args.acceptanceCriteria }
+        : {}),
+      nowIso: args.nowIso,
+    })
+    nextStages.push(outcome.stage)
+    if (outcome.blockingPauseReason !== undefined) blockingReasons.push(outcome.blockingPauseReason)
+    if (outcome.unbindChatId !== undefined) unbindChatIds.push(outcome.unbindChatId)
+    if (outcome.recycleNoOpChatId !== undefined) recycleNoOpChatIds.push(outcome.recycleNoOpChatId)
+  }
+  return { nextStages, blockingReasons, unbindChatIds, recycleNoOpChatIds }
 }
 
 /** 当 Mission 处于 running 但既无活跃阶段也无新派发阶段时，生成清晰的停滞暂停原因。 */
@@ -311,11 +454,34 @@ export function extractReconcileSignal(
   if (isDetailCopyWorkspace(detail, stage) && isDetailCopyApplied(detail)) {
     return { chatId: stage.chatId, event: 'copy_applied' }
   }
-  if (stage.advanceOn === 'completed' && detail.turnState === 'idle') {
+  if (hasUnmergedOpenPr(detail, stage)) {
+    return stage.status === 'running' ? { chatId: stage.chatId, event: 'pr_open' } : null
+  }
+  if (detail.archived === true) {
+    return { chatId: stage.chatId, event: 'archived' }
+  }
+  if (
+    stage.advanceOn === 'completed' &&
+    detail.turnState === 'idle' &&
+    !hasActiveBackgroundWorkOrDecision(detail)
+  ) {
     return { chatId: stage.chatId, event: 'completed' }
   }
-  if (extracted.artifacts?.prState === 'open' && stage.status === 'running') {
-    return { chatId: stage.chatId, event: 'pr_open' }
+  if (
+    stage.advanceOn === 'pr_merged' &&
+    stage.status === 'running' &&
+    detail.turnState === 'idle' &&
+    !hasActiveBackgroundWorkOrDecision(detail)
+  ) {
+    return { chatId: stage.chatId, event: 'completed', skipDebounce: true }
+  }
+  if (detail.turnState === 'interrupted' && !hasUnmergedOpenPr(detail, stage)) {
+    return {
+      chatId: stage.chatId,
+      event: 'error',
+      reason: '阶段子任务已中断（interrupted），未正常完成',
+      terminal: true,
+    }
   }
   return null
 }

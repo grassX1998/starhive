@@ -11,12 +11,13 @@ import {
   systemSkillsFingerprintData,
   utf8ByteLength,
   type EffectiveAgentConfig,
+  type EngineName,
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createEngineManager, type EngineManager } from '../engines/installer.js'
 import type { SystemEngineProbe, SystemProbeResult } from '../engines/system.js'
-import { silentLogger } from '../log.js'
+import { silentLogger, type Logger } from '../log.js'
 import { createAgentConfigManager, sha256Of, type AgentConfigManager } from './manager.js'
 import { AGENT_CONFIG_RENDER_SCHEMA_VERSION } from './render.js'
 
@@ -51,21 +52,22 @@ function makeConfig(rev: number, overrides: Partial<EffectiveAgentConfig> = {}):
     rev,
     updatedAt: '2026-11-21T00:00:00.000Z',
     deviceId: 'device-1',
-    model: {
-      name: 'magpie',
-      baseUrl: 'https://magpie.example',
-      keySecret: { secretId: 'magpie-key' },
-      defaultModels: { claude: 'group/claude', codex: 'group/codex', opencode: 'group/opencode' },
-    },
+    providers: [
+      {
+        id: 'magpie',
+        name: 'magpie',
+        baseUrl: 'https://magpie.example',
+        keySecret: { secretId: 'magpie-key' },
+      },
+    ],
     instructions: { text: 'global instructions' },
     engines: {
-      claude: { enabled: true },
-      codex: { enabled: true },
-      opencode: { enabled: true },
+      agy: { enabled: true, authMode: 'subscription' },
+      codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/codex' },
+      dsh: { enabled: true, authMode: 'provider', providerId: 'magpie' },
     },
     skills: [],
     mcp: [],
-    agents: [],
     ...overrides,
   }
 }
@@ -88,7 +90,7 @@ function readyEngines(
 function fakeEngines(
   overrides: Partial<
     Record<
-      'claude' | 'codex' | 'opencode' | 'agy' | 'dsh',
+      EngineName,
       { status: 'ready' | 'missing' | 'installing' | 'failed'; activeVersion?: string; error?: string }
     >
   >,
@@ -128,7 +130,7 @@ function makeManager(options: {
   system?: Pick<SystemEngineProbe, 'probe' | 'proxyEnv'> & Partial<Pick<SystemEngineProbe, 'current'>>
   pinnedRevs?: () => Promise<Iterable<number>> | Iterable<number>
   blobs?: Map<string, Buffer>
-  syncAgyGlobalSkills?: boolean
+  logger?: Logger
   modelTestFetch?: typeof fetch
 }): { manager: AgentConfigManager; calls: { sha256: string; offset: number; length: number }[] } {
   const { getter, calls } = blobGetterFrom(options.blobs ?? new Map())
@@ -138,11 +140,8 @@ function makeManager(options: {
     engines: options.engines ?? readyEngines(),
     ...(options.system !== undefined ? { system: options.system } : {}),
     ...(options.pinnedRevs !== undefined ? { pinnedRevs: options.pinnedRevs } : {}),
-    ...(options.syncAgyGlobalSkills !== undefined
-      ? { syncAgyGlobalSkills: options.syncAgyGlobalSkills }
-      : {}),
     requestBlob: getter,
-    logger: silentLogger,
+    logger: options.logger ?? silentLogger,
     ...(options.modelTestFetch !== undefined ? { modelTestFetch: options.modelTestFetch } : {}),
   })
   return { manager, calls }
@@ -165,14 +164,12 @@ describe('agent config apply', () => {
     expect(manager.currentRev()).toBe(1)
     expect(await readFile(join(root, 'state', 'agent-config', 'current'), 'utf8')).toBe('1\n')
 
-    const claudeConfig = await readState(root, 1, 'claude/CLAUDE.md')
-    expect(claudeConfig).toContain('global instructions')
+    const codexInstr = await readState(root, 1, 'codex/instructions.md')
+    expect(codexInstr).toContain('global instructions')
     const codexToml = await readState(root, 1, 'codex/config.toml')
     expect(codexToml).toContain('model_provider = "magpie"')
-    const opencodeJson = await readState(root, 1, 'opencode/opencode.json')
-    expect(opencodeJson).toContain('@opencode/ai/providers/anthropic-compatible')
 
-    for (const directory of ['claude', 'codex', 'opencode']) {
+    for (const directory of ['codex']) {
       const entries = await readdir(join(root, 'state', 'agent-config', '1', directory), {
         recursive: true,
       })
@@ -196,33 +193,35 @@ describe('agent config apply', () => {
     }
   })
 
-  it('EngineRuntime 携带 agentConfig.v2 的按引擎模型目录', async () => {
+  it('EngineRuntime 携带拍平后的 Provider 模型目录', async () => {
     const root = await tempDir()
     const { manager } = makeManager({ root })
     const config = makeConfig(1, {
-      model: {
-        name: 'magpie',
-        baseUrl: 'https://magpie.example',
-        keySecret: { secretId: 'magpie-key' },
-        defaultModels: { claude: 'group/claude', codex: 'group/codex', opencode: 'group/opencode' },
-        models: {
-          claude: [{ id: 'group/alt', variants: ['fast'], efforts: ['low'], thinking: true }],
+      providers: [
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: 'https://magpie.example',
+          keySecret: { secretId: 'magpie-key' },
+          models: [{ id: 'group/alt', label: 'Alt', contextWindow: 128000 }],
         },
-      },
+      ],
     })
     await manager.apply({ deliveryId: 'd1', config, secrets: { 'magpie-key': 'K' } })
 
-    const runtime = await manager.resolve('claude')
+    const runtime = await manager.resolve('codex')
     expect('unavailable' in runtime).toBe(false)
     if (!('unavailable' in runtime)) {
-      expect(runtime.model).toBe('group/claude')
+      expect(runtime.model).toBe('group/codex')
       expect(runtime.models).toEqual([
-        { id: 'group/alt', variants: ['fast'], efforts: ['low'], thinking: true },
+        { id: 'group/alt', label: 'Alt', contextWindow: 128000 },
       ])
     }
-    // 未配置目录的引擎不带 models。
-    const codex = await manager.resolve('codex')
-    if (!('unavailable' in codex)) expect(codex.models).toBeUndefined()
+    // 拍平后的 Provider 模型目录同样天然覆盖 dsh。
+    const dsh = await manager.resolve('dsh')
+    if (!('unavailable' in dsh)) {
+      expect(dsh.models).toEqual([{ id: 'group/alt', label: 'Alt', contextWindow: 128000 }])
+    }
   })
 
   it('分块拉取 blob 并校验 sha256；篡改时失败且保留旧配置', async () => {
@@ -238,7 +237,7 @@ describe('agent config apply', () => {
     const applied = await manager.apply({ deliveryId: 'd2', config: rev2, secrets: {} })
     expect(applied).toEqual({ deliveryId: 'd2', rev: 2, ok: true })
     expect(calls.length).toBeGreaterThan(1)
-    expect(await readState(root, 2, 'claude/CLAUDE.md')).toContain('TAIL-MARKER')
+    expect(await readState(root, 2, 'codex/instructions.md')).toContain('TAIL-MARKER')
 
     // 篡改：same sha 但内容不同 → 校验失败，current 保持在 2。
     const tampered = Buffer.from(bigText, 'utf8')
@@ -255,7 +254,7 @@ describe('agent config apply', () => {
       expect(failed.error.message).not.toContain('SENTINEL')
     }
     expect(await readFile(join(root, 'state', 'agent-config', 'current'), 'utf8')).toBe('2\n')
-    await expect(readState(root, 3, 'claude/CLAUDE.md')).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readState(root, 3, 'codex/instructions.md')).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('失败时保留旧 current，且不留下半成品目录', async () => {
@@ -270,19 +269,19 @@ describe('agent config apply', () => {
     expect(applied.ok).toBe(false)
     expect(manager.currentRev()).toBe(1)
     const names = await readdir(join(root, 'state', 'agent-config'))
-    expect(names.sort()).toEqual(['1', 'current', 'current-agy-skills'])
+    expect(names.sort()).toEqual(['1', 'current'])
   })
 
   it('同 rev 只轮换密钥时复用渲染结果', async () => {
     const root = await tempDir()
     const { manager } = makeManager({ root })
     await manager.apply({ deliveryId: 'd1', config: makeConfig(1), secrets: { 'magpie-key': 'OLD' } })
-    const before = await readState(root, 1, 'claude/CLAUDE.md')
+    const before = await readState(root, 1, 'codex/instructions.md')
     await manager.apply({ deliveryId: 'd2', config: makeConfig(1), secrets: { 'magpie-key': 'NEW' } })
-    expect(await readState(root, 1, 'claude/CLAUDE.md')).toBe(before)
-    const runtime = await manager.resolve('claude')
+    expect(await readState(root, 1, 'codex/instructions.md')).toBe(before)
+    const runtime = await manager.resolve('codex')
     if (!('unavailable' in runtime)) {
-      expect(runtime.env.ANTHROPIC_AUTH_TOKEN).toBe('NEW')
+      expect(runtime.env.MAGPIE_API_KEY).toBe('NEW')
     }
   })
 
@@ -292,7 +291,7 @@ describe('agent config apply', () => {
     await manager.apply({ deliveryId: 'd1', config: makeConfig(1), secrets: { 'magpie-key': 'K' } })
 
     const { manager: restarted } = makeManager({ root })
-    const unavailable = await restarted.resolve('claude')
+    const unavailable = await restarted.resolve('codex')
     expect('unavailable' in unavailable).toBe(true)
     if ('unavailable' in unavailable) {
       expect(unavailable.unavailable.reason).toBe('missing-secret')
@@ -308,14 +307,14 @@ describe('agent runtime provider', () => {
       root,
       engines: readyEngines({ status: 'missing' }),
     })
-    const missingResult = await missing.resolve('claude')
+    const missingResult = await missing.resolve('codex')
     expect('unavailable' in missingResult && missingResult.unavailable.reason).toBe('not-installed')
 
     const { manager: installing } = makeManager({
       root,
       engines: readyEngines({ status: 'installing', activeVersion: undefined }),
     })
-    const installingResult = await installing.resolve('claude')
+    const installingResult = await installing.resolve('codex')
     expect('unavailable' in installingResult && installingResult.unavailable.reason).toBe(
       'installing',
     )
@@ -324,18 +323,18 @@ describe('agent runtime provider', () => {
       root,
       engines: readyEngines({ status: 'failed' }),
     })
-    const failedResult = await failed.resolve('claude')
+    const failedResult = await failed.resolve('codex')
     expect('unavailable' in failedResult && failedResult.unavailable.reason).toBe('install-failed')
   })
 
   it('无配置 / 引擎被停用 / 缺模型密钥', async () => {
     const root = await tempDir()
     const { manager } = makeManager({ root })
-    const noConfig = await manager.resolve('claude')
+    const noConfig = await manager.resolve('codex')
     expect('unavailable' in noConfig && noConfig.unavailable.reason).toBe('no-config')
 
     const disabled = makeConfig(1)
-    disabled.engines.codex = { enabled: false }
+    disabled.engines.codex = { enabled: false, authMode: 'provider', providerId: 'magpie' }
     await manager.apply({ deliveryId: 'd1', config: disabled, secrets: { 'magpie-key': 'K' } })
     const disabledResult = await manager.resolve('codex')
     expect('unavailable' in disabledResult && disabledResult.unavailable.reason).toBe('no-config')
@@ -343,7 +342,7 @@ describe('agent runtime provider', () => {
     const root2 = await tempDir()
     const { manager: noSecret } = makeManager({ root: root2 })
     await noSecret.apply({ deliveryId: 'd2', config: makeConfig(1), secrets: {} })
-    const missingSecret = await noSecret.resolve('claude')
+    const missingSecret = await noSecret.resolve('codex')
     expect('unavailable' in missingSecret && missingSecret.unavailable.reason).toBe(
       'missing-secret',
     )
@@ -374,7 +373,6 @@ function agyConfig(rev: number, overrides: Partial<EffectiveAgentConfig> = {}): 
   return makeConfig(rev, {
     instructions: {
       text: 'global instructions',
-      byEngine: { claude: { append: 'claude only' } },
     },
     mcp: [
       {
@@ -389,7 +387,7 @@ function agyConfig(rev: number, overrides: Partial<EffectiveAgentConfig> = {}): 
             WOLAI_TOKEN: { secret: { secretId: 'wolai-token' } },
           },
         },
-        engines: { claude: { enabled: true }, codex: { enabled: false }, opencode: { enabled: false } },
+        engines: { codex: { enabled: false }, agy: { enabled: true } },
       },
       {
         id: 'mcp-http',
@@ -399,19 +397,19 @@ function agyConfig(rev: number, overrides: Partial<EffectiveAgentConfig> = {}): 
           url: 'https://remote.example/mcp',
           headers: { Authorization: { secret: { secretId: 'remote-token' } } },
         },
-        engines: { claude: { enabled: false }, codex: { enabled: true }, opencode: { enabled: false } },
+        engines: { codex: { enabled: true } },
       },
       {
         id: 'mcp-sse',
         name: 'legacy',
         transport: { type: 'sse', url: 'https://legacy.example/sse' },
-        engines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
+        engines: { codex: { enabled: true } },
       },
       {
         id: 'mcp-off',
         name: 'off',
         transport: { type: 'stdio', command: 'off-server' },
-        engines: { claude: { enabled: false }, codex: { enabled: false }, opencode: { enabled: false } },
+        engines: { codex: { enabled: false } },
       },
     ],
     ...overrides,
@@ -465,7 +463,7 @@ describe('system engine runtime (agy, A5)', () => {
       engines: fakeEngines({ agy: { status: 'ready', activeVersion: '1.5.18' } }),
       system: fakeSystem(),
     })
-    const config = agyConfig(2, { model: null })
+    const config = agyConfig(2, { providers: [] })
     const applied = await manager.apply({
       deliveryId: 'd1',
       config,
@@ -505,16 +503,17 @@ describe('system engine runtime (agy, A5)', () => {
     expect(await readState(root, 2, 'codex/instructions.md')).toContain('global instructions')
   })
 
-  it('systemEngines.agy.enabled=false → no-config（已被 Agent 配置停用）', async () => {
+  it('engines.agy.enabled=false → no-config（已被 Agent 配置停用）', async () => {
     const root = await tempDir()
     const { manager } = makeManager({
       root,
       engines: fakeEngines({ agy: { status: 'ready', activeVersion: '1.5.18' } }),
       system: fakeSystem(),
     })
+    const base = agyConfig(1)
     await manager.apply({
       deliveryId: 'd1',
-      config: agyConfig(1, { systemEngines: { agy: { enabled: false } } }),
+      config: { ...base, engines: { ...base.engines, agy: { enabled: false, authMode: 'subscription' } } },
       secrets: {},
     })
     expect(await manager.resolve('agy')).toEqual({
@@ -571,14 +570,220 @@ describe('system engine runtime (agy, A5)', () => {
     expect(emptyFallback.mcpServers).toEqual([])
     expect(emptyFallback.instructions).toBeUndefined()
 
+    const disabledBase = agyConfig(6, { mcp: [] })
     await manager.apply({
       deliveryId: 'd1',
-      config: agyConfig(6, { systemEngines: { agy: { enabled: false } }, mcp: [] }),
+      config: {
+        ...disabledBase,
+        engines: { ...disabledBase.engines, agy: { enabled: false, authMode: 'subscription' } },
+      },
       secrets: {},
     })
     expect(await manager.resolve('agy', { configRev: 5 })).toEqual({
       unavailable: { reason: 'no-config', message: 'Antigravity 已被 Agent 配置停用' },
     })
+  })
+
+  it.each([
+    {
+      name: 'rev 109（含 engines.codex/opencode 与 systemEngines.agy，缺 engines.agy/dsh）',
+      rev: 109,
+      legacyConfig: {
+        rev: 109,
+        updatedAt: '2026-12-28T00:00:00.000Z',
+        deviceId: 'device-1',
+        providers: [],
+        instructions: { text: 'legacy 109' },
+        engines: {
+          codex: { enabled: true, authMode: 'provider', providerId: 'magpie' },
+          opencode: { enabled: true, authMode: 'provider', providerId: 'magpie' },
+        },
+        systemEngines: { agy: { enabled: true } },
+        skills: [],
+        mcp: [],
+      },
+    },
+    {
+      name: 'rev 98（含 engines.codex 与 systemEngines.agy.defaultModel，缺 engines.agy）',
+      rev: 98,
+      legacyConfig: {
+        rev: 98,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+        deviceId: 'device-1',
+        providers: [],
+        instructions: { text: 'legacy 98' },
+        engines: {
+          codex: { enabled: true, authMode: 'subscription' },
+        },
+        systemEngines: { agy: { enabled: true, defaultModel: 'gemini-3-pro' } },
+        skills: [],
+        mcp: [],
+      },
+    },
+    {
+      name: 'rev 16（极早期旧快照，engines 字段缺失）',
+      rev: 16,
+      legacyConfig: {
+        rev: 16,
+        updatedAt: '2026-10-01T00:00:00.000Z',
+        deviceId: 'device-1',
+        providers: [],
+        instructions: { text: 'legacy 16' },
+        skills: [],
+        mcp: [],
+      },
+    },
+  ])(
+    '历史 pinned 快照缺少 engines[engine] 时安全回落到 currentRev 并记录 warn：$name',
+    async ({ rev, legacyConfig }) => {
+      const root = await tempDir()
+      const warns: string[] = []
+      const warnLogger: Logger = {
+        ...silentLogger,
+        warn: (message: string) => {
+          warns.push(message)
+        },
+      }
+      await mkdir(join(root, 'state', 'agent-config', String(rev)), { recursive: true })
+      await writeFile(
+        join(root, 'state', 'agent-config', String(rev), 'meta.json'),
+        JSON.stringify({ config: legacyConfig }),
+      )
+
+      // 1. 尚无 currentConfig 时，agy 安全回落为空配置（不抛 TypeError）并记录 warn
+      const { manager: noCurrent } = makeManager({
+        root,
+        engines: fakeEngines({ agy: { status: 'ready', activeVersion: '1.5.18' } }),
+        system: fakeSystem(),
+        logger: warnLogger,
+      })
+      const emptyFallback = await noCurrent.resolve('agy', { configRev: rev })
+      if ('unavailable' in emptyFallback) throw new Error(emptyFallback.unavailable.message)
+      expect(emptyFallback.configRev).toBe(0)
+      expect(warns.some(msg => msg.includes(`invalid cached agent config rev ${rev}`))).toBe(true)
+      expect(
+        warns.some(
+          msg => msg.includes(`pinned agent config rev ${rev}`) && msg.includes('for agy') && msg.includes('empty config'),
+        ),
+      ).toBe(true)
+
+      // 2. 存在 currentRev=110 时（通过 pinnedRevs 模拟真实活跃会话保活旧 rev 目录），自动回落到 rev 110 并正常解析 agy 与 dsh runtime
+      warns.length = 0
+      const { manager } = makeManager({
+        root,
+        engines: fakeEngines({
+          agy: { status: 'ready', activeVersion: '1.5.18' },
+          dsh: { status: 'ready', activeVersion: '0.2.0' },
+        }),
+        system: fakeSystem(),
+        pinnedRevs: () => [rev],
+        logger: warnLogger,
+      })
+      const applied = await manager.apply({
+        deliveryId: 'd110',
+        config: agyConfig(110, { instructions: { text: 'current 110 instructions' }, mcp: [] }),
+        secrets: { 'magpie-key': 'KEY-110' },
+      })
+      expect(applied.ok).toBe(true)
+
+      const agyRuntime = await manager.resolve('agy', { configRev: rev })
+      if ('unavailable' in agyRuntime) throw new Error(agyRuntime.unavailable.message)
+      expect(agyRuntime.configRev).toBe(110)
+      expect(agyRuntime.instructions).toContain('current 110 instructions')
+      expect(agyRuntime.configDir).toBe(manager.configDirFor(110, 'agy'))
+      expect(
+        warns.some(
+          msg =>
+            msg.includes(`pinned agent config rev ${rev}`) &&
+            msg.includes('for agy') &&
+            msg.includes('current rev 110'),
+        ),
+      ).toBe(true)
+
+      const dshRuntime = await manager.resolve('dsh', { configRev: rev })
+      if ('unavailable' in dshRuntime) throw new Error(dshRuntime.unavailable.message)
+      expect(dshRuntime.configRev).toBe(110)
+      expect(
+        warns.some(
+          msg =>
+            msg.includes(`pinned agent config rev ${rev}`) &&
+            msg.includes('for dsh') &&
+            msg.includes('current rev 110'),
+        ),
+      ).toBe(true)
+    },
+  )
+
+  it('旧 Schema 历史 rev（缺少 engines.agy）被自动忽略并回落到当前有效 rev', async () => {
+    const root = await tempDir()
+    const { manager } = makeManager({
+      root,
+      engines: fakeEngines({ agy: { status: 'ready', activeVersion: '1.5.18' } }),
+      system: fakeSystem(),
+    })
+    await manager.apply({
+      deliveryId: 'd110',
+      config: agyConfig(110, { instructions: { text: 'v110 instructions' }, mcp: [] }),
+      secrets: {},
+    })
+
+    // 模拟升级前存量 rev 109：engines 不含 agy，仅在旧 systemEngines.agy 中存在
+    const legacy109Dir = join(root, 'state', 'agent-config', '109')
+    await mkdir(legacy109Dir, { recursive: true })
+    const legacyConfig = {
+      ...makeConfig(109),
+      engines: {
+        codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/codex' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'magpie' },
+      },
+      systemEngines: { agy: { enabled: true } },
+    }
+    await writeFile(join(legacy109Dir, 'meta.json'), `${JSON.stringify({ config: legacyConfig }, null, 2)}\n`)
+
+    const resolved = await manager.resolve('agy', { configRev: 109 })
+    expect('unavailable' in resolved).toBe(false)
+    if (!('unavailable' in resolved)) {
+      expect(resolved.configRev).toBe(110)
+      expect(resolved.configDir).toBe(manager.configDirFor(110, 'agy'))
+      expect(resolved.instructions).toContain('v110 instructions')
+    }
+  })
+
+  it('current 指向旧 Schema 或损坏 meta.json 时 load 安全忽略不抛错', async () => {
+    const root = await tempDir()
+    const legacy109Dir = join(root, 'state', 'agent-config', '109')
+    await mkdir(legacy109Dir, { recursive: true })
+    await writeFile(join(root, 'state', 'agent-config', 'current'), '109\n')
+    const legacyConfig = {
+      ...makeConfig(109),
+      engines: {
+        codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/codex' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'magpie' },
+      },
+      systemEngines: { agy: { enabled: true } },
+    }
+    await writeFile(join(legacy109Dir, 'meta.json'), `${JSON.stringify({ config: legacyConfig }, null, 2)}\n`)
+
+    const { manager } = makeManager({
+      root,
+      engines: fakeEngines({
+        agy: { status: 'ready', activeVersion: '1.5.18' },
+        codex: { status: 'ready', activeVersion: '0.1.0' },
+      }),
+      system: fakeSystem(),
+    })
+
+    const agyRuntime = await manager.resolve('agy')
+    expect('unavailable' in agyRuntime).toBe(false)
+    if (!('unavailable' in agyRuntime)) {
+      expect(agyRuntime.configRev).toBe(0)
+      expect(agyRuntime.mcpServers).toEqual([])
+    }
+    expect(manager.currentRev()).toBeNull()
+    expect(manager.currentConfig()).toBeNull()
+
+    const codexRuntime = await manager.resolve('codex')
+    expect('unavailable' in codexRuntime && codexRuntime.unavailable.reason).toBe('no-config')
   })
 
   it('resolve 透传 system probe 刷新到的 extraPathDirs 给引擎子进程启动', async () => {
@@ -600,34 +805,18 @@ describe('system engine runtime (agy, A5)', () => {
     expect(runtime.extraPathDirs).toEqual(extraDirs)
   })
 
-  it('agy 全局 Skills 同步默认关闭且不影响 --add-dir 隔离目录，同 rev 重启可清理旧版残留', async () => {
+  it('agy 使用隔离 configDir 供 --add-dir 挂载，不写入 ~/.gemini/config 全局文件', async () => {
     const root = await tempDir()
     const home = await tempDir()
     const cfg = agyConfig(1, { mcp: [] })
     const starhiveJson = join(home, '.gemini', 'config', 'starhive-skills.json')
-    const userSkillsJson = join(home, '.gemini', 'config', 'skills.json')
 
-    // 1. 默认关闭：不写入 ~/.gemini/config，但 resolve('agy') 仍提供隔离 configDir 供 --add-dir 挂载
     const { manager: defaultMgr } = makeManager({ root, home, system: fakeSystem() })
     await defaultMgr.apply({ deliveryId: 'd1', config: cfg, secrets: {} })
     await expect(readFile(starhiveJson, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
     const runtime = await defaultMgr.resolve('agy')
     if ('unavailable' in runtime) throw new Error(runtime.unavailable.message)
     expect(runtime.configDir).toBe(join(root, 'state', 'agent-config', '1', 'agy'))
-
-    // 2. 显式 opt-in 开启后写入全局配置，随后关闭并以同 rev 重启 apply：自动清空残留导出项并剔除 inherits
-    const { manager: optInMgr } = makeManager({
-      root, home, system: fakeSystem(), syncAgyGlobalSkills: true,
-    })
-    await optInMgr.apply({ deliveryId: 'd2', config: cfg, secrets: {} })
-    expect((JSON.parse(await readFile(starhiveJson, 'utf8')) as { entries: unknown[] }).entries).toHaveLength(1)
-
-    const { manager: afterRestart } = makeManager({
-      root, home, system: fakeSystem(), syncAgyGlobalSkills: false,
-    })
-    await afterRestart.apply({ deliveryId: 'd3', config: cfg, secrets: {} })
-    expect(JSON.parse(await readFile(starhiveJson, 'utf8'))).toEqual({ entries: [] })
-    expect(JSON.parse(await readFile(userSkillsJson, 'utf8'))).toEqual({})
   })
 
   it('pinnedRevs 跨 broker 重启保活未关闭对话引用的 rev，且读取异常时不误删', async () => {
@@ -693,60 +882,12 @@ describe('system engine runtime (agy, A5)', () => {
 
 describe('agent config scan', () => {
   async function writeFixtureHome(home: string): Promise<string> {
-    const claude = join(home, '.claude')
     const codex = join(home, '.codex')
-    const opencode = join(home, '.config', 'opencode')
-    await mkdir(join(claude, 'skills', 'commit-zh', 'scripts'), { recursive: true })
-    await mkdir(join(claude, 'agents'), { recursive: true })
-    await mkdir(join(claude, 'plugins', 'bar'), { recursive: true })
     await mkdir(join(codex, 'skills', '.system', 'builtin'), { recursive: true })
+    await mkdir(join(codex, 'skills', 'commit-zh', 'scripts'), { recursive: true })
     await mkdir(join(codex, 'agents'), { recursive: true })
-    await mkdir(join(opencode, 'skills', 'oc-skill'), { recursive: true })
-    await mkdir(join(opencode, 'agents'), { recursive: true })
 
     const bigBody = `${'B'.repeat(MAX_AGENT_INLINE_CONTENT_BYTES + 1024)}END-MARKER`
-    await writeFile(
-      join(claude, 'skills', 'commit-zh', 'SKILL.md'),
-      `---\nname: commit-zh\ndescription: Chinese commits\n---\n\n${bigBody}\n`,
-    )
-    const script = '#!/bin/sh\necho committed\n'
-    await writeFile(join(claude, 'skills', 'commit-zh', 'scripts', 'run.sh'), script, {
-      mode: 0o755,
-    })
-    await writeFile(
-      join(claude, 'agents', 'oracle.md'),
-      '---\nname: oracle\ndescription: Review agent\ntools: Read, Grep\n---\n\nBe careful.\n',
-    )
-    await writeFile(join(claude, 'CLAUDE.md'), 'Claude global instructions\n')
-    await writeFile(
-      join(claude, 'settings.json'),
-      JSON.stringify({
-        env: {
-          ANTHROPIC_BASE_URL: 'https://magpie.example',
-          ANTHROPIC_AUTH_TOKEN: 'SENTINEL-CLAUDE-TOKEN',
-          ANTHROPIC_MODEL: 'group/main',
-        },
-        hooks: { Stop: [] },
-        enabledPlugins: { 'plugin-market@foo': true },
-      }),
-    )
-    await writeFile(
-      join(home, '.claude.json'),
-      JSON.stringify({
-        mcpServers: {
-          wolai: {
-            command: 'node',
-            args: ['wolai.mjs'],
-            env: { WOLAI_TOKEN: 'SENTINEL-MCP-TOKEN', WOLAI_BASE: 'https://wolai.example' },
-          },
-          remote: {
-            type: 'http',
-            url: 'https://remote.example/mcp',
-            headers: { Authorization: 'Bearer SENTINEL-HEADER', 'X-Trace': 'trace' },
-          },
-        },
-      }),
-    )
 
     await writeFile(join(codex, 'AGENTS.md'), 'Codex global instructions\n')
     await writeFile(
@@ -780,36 +921,13 @@ describe('agent config scan', () => {
       'name = "reviewer"\ndescription = "Codex reviewer"\ndeveloper_instructions = "Review."\n',
     )
 
-    await writeFile(join(opencode, 'AGENTS.md'), 'OpenCode global instructions\n')
     await writeFile(
-      join(opencode, 'opencode.json'),
-      JSON.stringify({
-        providers: {
-          magpie: {
-            package: '@opencode/ai/providers/anthropic-compatible',
-            env: ['MAGPIE_KEY'],
-            settings: { baseURL: 'https://magpie.example' },
-            models: { 'group/opencode': { name: 'group/opencode' } },
-          },
-        },
-        mcp: {
-          servers: {
-            local: { type: 'local', command: ['node', 'local.mjs'], environment: { TOKEN: '{env:LOCAL_TOKEN}' } },
-            remote: { type: 'remote', url: 'https://remote.example/mcp', headers: { Authorization: '{env:REMOTE_TOKEN}' } },
-          },
-        },
-        agent: { 'oc-agent': { description: 'OpenCode agent', mode: 'subagent' } },
-        plugin: ['some-plugin'],
-      }),
+      join(codex, 'skills', 'commit-zh', 'SKILL.md'),
+      `---\nname: commit-zh\ndescription: Commit in Chinese\n---\n\n${bigBody}`,
     )
-    await writeFile(
-      join(opencode, 'skills', 'oc-skill', 'SKILL.md'),
-      '---\nname: oc-skill\ndescription: OpenCode skill\n---\n\ndo it\n',
-    )
-    await writeFile(
-      join(opencode, 'agents', 'oc-agent.md'),
-      '---\ndescription: OpenCode agent\nmode: subagent\n---\n\nDo the thing.\n',
-    )
+    await writeFile(join(codex, 'skills', 'commit-zh', 'scripts', 'run.sh'), '#!/bin/sh\necho committed\n', {
+      mode: 0o755,
+    })
     return bigBody
   }
 
@@ -821,7 +939,6 @@ describe('agent config scan', () => {
 
     const scan = await manager.scan()
     const serialized = JSON.stringify(scan)
-    expect(serialized).not.toContain('SENTINEL-CLAUDE-TOKEN')
     expect(serialized).not.toContain('SENTINEL-MCP-TOKEN')
     expect(serialized).not.toContain('SENTINEL-HEADER')
     expect(utf8ByteLength(JSON.stringify({ t: 'res', id: 0, ok: true, body: scan }))).toBeLessThan(
@@ -829,21 +946,15 @@ describe('agent config scan', () => {
     )
 
     expect(scan.model).toMatchObject({
-      baseUrl: 'https://magpie.example',
-      needsSecret: true,
+      baseUrl: 'https://magpie.example/v1',
     })
-    expect(scan.plugins.map(item => item.name).sort()).toEqual([
-      'bar',
-      'plugin-market@foo',
-      'some-plugin',
-    ])
-    expect(scan.hooks.map(item => item.name)).toContain('Stop')
-    expect(scan.agents.map(item => item.name).sort()).toEqual(['oc-agent', 'oracle', 'reviewer'])
+    expect(scan.plugins).toEqual([])
+    expect(scan.agents.map(item => item.name).sort()).toEqual(['reviewer'])
 
-    const claudeSkill = scan.skills.find(skill => skill.name === 'commit-zh')
-    expect(claudeSkill).toBeDefined()
-    expect(typeof claudeSkill!.body).toBe('object')
-    const bodyRef = claudeSkill!.body as { blob: string; size: number }
+    const codexSkill = scan.skills.find(skill => skill.name === 'commit-zh')
+    expect(codexSkill).toBeDefined()
+    expect(typeof codexSkill!.body).toBe('object')
+    const bodyRef = codexSkill!.body as { blob: string; size: number }
     expect(bodyRef.size).toBeGreaterThan(MAX_AGENT_INLINE_CONTENT_BYTES)
 
     // 分块拉回大正文，末尾 marker 必须原样返回。
@@ -864,7 +975,7 @@ describe('agent config scan', () => {
     expect(body).toBe(`\n${bigBody}`)
     expect(sha256(body)).toBe(bodyRef.blob)
 
-    const file = claudeSkill!.files.find(item => item.path === 'scripts/run.sh')
+    const file = codexSkill!.files.find(item => item.path === 'scripts/run.sh')
     expect(file).toBeDefined()
     expect(file!.executable).toBe(true)
     const fileChunk = await manager.scanBlobGet({
@@ -881,14 +992,6 @@ describe('agent config scan', () => {
     expect(scan.skills.some(skill => skill.name === 'builtin')).toBe(false)
 
     // 密钥字段只标 needsSecret。
-    const wolai = scan.mcp.find(server => server.name === 'wolai')
-    expect(wolai?.transport.type).toBe('stdio')
-    if (wolai?.transport.type === 'stdio') {
-      const token = wolai.transport.env?.find(item => item.key === 'WOLAI_TOKEN')
-      const base = wolai.transport.env?.find(item => item.key === 'WOLAI_BASE')
-      expect(token?.value).toEqual({ needsSecret: true })
-      expect(base?.value).toEqual({ literal: 'https://wolai.example' })
-    }
     const remote = scan.mcp.find(server => server.name === 'remote')
     if (remote?.transport.type === 'http') {
       expect(remote.transport.headers?.find(item => item.key === 'Authorization')?.value).toEqual({
@@ -898,12 +1001,6 @@ describe('agent config scan', () => {
     const stub = scan.mcp.find(server => server.name === 'stub')
     if (stub?.transport.type === 'stdio') {
       expect(stub.transport.env?.find(item => item.key === 'STUB_TOKEN')?.value).toEqual({
-        needsSecret: true,
-      })
-    }
-    const ocLocal = scan.mcp.find(server => server.name === 'local')
-    if (ocLocal?.transport.type === 'stdio') {
-      expect(ocLocal.transport.env?.find(item => item.key === 'TOKEN')?.value).toEqual({
         needsSecret: true,
       })
     }
@@ -945,13 +1042,22 @@ describe('agent config model test', () => {
       return { status: 200, body: '{"id":"msg_1"}' }
     })
     const root = await tempDir()
-    const config = makeConfig(1)
-    config.model = {
-      name: 'magpie',
-      baseUrl: base,
-      keySecret: { secretId: 'magpie-key' },
-      defaultModels: { claude: 'group/main' },
-    }
+    const config = makeConfig(1, {
+      providers: [
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: base,
+          keySecret: { secretId: 'magpie-key' },
+          protocols: ['anthropic-messages'],
+        },
+      ],
+      engines: {
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'provider', providerId: 'magpie' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
+      },
+    })
     const { manager } = makeManager({ root })
     await manager.apply({ deliveryId: 'd1', config, secrets: { 'magpie-key': 'SENTINEL-KEY' } })
     const result = await manager.modelTest()
@@ -966,13 +1072,22 @@ describe('agent config model test', () => {
   it('401 映射 auth，且错误信息不含密钥', async () => {
     const base = await serveModel(() => ({ status: 401, body: '{"error":"invalid api key"}' }))
     const root = await tempDir()
-    const config = makeConfig(1)
-    config.model = {
-      name: 'magpie',
-      baseUrl: base,
-      keySecret: { secretId: 'magpie-key' },
-      defaultModels: { claude: 'group/main' },
-    }
+    const config = makeConfig(1, {
+      providers: [
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: base,
+          keySecret: { secretId: 'magpie-key' },
+          protocols: ['anthropic-messages'],
+        },
+      ],
+      engines: {
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'provider', providerId: 'magpie' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
+      },
+    })
     const { manager } = makeManager({ root })
     await manager.apply({ deliveryId: 'd1', config, secrets: { 'magpie-key': 'SENTINEL-KEY' } })
     const result = await manager.modelTest()
@@ -989,8 +1104,6 @@ describe('agent config model test', () => {
     })
     const root = await tempDir()
     const home = await tempDir()
-    await mkdir(join(home, '.claude'), { recursive: true })
-    await writeFile(join(home, '.claude', '.credentials.json'), '{"claudeAiOauth":{"ok":true}}')
     await mkdir(join(home, '.codex'), { recursive: true })
     await writeFile(join(home, '.codex', 'auth.json'), '{"tokens":{"access_token":"tok"}}')
 
@@ -1007,13 +1120,14 @@ describe('agent config model test', () => {
           name: 'alt',
           baseUrl: base,
           keySecret: { secretId: 'alt-key' },
-          models: { claude: [{ id: 'alt-sonnet' }] },
+          protocols: ['anthropic-messages'],
+          models: [{ id: 'alt-sonnet' }],
         },
       ],
-      engineAuth: {
-        claude: { mode: 'subscription', defaultModel: 'claude-sonnet-4-6' },
-        codex: { mode: 'subscription' },
-        opencode: { mode: 'provider', providerId: 'alt', defaultModel: 'alt-sonnet' },
+      engines: {
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'subscription' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'alt', defaultModel: 'alt-sonnet' },
       },
     })
     const manager = createAgentConfigManager({
@@ -1033,15 +1147,6 @@ describe('agent config model test', () => {
     expect(altTest.ok).toBe(true)
     expect(seenAuths).toEqual(['KEY-ALT'])
 
-    // Claude / Codex 订阅模式：无需 provider 密钥也可 resolve，并软链本机凭据
-    const claudeRuntime = await manager.resolve('claude')
-    expect('unavailable' in claudeRuntime).toBe(false)
-    if (!('unavailable' in claudeRuntime)) {
-      expect(claudeRuntime.authMode).toBe('subscription')
-      const credsContent = await readFile(join(claudeRuntime.configDir, '.credentials.json'), 'utf8')
-      expect(credsContent).toContain('claudeAiOauth')
-    }
-
     const codexRuntime = await manager.resolve('codex')
     expect('unavailable' in codexRuntime).toBe(false)
     if (!('unavailable' in codexRuntime)) {
@@ -1055,34 +1160,32 @@ describe('agent config model test', () => {
     const root = await tempDir()
     const { manager } = makeManager({ root })
     const rev1 = makeConfig(1, {
-      model: {
-        name: 'magpie',
-        baseUrl: 'https://magpie.example',
-        keySecret: { secretId: 'magpie-key' },
-        defaultModels: { opencode: 'group/rev1' },
+      engines: {
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/rev1' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'magpie' },
       },
     })
     const rev2 = makeConfig(2, {
-      model: {
-        name: 'magpie',
-        baseUrl: 'https://magpie.example',
-        keySecret: { secretId: 'magpie-key' },
-        defaultModels: { opencode: 'group/rev2' },
+      engines: {
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/rev2' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'magpie' },
       },
     })
     await manager.apply({ deliveryId: 'd1', config: rev1, secrets: { 'magpie-key': 'KEY' } })
     manager.retainRev(1)
     await manager.apply({ deliveryId: 'd2', config: rev2, secrets: { 'magpie-key': 'KEY' } })
 
-    const pinned = await manager.resolve('opencode', { configRev: 1 })
+    const pinned = await manager.resolve('codex', { configRev: 1 })
     expect('unavailable' in pinned).toBe(false)
     if (!('unavailable' in pinned)) {
       expect(pinned.configRev).toBe(1)
       expect(pinned.model).toBe('group/rev1')
-      expect(pinned.configDir).toBe(manager.configDirFor(1, 'opencode'))
+      expect(pinned.configDir).toBe(manager.configDirFor(1, 'codex'))
     }
 
-    const fallback = await manager.resolve('opencode', { configRev: 999 })
+    const fallback = await manager.resolve('codex', { configRev: 999 })
     expect('unavailable' in fallback).toBe(false)
     if (!('unavailable' in fallback)) {
       expect(fallback.configRev).toBe(2)
@@ -1114,13 +1217,9 @@ describe('agent config model test', () => {
     const { manager } = makeManager({ root, engines, system })
     const config = makeConfig(1, {
       engines: {
-        claude: { enabled: true },
-        codex: { enabled: true },
-        opencode: { enabled: true },
-        dsh: { enabled: true },
-      },
-      engineAuth: {
-        dsh: { mode: 'provider', defaultModel: 'deepseek-chat' },
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/codex' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'deepseek-chat' },
       },
     })
     await manager.apply({ deliveryId: 'd-dsh', config, secrets: { 'magpie-key': 'KEY-DSH' } })
@@ -1135,6 +1234,7 @@ describe('agent config model test', () => {
       expect(runtime.binPath).toBe('/home/user/.local/bin/dsh')
       expect(runtime.authMode).toBe('provider')
       expect(runtime.configDir).toBe(manager.configDirFor(1, 'dsh'))
+      expect(runtime.mcpServers?.some(server => server.name === 'starhive-tasks')).toBe(true)
       expect(await readFile(join(runtime.configDir, 'starhive.patch.yml'), 'utf8')).toContain('magpie')
     }
   })
@@ -1147,13 +1247,9 @@ describe('agent config model test', () => {
     const config = makeConfig(76, {
       instructions: { text: { blob: blobSha, size: blobContent.byteLength } },
       engines: {
-        claude: { enabled: true },
-        codex: { enabled: true },
-        opencode: { enabled: true },
-        dsh: { enabled: true },
-      },
-      engineAuth: {
-        dsh: { mode: 'provider', defaultModel: 'deepseek-chat' },
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/codex' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'deepseek-chat' },
       },
     })
 

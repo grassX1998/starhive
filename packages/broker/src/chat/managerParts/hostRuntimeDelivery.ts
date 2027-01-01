@@ -3,8 +3,8 @@ import type { Socket } from 'node:net'
 import { join } from 'node:path'
 
 import {
-  HOST_PROTO, chatMuteStallBodySchema, chatRestartEngineBodySchema, isSystemEngine,
-  type ChatMuteStallResponse, type ChatRestartEngineResponse, type ChatStreamEvent, type ChatSummary,
+  HOST_PROTO, chatMuteStallBodySchema, chatRestartEngineBodySchema,
+  type ChatMuteStallResponse, type ChatRestartEngineResponse, type ChatStreamEvent, type ChatSummary, type ChatTurnState,
 } from '@starhive/protocol'
 
 import type { Logger } from '../../log.js'
@@ -23,8 +23,9 @@ import {
 } from '../log.js'
 import type { ChatHostPlannedExitReason } from '../storage/paths.js'
 import type { BrokerToHostMessage, ChatHostOp } from '../wire.js'
+import { invalidateSummaryAndNotify } from './runtimeLifecycle.js'
 import { enrichRuntimeWithSubtaskIpc } from './subtasks.js'
-import { resetChatActivity } from './stallWatchdog.js'
+import { hydrateChatActivityFromState, resetChatActivity } from './stallWatchdog.js'
 import { applyTaskRuntimePatch } from './tasks.js'
 import type { ChatManagerOpsContext, ChatManagerOptions, ChatRuntime } from './types.js'
 
@@ -34,6 +35,7 @@ export interface HostRuntimeDeliveryDeps {
   now: () => Date
   sendHostMessage: (runtime: ChatRuntime, message: BrokerToHostMessage) => boolean
   emit: (chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string) => void
+  knownTurnStates?: Map<string, ChatTurnState>
 }
 
 export async function resolveRuntimeForChat(
@@ -168,10 +170,18 @@ export async function deliverHelloHandshake(
     let lastSeq = 0
     try {
       const meta = await readChatMeta(deps.options.root, runtime.chatId)
-      lastSeq =
-        meta === null
-          ? (await readChatLog(deps.options.root, runtime.chatId)).lastSeq
-          : (await loadChatState(deps.options.root, meta)).state.lastSeq
+      if (meta === null) {
+        lastSeq = (await readChatLog(deps.options.root, runtime.chatId, { logger: deps.logger })).lastSeq
+      } else {
+        const { state } = await loadChatState(deps.options.root, meta, { logger: deps.logger })
+        lastSeq = state.lastSeq
+        if (runtime.socket === socket && runtime.connected) {
+          deps.knownTurnStates?.set(runtime.chatId, state.turnState)
+          if (state.turnState === 'running') {
+            await hydrateChatActivityFromState(deps.options.root, runtime, meta, state, deps.now().getTime())
+          }
+        }
+      }
     } catch {
       lastSeq = 0
     }
@@ -204,7 +214,7 @@ export async function reportHostUsageEvent(
   if (meta === null) return
   const rt = cachedRuntime !== null && !('unavailable' in cachedRuntime) ? cachedRuntime : null
   const authMode =
-    meta.authMode ?? rt?.authMode ?? (isSystemEngine(meta.engine) ? 'subscription' : 'unknown')
+    meta.authMode ?? rt?.authMode ?? (meta.engine === 'agy' ? 'subscription' : 'unknown')
   const providerId = authMode === 'provider' ? (meta.providerId ?? rt?.providerId) : undefined
   const turn = event.turn
   const inputTokens = Math.max(0, Math.floor(turn.inputTokens ?? 0))
@@ -411,11 +421,7 @@ export async function waitForHostLockCleared(
   const sendTerm =
     options.signalPid ??
     ((pid: number) => {
-      try {
-        process.kill(pid, 'SIGTERM')
-      } catch {
-        // 进程可能恰好已退出
-      }
+      try { process.kill(pid, 'SIGTERM') } catch { /* 进程可能恰好已退出 */ }
     })
   sendTerm(livePid)
   return (await pollLockCleared(lockPath, options.sigtermGraceMs ?? 1_500)) === null
@@ -431,16 +437,15 @@ async function restartIdleHost(
   const { options, logger } = deps
   const meta = await readChatMeta(options.root, runtime.chatId)
   if (meta === null || meta.closedAt !== undefined) return false
-  const stateRes = (await deps.requestHost(runtime, 'state', {})) as {
-    summary?: ChatSummary
-    runningTools?: number
-  }
+  const stateRes = (await deps.requestHost(runtime, 'state', {})) as { summary?: ChatSummary; runningTools?: number }
   const summary = stateRes?.summary
   if (
     summary === undefined ||
     summary.turnState === 'running' ||
     summary.pendingApprovals > 0 ||
-    (stateRes.runningTools ?? 0) > 0
+    (stateRes.runningTools ?? 0) > 0 ||
+    (summary.runningSubagents ?? 0) > 0 ||
+    (summary.runningBgTasks ?? 0) > 0
   ) {
     return false
   }
@@ -616,11 +621,12 @@ export async function restartChatHostEngine(
 export async function handleMuteStallOp(ctx: ChatManagerOpsContext, body: unknown): Promise<ChatMuteStallResponse> {
   const parsed = chatMuteStallBodySchema.safeParse(body)
   if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.muteStall body')
-  await ctx.requireMeta(parsed.data.chatId)
-  const runtime = ctx.runtimeFor(parsed.data.chatId)
-  const turnId = parsed.data.turnId ?? runtime.currentTurnId ?? undefined
-  if (turnId === undefined) return { muted: false }
-  runtime.stallMutedTurnId = turnId; ctx.listSummaryCache.delete(parsed.data.chatId); ctx.notifyChatsChanged()
+  const meta = await ctx.requireMeta(parsed.data.chatId)
+  if (meta.closedAt !== undefined || meta.archived === true) return { muted: false }
+  const runtime = ctx.runtimes !== undefined ? ctx.runtimes.get(parsed.data.chatId) : ctx.runtimeFor(parsed.data.chatId)
+  const turnId = parsed.data.turnId ?? runtime?.currentTurnId ?? undefined
+  if (runtime === undefined || turnId === undefined) return { muted: false }
+  runtime.stallMutedTurnId = turnId; invalidateSummaryAndNotify(ctx, parsed.data.chatId)
   return { muted: true, turnId }
 }
 
@@ -635,6 +641,6 @@ export async function handleRestartEngineOp(
   assertNotReadOnlySubtask(meta)
   if (meta.closedAt !== undefined || meta.archived === true) return { restarted: false }
   const restarted = (await ctx.restartHostEngine?.(ctx.runtimeFor(meta.chatId))) ?? false
-  if (restarted) { ctx.listSummaryCache.delete(meta.chatId); ctx.notifyChatsChanged() }
+  if (restarted) invalidateSummaryAndNotify(ctx, meta.chatId)
   return { restarted }
 }

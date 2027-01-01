@@ -48,7 +48,7 @@ describe('TaskTrigger context, archived signal and delayed projection regression
     await ensureChatDir(brokerRoot, chatId)
     await writeChatMeta(brokerRoot, {
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/tmp/wt-1',
       mode: 'default',
       kind: 'task',
@@ -96,7 +96,6 @@ describe('TaskTrigger context, archived signal and delayed projection regression
       getGit: () => ({ diffBranch }) as unknown as GitManager,
       listManagedProjects: () => [projectPath],
       confirmations: new TaskConfirmationStore(join(brokerRoot, 'confirmations')),
-      countEnabledCrons: () => 0,
     })
 
     const detail = await bridge.getTaskDetail(chatId, DEVICE_HOST_SCOPE)
@@ -177,7 +176,6 @@ describe('TaskTrigger context, archived signal and delayed projection regression
         pendingTaskConfirmations: [],
         enabledCronsCount: 0,
       },
-      crons: [],
       pendingTriggers: activeList,
     })
     expect(boardText).toContain('延迟 60 秒推进')
@@ -193,7 +191,7 @@ describe('TaskTrigger context, archived signal and delayed projection regression
       await ensureChatDir(brokerRoot, chatId)
       await writeChatMeta(brokerRoot, {
         chatId,
-        engine: 'claude',
+        engine: 'agy',
         cwd: projectPath,
         mode: 'default',
         kind: 'task',
@@ -226,7 +224,6 @@ describe('TaskTrigger context, archived signal and delayed projection regression
       getChat: () => null,
       listManagedProjects: () => [projectPath],
       confirmations: new TaskConfirmationStore(join(brokerRoot, 'confirmations')),
-      countEnabledCrons: () => 0,
     })
 
     // 1) 空白尾消息回退 + 5,500 字 <= 6,000 完整返回；运行态读取 draftText
@@ -261,11 +258,11 @@ describe('TaskTrigger context, archived signal and delayed projection regression
     // 3) 跨节点 hostAgent.remote.taskDetail 协议契约与缺省兼容 + 切片透传
     expect(hostAgentRemoteTaskDetailBodySchema.safeParse({ chatId: 'task-long-5k' }).success).toBe(true)
     expect(
-      hostAgentRemoteTaskDetailBodySchema.safeParse({ chatId: 'task-long-5k', textOffset: 100, textMaxChars: 9_000 })
+      hostAgentRemoteTaskDetailBodySchema.safeParse({ chatId: 'task-long-5k', textOffset: 100, textMaxChars: 8_000 })
         .success,
     ).toBe(true)
     expect(
-      hostAgentRemoteTaskDetailBodySchema.safeParse({ chatId: 'task-long-5k', textMaxChars: 9_001 }).success,
+      hostAgentRemoteTaskDetailBodySchema.safeParse({ chatId: 'task-long-5k', textMaxChars: 8_001 }).success,
     ).toBe(false)
 
     const rpcHandler = new HostRemoteRpcHandler({
@@ -319,7 +316,7 @@ describe('TaskTrigger context, archived signal and delayed projection regression
       textOffset: 0,
       textMaxChars: 20_000,
     })
-    expect(sentBodies[1]).toEqual({ chatId: 'task-long-5k', textOffset: 0, textMaxChars: 9_000 })
+    expect(sentBodies[1]).toEqual({ chatId: 'task-long-5k', textOffset: 0, textMaxChars: 8_000 })
     expect(slicedRemote.lastAssistantText).toBe(longReply)
 
     const partialRemote = await cluster.getRemoteTaskDetail('dev-remote', 'task-long-5k', {
@@ -328,5 +325,43 @@ describe('TaskTrigger context, archived signal and delayed projection regression
     })
     expect(partialRemote.lastAssistantText).toBe('REAL_OPENING_SECTION_')
     expect((partialRemote.lastAssistantTextMeta as { truncated: boolean; nextOffset?: number }).nextOffset).toBe(21)
+
+    // 4) 续页（textOffset > 0）本地与远端均返回轻量载荷，且 lastAssistantTextMeta 位于 lastAssistantText 之前，满 11k 切片不触发 16k 截断
+    const localCont = await bridge.getTaskDetail('task-long-5k', DEVICE_HOST_SCOPE, {
+      textOffset: 21,
+      textMaxChars: 11_000,
+    })
+    expect(Object.keys(localCont)).toEqual([
+      'chatId',
+      'title',
+      'turnState',
+      'lastAssistantTextMeta',
+      'lastAssistantText',
+    ])
+    expect(localCont.plan).toBeUndefined()
+    expect(localCont.changedFiles).toBeUndefined()
+    expect(localCont.remoteStatus).toBeUndefined()
+    expect(JSON.stringify(localCont, null, 2).length).toBeLessThanOrEqual(16_000)
+
+    const remoteCont = await cluster.getRemoteTaskDetail('dev-remote', 'task-long-5k', {
+      textOffset: 21,
+      textMaxChars: 100,
+    })
+    expect(Object.keys(remoteCont)).toEqual([
+      'chatId',
+      'title',
+      'turnState',
+      'lastAssistantTextMeta',
+      'lastAssistantText',
+      'deviceId',
+      'deviceHostname',
+      'isRemote',
+    ])
+    expect(remoteCont.plan).toBeUndefined()
+    expect(remoteCont.changedFiles).toBeUndefined()
+    expect(
+      (remoteCont.lastAssistantTextMeta as { remainingChars?: number; nextParallelOffsets?: number[] })
+        .nextParallelOffsets,
+    ).toEqual([121, 221, 321, 421])
   })
 })

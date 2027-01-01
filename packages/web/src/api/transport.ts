@@ -3,6 +3,7 @@ import {
   FEATURE_HEADER,
   apiErrorResponseSchema,
   formatFeatureHeader,
+  toForwardCompatibleSchema,
 } from '@starhive/protocol'
 
 export interface SchemaLike<T> {
@@ -14,18 +15,22 @@ export class ApiError extends Error {
   readonly code: string | undefined
   /** 服务端在 JSON 错误体中返回的原始可读消息（无或非 JSON 时为 undefined）。 */
   readonly serverMessage: string | undefined
+  /** 乐观并发冲突（HTTP 409）时服务端附带的最新版本号（如 PUT /api/agent-config）。 */
+  readonly rev: number | undefined
 
   constructor(
     status: number,
     code: string | undefined,
     message: string,
     serverMessage?: string,
+    rev?: number,
   ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
     this.serverMessage = serverMessage
+    this.rev = rev
   }
 }
 
@@ -47,10 +52,11 @@ export type ApiRequestFn = <T>(
   body?: unknown,
 ) => Promise<T>
 
-function unwrap<T>(schema: SchemaLike<T>, value: unknown, what: string): T {
-  const parsed = schema.safeParse(value)
+function unwrap<T>(schema: SchemaLike<T>, value: unknown, what: string, status: number): T {
+  const parsed = toForwardCompatibleSchema(schema).safeParse(value)
   if (!parsed.success) {
-    throw new ApiError(500, 'INTERNAL', `unexpected ${what} response`)
+    console.warn(`[starhive] REST response schema mismatch for ${what}`, parsed.error)
+    throw new ApiError(status, 'PROTOCOL_UNSUPPORTED', `incompatible ${what} response`)
   }
   return parsed.data
 }
@@ -102,8 +108,19 @@ export class ApiTransport {
     if (!response.ok) {
       let code: string | undefined
       let serverMessage: string | undefined
+      let rev: number | undefined
       try {
         const raw: unknown = await response.json()
+        if (
+          raw !== null &&
+          typeof raw === 'object' &&
+          'rev' in raw &&
+          typeof raw.rev === 'number' &&
+          Number.isInteger(raw.rev) &&
+          raw.rev >= 0
+        ) {
+          rev = raw.rev
+        }
         const parsed = apiErrorResponseSchema.safeParse(raw)
         if (parsed.success) {
           code = parsed.data.error.code
@@ -134,11 +151,12 @@ export class ApiTransport {
         code,
         serverMessage ?? `request failed: ${method} ${path}`,
         serverMessage,
+        rev,
       )
     }
 
     if (response.status === 204) {
-      return unwrap(schema, {}, path)
+      return unwrap(schema, {}, path, response.status)
     }
 
     let payload: unknown
@@ -147,6 +165,6 @@ export class ApiTransport {
     } catch {
       throw new ApiError(response.status, 'INTERNAL', `invalid JSON in ${path}`)
     }
-    return unwrap(schema, payload, path)
+    return unwrap(schema, payload, path, response.status)
   }
 }

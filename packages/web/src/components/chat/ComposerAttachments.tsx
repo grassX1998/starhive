@@ -3,11 +3,12 @@ import type { ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
-import type { PendingChatImage } from './chatImages'
+import type { PendingChatAttachment } from './chatAttachments'
 import { attachmentLabel } from './composerUtils'
+import { FileAttachmentCard } from './FileAttachmentCard'
 
 export interface ComposerAttachmentsProps {
-  images: readonly PendingChatImage[]
+  images: readonly PendingChatAttachment[]
   attachments: readonly ChatAttachment[]
   disabled?: boolean
   onRemoveImage?: (id: string) => void
@@ -21,11 +22,14 @@ export function ComposerAttachments({
   onRemoveImage,
   onRemoveAttachment,
 }: ComposerAttachmentsProps): ReactNode {
+  const pendingImages = images.filter(item => item.kind !== 'attachment')
+  const pendingFiles = images.filter(item => item.kind === 'attachment')
+
   return (
     <>
-      {images.length === 0 ? null : (
+      {pendingImages.length === 0 ? null : (
         <div className="cimages">
-          {images.map(image => (
+          {pendingImages.map(image => (
             <span
               className={`cimage ${image.status}`}
               key={image.id}
@@ -56,6 +60,24 @@ export function ComposerAttachments({
                 <Icon name="x" />
               </button>
             </span>
+          ))}
+        </div>
+      )}
+      {pendingFiles.length === 0 ? null : (
+        <div className="cfiles">
+          {pendingFiles.map(file => (
+            <FileAttachmentCard
+              key={file.id}
+              name={file.name}
+              {...(file.attachment?.path !== undefined ? { path: file.attachment.path } : {})}
+              {...(file.sizeBytes !== undefined ? { sizeBytes: file.sizeBytes } : {})}
+              {...(file.mimeType !== undefined ? { mimeType: file.mimeType } : {})}
+              status={file.status}
+              {...(file.progress !== undefined ? { progress: file.progress } : {})}
+              {...(file.error !== undefined ? { error: file.error } : {})}
+              disabled={disabled}
+              onRemove={() => onRemoveImage?.(file.id)}
+            />
           ))}
         </div>
       )}

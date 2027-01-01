@@ -4,7 +4,6 @@ import type { ChatToolItem } from '../../state/chat/types'
 /**
  * 精确或 MCP 末段匹配的 agent 发消息类工具名集合（去掉分隔符、全小写后比对）：
  * - AGY：`send_message`
- * - Claude Code：`SendMessage`
  * - OpenCode：`task_message` / `taskmessage`
  * - Starhive Cross-Task MCP：`send_to_subtask`（含 `mcp__starhive-tasks__send_to_subtask` 等前缀形态）
  * - 扩展多 Agent 协作工具：`send_agent_message` / `send_peer_message` / `send_subagent_message`
@@ -65,7 +64,7 @@ export function isSubtaskMessageTool(name: string): boolean {
 export interface SendMessagePayload {
   /** 接收者标识（如 worker-1、conversationId、linkId、chatId 等）。 */
   recipient?: string
-  /** 简短主题或摘要（如 Claude SendMessage 的 summary 字段）。 */
+  /** 简短主题或摘要（summary 字段）。 */
   summary?: string
   /** 消息正文。 */
   body?: string
@@ -154,7 +153,7 @@ export function parseSendMessageInput(rawInput: string | undefined): SendMessage
     'Body',
   ])
 
-  // 兼容结构化消息对象（如 Claude Agent Teams 的 { message: { type: 'shutdown_request', reason: '...' } }）
+  // 兼容结构化消息对象（如 { message: { type: 'shutdown_request', reason: '...' } }）
   if (body === undefined) {
     const rawMsg = record['message'] ?? record['Message']
     if (rawMsg !== null && typeof rawMsg === 'object' && !Array.isArray(rawMsg)) {

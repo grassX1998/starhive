@@ -11,8 +11,6 @@ export interface ChatAnchorEntry {
   id: string
   nativeSession: string
   generation: number
-  claude?: { userUuid: string; prevUuid?: string }
-  opencode?: { messageId: string }
   codex?: { turnId: string }
 }
 
@@ -72,31 +70,6 @@ function parseAnchorLine(line: string): ChatAnchorEntry | null {
     id: record.id,
     nativeSession: record.nativeSession,
     generation: record.generation,
-  }
-  if (
-    typeof record.claude === 'object' &&
-    record.claude !== null &&
-    !Array.isArray(record.claude)
-  ) {
-    const claude = record.claude as Record<string, unknown>
-    if (typeof claude.userUuid === 'string' && claude.userUuid.length > 0) {
-      entry.claude = {
-        userUuid: claude.userUuid,
-        ...(typeof claude.prevUuid === 'string' && claude.prevUuid.length > 0
-          ? { prevUuid: claude.prevUuid }
-          : {}),
-      }
-    }
-  }
-  if (
-    typeof record.opencode === 'object' &&
-    record.opencode !== null &&
-    !Array.isArray(record.opencode)
-  ) {
-    const opencode = record.opencode as Record<string, unknown>
-    if (typeof opencode.messageId === 'string' && opencode.messageId.length > 0) {
-      entry.opencode = { messageId: opencode.messageId }
-    }
   }
   if (
     typeof record.codex === 'object' &&
@@ -161,21 +134,7 @@ export function computeMessageActions(
     return undefined
   }
   const actions: ChatMessageAction[] = []
-  if (context.engine === 'claude') {
-    const claude = anchor.claude
-    if (claude === undefined || claude.userUuid.length === 0) return undefined
-    const hasPrev = claude.prevUuid !== undefined && claude.prevUuid.length > 0
-    const canFork = hasPrev && context.features.has('fork')
-    const canRewind = context.features.has('rewindFiles')
-    if (canFork) actions.push('fork')
-    if (canRewind) actions.push('rewindFiles')
-    if (canFork && canRewind) actions.push('forkAndRewind')
-  } else if (context.engine === 'opencode') {
-    const opencode = anchor.opencode
-    if (opencode === undefined || opencode.messageId.length === 0) return undefined
-    if (context.features.has('fork')) actions.push('fork')
-    if (context.features.has('revert')) actions.push('revert')
-  } else if (context.engine === 'codex') {
+  if (context.engine === 'codex') {
     const codex = anchor.codex
     if (codex === undefined || codex.turnId.length === 0) return undefined
     if (context.features.has('fork')) actions.push('fork')

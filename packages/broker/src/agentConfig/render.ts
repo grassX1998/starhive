@@ -13,11 +13,9 @@ import {
   BROKER_AGENT_PLUGINS,
   agyBrokerPlugin,
   buildAcpMcpServers,
-  claudeBrokerPlugin,
   codexBrokerPlugin,
   dshBrokerPlugin,
   getBrokerAgentPlugin,
-  opencodeBrokerPlugin,
   providerEnvKey,
   resolveEngineProvider,
   secretEnvName,
@@ -55,7 +53,7 @@ export {
  * 凡任意引擎渲染产物结构发生变更（如 v2 DSH overlay patch 数组格式），须递增此常量，
  * 使节点升级后对同 `rev` 自动失效旧 `.fingerprint` 并触发重渲染。
  */
-export const AGENT_CONFIG_RENDER_SCHEMA_VERSION = 2
+export const AGENT_CONFIG_RENDER_SCHEMA_VERSION = 3
 
 export function buildEngineEnv(
   config: EffectiveAgentConfig,
@@ -73,16 +71,8 @@ export function renderSystemInstructions(
   return agyBrokerPlugin.renderRuntimeInstructions!(config, blobs, configDir)
 }
 
-export function renderClaude(context: RenderContext): RenderedEngine {
-  return claudeBrokerPlugin.renderConfig!(context)
-}
-
 export function renderCodex(context: RenderContext): RenderedEngine {
   return codexBrokerPlugin.renderConfig!(context)
-}
-
-export function renderOpencode(context: RenderContext): RenderedEngine {
-  return opencodeBrokerPlugin.renderConfig!(context)
 }
 
 export function renderAgy(context: RenderContext): RenderedEngine {

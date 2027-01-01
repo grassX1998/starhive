@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { botRpcActionSchema } from './bot.js'
-import type { CronJob } from './cron.js'
 import {
-  cronJobToScenarioFlow,
   flowApprovalPolicySchema,
   flowInputGuardSchema,
   flowTriggerSchema,
@@ -220,7 +218,7 @@ describe('Unified Flow protocol schemas', () => {
           kind: 'dispatch_task',
           target: { deviceId: 'dev-1', projectPath: '/srv/repo' },
           mode: 'readonly_scout',
-          engine: 'claude',
+          engine: 'agy',
           promptTemplate: 'triage',
           awaitCompletion: true,
           autoRecycleWorktree: true,
@@ -263,63 +261,16 @@ describe('Unified Flow protocol schemas', () => {
     expect(upserted.sourceTrust).toBe('untrusted')
   })
 
-  it.each([
-    { legacy: 'T0', expected: 'trusted' },
-    { legacy: 'T1', expected: 'untrusted' },
-    { legacy: 'T2', expected: 'untrusted' },
-  ])('migrates legacy run record trustTier=$legacy to sourceTrust=$expected within 3-day window', ({
-    legacy,
-    expected,
-  }) => {
-    const run = scenarioFlowRunRecordSchema.parse({
-      runId: `run_${legacy}`,
+  it('rejects expired legacy trustTier field on flow run records after 3-day window', () => {
+    const res = scenarioFlowRunRecordSchema.safeParse({
+      runId: 'run_legacy',
       flowId: 'flow_1',
       botId: 'bot:scn_triage',
       triggerSource: 'github_issue',
       status: 'completed',
       startedAt: '2026-01-01T00:00:00.000Z',
-      trustTier: legacy,
+      trustTier: 'T1',
     })
-    expect(run.sourceTrust).toBe(expected)
-    expect('trustTier' in run).toBe(false)
-  })
-
-  it.each([
-    { mode: 'plan' as const, expectedApproval: 'manual', expectedRecycle: true },
-    { mode: 'report_only' as const, expectedApproval: 'report_only', expectedRecycle: true },
-    { mode: 'task' as const, expectedApproval: 'auto_if_trusted', expectedRecycle: undefined },
-  ])('maps legacy CronJob ($mode) to UnifiedFlow with approvalPolicy & awaitCompletion', ({
-    mode,
-    expectedApproval,
-    expectedRecycle,
-  }) => {
-    const job: CronJob = {
-      id: `job_${mode}`,
-      scope: { kind: 'project', projectPath: '/srv/app' },
-      name: `Job ${mode}`,
-      enabled: true,
-      trigger: { kind: 'schedule', expr: '0 2 * * *' },
-      gate: {
-        requireGitChangesSinceLastRun: true,
-        requireDirChangesSinceLastRun: true,
-      },
-      action: { mode, engine: 'claude', promptTemplate: 'inspect' },
-      guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 3, timeoutMs: 600_000 },
-      createdAt: '2026-01-01T00:00:00.000Z',
-      updatedAt: '2026-01-01T00:00:00.000Z',
-      lastHeadSha: 'abc1234',
-      consecutiveFailures: 0,
-    }
-
-    const mapped = cronJobToScenarioFlow(job, 'bot:host:dev-1', 'dev-1')
-    expect(mapped.approvalPolicy?.mode).toBe(expectedApproval)
-    expect(mapped.lastHeadSha).toBe('abc1234')
-    expect(mapped.preflight?.requireDirChangesSinceLastRun).toBe(true)
-    const step = mapped.steps[0]!
-    expect(step.kind).toBe('dispatch_task')
-    if (step.kind === 'dispatch_task') {
-      expect(step.awaitCompletion).toBe(true)
-      expect(step.autoRecycleWorktree).toBe(expectedRecycle)
-    }
+    expect(res.success).toBe(false)
   })
 })

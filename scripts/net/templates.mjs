@@ -414,13 +414,14 @@ export function unitNetTunnelTemplate() {
 Description=starhive control-plane reverse tunnel (%i)
 Wants=network-online.target
 After=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 EnvironmentFile=%h/.local/share/starhive-net/tunnels/%i.env
-ExecStart=/usr/bin/ssh -N -T -F /dev/null -i \${TUNNEL_KEY} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -R 0.0.0.0:\${TUNNEL_PORT}:127.0.0.1:\${FRONT_PORT} -- \${TUNNEL_USER}@\${PUBLIC_IP}
+ExecStart=/usr/bin/ssh -N -T -F /dev/null -i \${TUNNEL_KEY} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ExitOnForwardFailure=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=2 -R 0.0.0.0:\${TUNNEL_PORT}:127.0.0.1:\${FRONT_PORT} -- \${TUNNEL_USER}@\${PUBLIC_IP}
 Restart=always
-RestartSec=5
+RestartSec=2
 UMask=0077
 
 [Install]

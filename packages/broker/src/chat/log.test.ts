@@ -8,7 +8,9 @@ import { MAX_TEXT_FRAME_BYTES, type ChatEvent } from '@starhive/protocol'
 
 import {
   appendChatEvent,
+  applyChatStateEvent,
   buildChatSnapshot,
+  buildChatSummary,
   chatPaths,
   compactChatLog,
   ensureChatDir,
@@ -29,7 +31,7 @@ const CHAT_ID = 'abcdef012345'
 function baseMeta(overrides: Partial<ChatMeta> = {}): ChatMeta {
   return {
     chatId: CHAT_ID,
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/tmp',
     mode: 'bypassPermissions',
     createdAt: '2026-11-21T00:00:00.000Z',
@@ -47,7 +49,7 @@ async function newRoot(): Promise<string> {
 }
 
 describe('chat log', () => {
-  it('默认只读 readChatLog 遇到坏尾不重写文件；显式 repairTail 才备份并原子截断', async () => {
+  it('默认只读 readChatLog 遇到坏尾不重写文件；显式 repair 才备份并原子截断', async () => {
     const root = await newRoot()
     try {
       await ensureChatDir(root, CHAT_ID)
@@ -69,8 +71,8 @@ describe('chat log', () => {
       expect(await readFile(paths.eventsPath, 'utf8')).toBe(withPartialTail)
       expect((await readdir(paths.dir)).some(name => name.startsWith('events.jsonl.corrupt-'))).toBe(false)
 
-      // 显式 repairTail（仅持有 host.lock 的 AgentHost 启动恢复使用）：原子截断且不残留 .tmp-*
-      const repaired = await readChatLog(root, CHAT_ID, { repairTail: true })
+      // 显式 repair（仅持有 host.lock 的 AgentHost 启动恢复使用）：原子截断且不残留 .tmp-*
+      const repaired = await readChatLog(root, CHAT_ID, { repair: true })
       expect(repaired.truncated).toBe(true)
       expect(repaired.lastSeq).toBe(1)
       expect(await readFile(paths.eventsPath, 'utf8')).toBe(original)
@@ -220,14 +222,14 @@ describe('chat log 兼容与 seq 不变量', () => {
     }
   })
 
-  it('repairTail 坏尾截断、备份原始文件为 events.jsonl.corrupt-*', async () => {
+  it('repair 坏尾截断、备份原始文件为 events.jsonl.corrupt-*', async () => {
     const root = await newRoot()
     try {
       const valid = line(1, messageEvent('one'))
       const original = `${valid}{"seq":2,"event":{"type":"mess`
       const path = await writeRawLog(root, original)
 
-      const log = await readChatLog(root, CHAT_ID, { repairTail: true })
+      const log = await readChatLog(root, CHAT_ID, { repair: true })
       expect(log.truncated).toBe(true)
       expect(log.lastSeq).toBe(1)
       expect(log.events.map(entry => entry.seq)).toEqual([1])
@@ -655,6 +657,62 @@ describe('并发写盘', () => {
       },
     ])
     expect([...state.runningTools.keys()]).toEqual(['t1'])
+  })
+
+  it('readChatLog 对非单调/撞号 seq 输出结构化告警，state-reducer 与 snapshot 保真 promotions 且不污染 pendingApprovals', async () => {
+    const root = await newRoot()
+    try {
+      const meta = baseMeta()
+      await writeChatMeta(root, meta)
+      await appendChatEvent(root, CHAT_ID, 1, {
+        type: 'workspace_promotion_req',
+        requestId: 'prom_aaa111',
+        targetMode: 'worktree',
+        reason: '方案定稿申请晋升',
+        branch: 'feat/demo',
+        requestedAt: '2026-12-31T00:00:00.000Z',
+      })
+      // 模拟双写撞号写入重复 seq=1
+      await appendChatEvent(root, CHAT_ID, 1, {
+        type: 'tool_call',
+        id: 't-dup',
+        name: 'request_workspace_promotion',
+        status: 'succeeded',
+        summary: 'duplicate seq',
+      })
+      const warnings: string[] = []
+      const log = await readChatLog(root, CHAT_ID, {
+        logger: {
+          debug: () => undefined,
+          info: () => undefined,
+          warn: msg => warnings.push(msg),
+          error: () => undefined,
+        },
+      })
+      expect(log.nonMonotonicSeqs).toEqual([1])
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]).toContain('chat_log_non_monotonic_seq')
+
+      const state = reconstructChat(meta, log.events)
+      expect(state.promotions.size).toBe(1)
+      expect(buildChatSummary(meta, state, { hostAlive: true }).pendingApprovals).toBe(0)
+
+      const snap = buildChatSnapshot(meta, state, { baseSeq: 1 })
+      expect(snap.promotions).toHaveLength(1)
+      const fromSnap = reconstructChat(meta, [], { snapshot: snap })
+      expect(fromSnap.promotions.get('prom_aaa111')?.branch).toBe('feat/demo')
+
+      applyChatStateEvent(fromSnap, {
+        type: 'workspace_promotion_res',
+        requestId: 'prom_aaa111',
+        action: 'dismiss',
+        by: 'user',
+        respondedAt: '2026-12-31T00:01:00.000Z',
+      })
+      expect(fromSnap.promotions.size).toBe(0)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })
 

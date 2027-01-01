@@ -287,6 +287,13 @@ export class ChatRpcClient {
     return this.host.request('task.promoteWorkspace', { deviceId, ...body })
   }
 
+  async respondTaskPromotion(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.respondPromotion'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.respondPromotion'>> {
+    return this.host.request('task.respondPromotion', { deviceId, ...body })
+  }
+
   async reopenTask(
     deviceId: string,
     body: Omit<UiReqBody<'task.reopen'>, 'deviceId'>,
@@ -303,6 +310,7 @@ export class ChatRpcClient {
       forceSubtasks?: boolean
       archiveChildren?: boolean
       forceChildren?: boolean
+      archiveOwnerPlan?: boolean
       keepBranch?: boolean
       rollbackChanges?: boolean
       dismissFindingPermanently?: boolean
@@ -321,6 +329,9 @@ export class ChatRpcClient {
         ? {}
         : { archiveChildren: options.archiveChildren }),
       ...(options?.forceChildren === undefined ? {} : { forceChildren: options.forceChildren }),
+      ...(options?.archiveOwnerPlan === undefined
+        ? {}
+        : { archiveOwnerPlan: options.archiveOwnerPlan }),
       ...(options?.keepBranch === undefined ? {} : { keepBranch: options.keepBranch }),
       ...(options?.rollbackChanges === undefined
         ? {}

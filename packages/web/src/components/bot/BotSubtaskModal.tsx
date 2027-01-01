@@ -17,9 +17,11 @@ import { Button } from '../../ui'
 import { CenteredModal } from '../hostAgent/CenteredModal'
 import { isMissionTask, type MissionStageTarget } from '../hostAgent/HostCanvasMissionPreview'
 import { HostCanvasTaskPreview } from '../hostAgent/HostCanvasTaskPreview'
+import { invokePromoteWorkspaceFromDecision, type PromotionApproveOptions, type PromotionApproveResult } from '../hostAgent/promotionDecisionActions'
 import hostStyles from '../hostAgent/HostWorkspace.module.css'
 import {
   BotSubtaskDualTabs,
+  resolveBotModalDefaultFace,
   resolveBotPlanMissionPair,
   type BotModalPlanMissionFace,
 } from './BotSubtaskDualTabs'
@@ -51,8 +53,22 @@ export function resolveBotSubtaskDigest(params: {
     subtaskList.find(t => t.chatId === target.chatId) ??
     board?.activeTasks.find(t => t.chatId === target.chatId)
 
-  const resolvedDeviceId = target.deviceId ?? fromBoard?.deviceId ?? defaultDeviceId
-  const liveSummary = chatsByDevice?.[resolvedDeviceId]?.find(c => c.chatId === target.chatId)
+  const preferredDeviceId = target.deviceId ?? fromBoard?.deviceId ?? defaultDeviceId
+  let resolvedDeviceId = preferredDeviceId
+  let liveSummary = chatsByDevice?.[preferredDeviceId]?.find(c => c.chatId === target.chatId)
+  if (liveSummary === undefined && chatsByDevice !== undefined) {
+    for (const [devId, list] of Object.entries(chatsByDevice)) {
+      if (devId === preferredDeviceId) continue
+      const hit = list.find(c => c.chatId === target.chatId)
+      if (hit !== undefined) {
+        liveSummary = hit
+        if (target.deviceId === undefined && fromBoard?.deviceId === undefined) {
+          resolvedDeviceId = devId
+        }
+        break
+      }
+    }
+  }
 
   if (fromBoard !== undefined) {
     return { task: fromBoard, liveSummary }
@@ -72,6 +88,7 @@ export function resolveBotSubtaskDigest(params: {
     ...(liveSummary?.taskKind !== undefined ? { taskKind: liveSummary.taskKind } : {}),
     ...(liveSummary?.missionProgress !== undefined ? { missionProgress: liveSummary.missionProgress } : {}),
     ...(liveSummary?.managedMissionId !== undefined ? { managedMissionId: liveSummary.managedMissionId } : {}),
+    ...(liveSummary?.ownerPlanChatId !== undefined ? { ownerPlanChatId: liveSummary.ownerPlanChatId } : {}),
   }
   return { task: fallback, liveSummary }
 }
@@ -133,15 +150,10 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
   const [stopping, setStopping] = useState(false)
   const [reopening, setReopening] = useState(false)
   const [discoveredOwnerPlanId, setDiscoveredOwnerPlanId] = useState<string | undefined>(undefined)
-  const [localFace, setLocalFace] = useState<BotModalPlanMissionFace>(() =>
-    isMissionTask(task, props.liveSummary) ? 'mission' : 'plan',
-  )
-
-  useEffect(() => {
-    setDiscoveredOwnerPlanId(undefined)
-    setLocalFace(isMissionTask(task, props.liveSummary) ? 'mission' : 'plan')
-  }, [task.chatId])
-
+  const [localManualFace, setLocalManualFace] = useState<{
+    chatId: string
+    face: BotModalPlanMissionFace
+  } | null>(null)
   const localPair =
     props.dualFaceControl === undefined && props.onBackToMission === undefined
       ? resolveBotPlanMissionPair({
@@ -151,6 +163,25 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
           defaultDeviceId: hostDeviceId,
         })
       : { paired: false }
+  const defaultLocalFace = resolveBotModalDefaultFace(
+    localPair,
+    isMissionTask(task, props.liveSummary),
+  )
+  const localFace: BotModalPlanMissionFace =
+    localManualFace !== null && localManualFace.chatId === task.chatId
+      ? localManualFace.face
+      : defaultLocalFace
+
+  useEffect(() => {
+    setDiscoveredOwnerPlanId(undefined)
+  }, [task.chatId])
+
+  const handleLocalFaceChange = useCallback(
+    (next: BotModalPlanMissionFace) => {
+      setLocalManualFace({ chatId: task.chatId, face: next })
+    },
+    [task.chatId],
+  )
   const activeTask =
     localPair.paired
       ? localFace === 'mission'
@@ -168,7 +199,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
     (localPair.paired
       ? {
           activeFace: localFace,
-          onChangeFace: setLocalFace,
+          onChangeFace: handleLocalFaceChange,
           planAttention: localPair.planTask?.blockedKind !== undefined,
         }
       : undefined)
@@ -239,6 +270,59 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
         })
         await onReloadBoard()
         onToast('已跳过提问')
+        return true
+      } catch (error) {
+        onToast(humanError(error))
+        return false
+      }
+    },
+    [connection, connectionOpen, onReloadBoard, onToast, targetDeviceId],
+  )
+
+  const handleApprovePromotion = useCallback(
+    async (
+      item: HostAgentPendingDecision,
+      options?: PromotionApproveOptions,
+    ): Promise<PromotionApproveResult> => {
+      if (connection === null || !connectionOpen) return { ok: false }
+      try {
+        const res = await invokePromoteWorkspaceFromDecision(
+          connection,
+          item.deviceId ?? targetDeviceId,
+          item,
+          options,
+        )
+        if (res.ok) {
+          await onReloadBoard()
+          onToast(`已为「${item.taskTitle}」晋升隔离工作区`)
+        }
+        return res
+      } catch (error) {
+        onToast(humanError(error))
+        return { ok: false }
+      }
+    },
+    [connection, connectionOpen, onReloadBoard, onToast, targetDeviceId],
+  )
+
+  const handleRespondPromotion = useCallback(
+    async (
+      chatId: string,
+      requestId: string,
+      action: 'dismiss' | 'reject',
+      note?: string,
+      overrideDeviceId?: string,
+    ): Promise<boolean> => {
+      if (connection === null || !connectionOpen) return false
+      try {
+        await connection.respondTaskPromotion(overrideDeviceId ?? targetDeviceId, {
+          chatId,
+          requestId,
+          action,
+          ...(note !== undefined ? { note } : {}),
+        })
+        await onReloadBoard()
+        onToast(action === 'reject' ? '已退回修改意见至子任务' : '已关闭晋升确认卡')
         return true
       } catch (error) {
         onToast(humanError(error))
@@ -330,6 +414,8 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
         onAnswerApproval={handleAnswerApproval}
         onAnswerQuestion={handleAnswerQuestion}
         onCancelQuestion={handleCancelQuestion}
+        onApprovePromotion={handleApprovePromotion}
+        onRespondPromotion={handleRespondPromotion}
         {...(props.onLocateReport !== undefined
           ? {
               onLocateReport: seq => {
@@ -357,7 +443,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
           setDiscoveredOwnerPlanId(target.chatId)
           props.onMissionOwnerPlanResolved?.(target.chatId)
           if (effectiveDualControl !== undefined) effectiveDualControl.onChangeFace('plan')
-          else setLocalFace('plan')
+          else handleLocalFaceChange('plan')
         }}
         onMissionOwnerPlanResolved={ownerId => {
           if (ownerId !== undefined) setDiscoveredOwnerPlanId(ownerId)
@@ -376,7 +462,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
           : {})}
         {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
         onToast={onToast}
-        extraHeaderActions={({ isRunning }) => (
+        extraHeaderActions={({ isTurnRunning }) => (
           <>
             {effectiveDualControl !== undefined && props.onBackToMission === undefined ? (
               <BotSubtaskDualTabs
@@ -397,7 +483,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
                 ← 返回 Mission
               </button>
             ) : null}
-            {!isReadOnly && !mission && isRunning ? (
+            {!isReadOnly && !mission && isTurnRunning ? (
               <button
                 type="button"
                 className={`${hostStyles.btn} ${hostStyles.btnXs} ${hostStyles.btnDanger}`}
@@ -420,7 +506,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
         )}
         {...(!isReadOnly && !mission
           ? {
-              customFooter: ({ isRunning }: { isRunning: boolean; disabled: boolean }) => (
+              customFooter: ({ isTurnRunning, hasRunningBgTasks, runningBgCount }) => (
                 <div className={styles.composer} data-testid="bot-subtask-composer">
                   <textarea
                     className={styles.input}
@@ -431,9 +517,11 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
                     placeholder={
                       actionDisabled
                         ? '当前离线或无写权限，暂不可发送指令'
-                        : isRunning
+                        : isTurnRunning
                           ? '任务运行中，输入补充指令（Enter 发送，Shift+Enter 换行）…'
-                          : '向该子任务发送补充指令（Enter 发送，Shift+Enter 换行）…'
+                          : hasRunningBgTasks
+                            ? `后台仍有 ${runningBgCount} 个子任务运行中，可直接发送新指令（Enter 发送，Shift+Enter 换行）…`
+                            : '向该子任务发送补充指令（Enter 发送，Shift+Enter 换行）…'
                     }
                     onChange={event => setDraft(event.target.value)}
                     onKeyDown={event => {
@@ -451,7 +539,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
                       data-testid="bot-subtask-send-btn"
                       onClick={() => void handleSendInstruction()}
                     >
-                      {sending ? '发送中…' : isRunning ? '插话发送' : '发送指令'}
+                      {sending ? '发送中…' : isTurnRunning ? '插话发送' : '发送指令'}
                     </Button>
                   </div>
                 </div>

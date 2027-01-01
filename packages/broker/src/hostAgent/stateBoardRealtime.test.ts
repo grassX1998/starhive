@@ -30,7 +30,7 @@ async function seedTaskChat(root: string, chatId: string, projectPath: string, t
   await ensureChatDir(root, chatId)
   await writeChatMeta(root, {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     cwd: projectPath,
     mode: 'bypassPermissions',
     kind: 'task',
@@ -429,7 +429,7 @@ describe('HostAgent state board: subagents/bg tasks, autoMerge/prDraft, no-PR CI
     mkdirSync(proj, { recursive: true })
     await writeChatMeta(root, {
       chatId: 't-local-old',
-      engine: 'claude',
+      engine: 'agy',
       cwd: proj,
       mode: 'default',
       kind: 'task',
@@ -493,13 +493,12 @@ describe('HostAgent state board: subagents/bg tasks, autoMerge/prDraft, no-PR CI
       getScm: () => mockScm,
       onTriggerTaskMonitorRepo: repo => triggeredRepos.push(repo),
       listManagedProjects: () => [proj],
-      countEnabledCrons: () => 0,
     })
 
     // 1) 纯本地阶段：状态板展示纯本地Git
     const localBoard = await bridge.buildStateBoard({ kind: 'device' })
     expect(localBoard.projectOverviews?.[0]?.vcsKind).toBe('git-local')
-    expect(renderLayer2LiveStateBoard({ board: localBoard, crons: [] })).toContain('纯本地Git')
+    expect(renderLayer2LiveStateBoard({ board: localBoard })).toContain('纯本地Git')
 
     // 2) 运行期添加 GitHub remote 并绑定 SCM：失效 VCS 缓存后状态板立即刷新，既有 git-local 任务自动升级并唤醒 monitor
     hasRemote = true
@@ -515,14 +514,18 @@ describe('HostAgent state board: subagents/bg tasks, autoMerge/prDraft, no-PR CI
 
     expect(remoteBoard.activeTasks[0]?.vcsKind).toBe('git-remote')
     expect(remoteBoard.activeTasks[0]?.autoMergeLocal).toBeUndefined()
-    const rendered = renderLayer2LiveStateBoard({ board: remoteBoard, crons: [] })
+    const rendered = renderLayer2LiveStateBoard({ board: remoteBoard })
     expect(rendered).toContain('Git远端(github:org/switch, PR/CI自动合并可用)')
 
-    await new Promise(resolve => setTimeout(resolve, 30))
-    const upgradedMeta = await readChatMeta(root, 't-local-old')
-    expect(upgradedMeta?.workspace?.vcsKind).toBe('git-remote')
-    expect(upgradedMeta?.workspace?.autoMergeLocal).toBeUndefined()
-    expect(triggeredRepos).toContain(proj)
+    await vi.waitFor(
+      async () => {
+        const upgradedMeta = await readChatMeta(root, 't-local-old')
+        expect(upgradedMeta?.workspace?.vcsKind).toBe('git-remote')
+        expect(upgradedMeta?.workspace?.autoMergeLocal).toBeUndefined()
+        expect(triggeredRepos).toContain(proj)
+      },
+      { timeout: 2_000, interval: 15 },
+    )
 
     // 3) 即使 Host Agent 误传 autoMergeLocal=true，对已切换 GitHub 的项目也自动忽略并返回 PR 交付模式
     const created = await bridge.createTask({

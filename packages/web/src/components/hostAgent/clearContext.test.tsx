@@ -89,7 +89,6 @@ function makeMockConn(initial: {
       memory: '',
       models: [],
     })),
-    listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
     listTriggers: vi.fn(async () => ({ triggers: [], recentRuns: [] })),
     send: vi.fn(async () => ({ hostId: currentSummary.hostId, acceptedSeq: 10 })),
     abort: vi.fn(async () => ({})),
@@ -120,7 +119,7 @@ function makeMockConn(initial: {
       listeners.add(fn)
       return () => { listeners.delete(fn) }
     },
-  } as unknown as UiConnection
+  } as unknown as import('../bot/botConnectionAdapter').BotAdaptedConnection
 
   return {
     conn,

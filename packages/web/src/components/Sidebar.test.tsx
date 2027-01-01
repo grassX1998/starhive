@@ -159,7 +159,7 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
     expect(Boolean(sideBody.compareDocumentPosition(attentionInbox) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
     expect(Boolean(attentionInbox.compareDocumentPosition(sfoot) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
 
-    const scenarioTab = screen.getByRole('tab', { name: /Scenario/ })
+    const scenarioTab = screen.getByRole('tab', { name: /助手/ })
     const hostTab = screen.getByRole('tab', { name: /设备 \/ 节点/ })
     expect(screen.queryByRole('tab', { name: /任务/ })).toBeNull()
     expect(scenarioTab).toHaveAttribute('aria-selected', 'true')
@@ -679,7 +679,7 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
         offline: false,
         chat: {
           chatId,
-          engine: 'claude',
+          engine: 'agy',
           cwd: '/repo',
           mode: 'default',
           kind: 'task',
@@ -744,7 +744,7 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
         offline: false,
         chat: {
           chatId: 'plan-low-only',
-          engine: 'claude',
+          engine: 'agy',
           cwd: '/repo',
           mode: 'default',
           kind: 'task',
@@ -828,7 +828,7 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
     const onQuickApproveChat = vi.fn()
     const waitingChat = {
       chatId: 'chat-approve-1',
-      engine: 'claude' as const,
+      engine: 'agy' as const,
       cwd: '/repo/starhive',
       mode: 'default' as const,
       title: '执行迁移脚本',
@@ -893,7 +893,7 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
     const onActivateProjectChat = vi.fn()
     const waitingChat = {
       chatId: 'chat-high-1',
-      engine: 'claude' as const,
+      engine: 'agy' as const,
       cwd: '/repo/starhive',
       mode: 'default' as const,
       title: '清理临时目录',
@@ -1058,5 +1058,212 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
 
     fireEvent.click(screen.getByTestId('attention-item-chat-plan-comp-1'))
     expect(onActivateProjectChat).toHaveBeenCalledWith('dev-1:/repo/demo', 'miss-comp-1')
+  })
+
+  it('收件箱主区与角标 1:1 严格对齐，静默项默认折叠至底部区，且支持视觉降噪中性态', () => {
+    window.localStorage.clear()
+    const dev = makeDevice({ deviceId: 'dev-1', hostname: 'alpha', caps: ['fs', 'git', 'chat'] })
+    const makeChatEntry = (
+      chatId: string,
+      title: string,
+      attentionKind: 'waiting' | 'ci_failed',
+      fixingCi = false,
+    ): Extract<UnifiedAttentionItem, { kind: 'chat' }> => ({
+      kind: 'chat',
+      id: `chat:dev-1:/repo\u0000${chatId}`,
+      priority: attentionKind === 'waiting' ? 0 : 4,
+      updatedAtMs: 2000,
+      item: {
+        hotkeyId: `chat:dev-1:/repo\u0000${chatId}`,
+        projectKey: 'dev-1:/repo',
+        projectName: 'repo',
+        projectPath: '/repo',
+        duplicateProject: false,
+        device: dev,
+        offline: false,
+        chat: {
+          chatId,
+          engine: 'agy',
+          cwd: '/repo',
+          mode: 'default',
+          kind: 'task',
+          title,
+          turnState: 'idle',
+          pendingApprovals: attentionKind === 'waiting' ? 1 : 0,
+          ...(fixingCi
+            ? {
+                remoteStatus: {
+                  provider: 'github' as const,
+                  host: 'github.com',
+                  ownerRepo: 'org/repo',
+                  branch: 'task/fix',
+                  baseBranch: 'master',
+                  mergedIntoBase: false,
+                  ci: { state: 'failed' as const, total: 1, passed: 0, failed: 1, pending: 0, checks: [] },
+                  delivery: {
+                    phase: 'fixing_ci' as const,
+                    policy: {
+                      autoMerge: true,
+                      mergeMethod: 'squash' as const,
+                      autoFixCi: true,
+                      autoResolveConflict: true,
+                      conflictStrategy: 'rebase' as const,
+                      maxCiFixRounds: 3,
+                      maxConflictRounds: 2,
+                    },
+                    ciFixRounds: 1,
+                    conflictRounds: 0,
+                    updatedAt: '2026-12-28T00:00:00Z',
+                  },
+                  syncedAt: '2026-12-28T00:00:00Z',
+                },
+              }
+            : {}),
+          createdAt: '2026-12-28T00:00:00Z',
+          updatedAt: '2026-12-28T00:01:00Z',
+          lastSeq: 1,
+        },
+        bucket: 'attention',
+        attentionKind,
+        merged: false,
+        unread: false,
+        promotedSession: false,
+      },
+    })
+    const blockingItem = makeChatEntry('c-block', '待审批变更', 'waiting')
+    const fixingCiItem = makeChatEntry('c-fix', '自动修复 CI 中', 'ci_failed', true)
+    const lowPlanItem: UnifiedAttentionItem = {
+      kind: 'plan_approval',
+      id: 'plan_approval:dev-1:/repo\u0000p-low',
+      priority: 5,
+      updatedAtMs: 1900,
+      severity: 'low',
+      item: {
+        ...blockingItem.item,
+        hotkeyId: 'chat:dev-1:/repo\u0000p-low',
+        chat: { ...blockingItem.item.chat, chatId: 'p-low', title: '低危巡检建议', pendingApprovals: 0 },
+      },
+    }
+
+    const { rerender } = render(
+      <Sidebar
+        {...makeProps(dev, {
+          unifiedAttention: [blockingItem, fixingCiItem, lowPlanItem],
+        })}
+      />,
+    )
+
+    // 角标为 1，主区严格仅渲染 1 条阻塞项
+    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('1')
+    expect(screen.getByTestId('attention-inbox-count')).toHaveClass('warn')
+    const primaryList = screen.getByTestId('attention-inbox-primary-list')
+    expect(within(primaryList).getAllByRole('listitem')).toHaveLength(1)
+    expect(within(primaryList).getByTestId('attention-item-chat-c-block')).toBeInTheDocument()
+    expect(within(primaryList).queryByTestId('attention-item-chat-c-fix')).toBeNull()
+    expect(within(primaryList).queryByTestId('attention-item-plan-p-low')).toBeNull()
+
+    // 静默项默认折叠在「静默 / 稍后处理 (2)」
+    const silentToggle = screen.getByTestId('attention-inbox-silent-toggle')
+    expect(silentToggle).toHaveTextContent('静默 / 稍后处理 (2)')
+    expect(silentToggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('attention-inbox-silent-list')).toBeNull()
+
+    fireEvent.click(silentToggle)
+    expect(silentToggle).toHaveAttribute('aria-expanded', 'true')
+    const silentList = screen.getByTestId('attention-inbox-silent-list')
+    expect(within(silentList).getAllByRole('listitem')).toHaveLength(2)
+    expect(within(silentList).getByTestId('attention-item-chat-c-fix')).toBeInTheDocument()
+    expect(within(silentList).getByTestId('attention-item-plan-p-low')).toBeInTheDocument()
+
+    // 视觉降噪态：DecisionDeck 同屏可见时，收件箱与角标降噪为中性态
+    rerender(
+      <Sidebar
+        {...makeProps(dev, {
+          unifiedAttention: [blockingItem, fixingCiItem, lowPlanItem],
+          deemphasizeAlerts: true,
+        })}
+      />,
+    )
+    expect(screen.getByTestId('sidebar-attention-inbox')).toHaveAttribute('data-alerts-deemphasized', 'true')
+    expect(screen.getByTestId('sidebar-attention-inbox')).toHaveClass('muted-alerts')
+    expect(screen.getByTestId('attention-inbox-count')).toHaveClass('muted')
+    expect(screen.getByTestId('attention-inbox-count')).not.toHaveClass('warn')
+  })
+
+  it('Member 侧栏收件箱隐藏「批准入域」并展示提示，question 预览显示「待回答」', () => {
+    window.localStorage.clear()
+    const dev = makeDevice({ deviceId: 'dev-1', hostname: 'member-node', status: 'online' })
+    const onRejectJoinRequest = vi.fn()
+    const qEntry: UnifiedAttentionItem = {
+      kind: 'chat',
+      id: 'chat:dev-1:/repo\u0000c-q',
+      priority: 0,
+      updatedAtMs: 2100,
+      item: {
+        hotkeyId: 'chat:dev-1:/repo\u0000c-q',
+        projectKey: 'dev-1:/repo',
+        projectName: 'repo',
+        projectPath: '/repo',
+        duplicateProject: false,
+        device: dev,
+        offline: false,
+        chat: {
+          chatId: 'c-q',
+          engine: 'agy',
+          cwd: '/repo',
+          mode: 'default',
+          title: '待回答需求',
+          kind: 'task',
+          turnState: 'idle',
+          pendingApprovals: 1,
+          createdAt: '2026-12-28T00:00:00Z',
+          updatedAt: '2026-12-28T00:01:00Z',
+          lastSeq: 1,
+        },
+        bucket: 'attention',
+        attentionKind: 'waiting',
+        merged: false,
+        unread: false,
+        promotedSession: false,
+      },
+    }
+    const joinEntry: UnifiedAttentionItem = {
+      kind: 'join_request',
+      id: 'join:req-m1',
+      priority: 1,
+      updatedAtMs: 2000,
+      request: {
+        requestId: 'req-m1',
+        deviceId: 'dev-new',
+        hostname: 'new-mac',
+        os: 'darwin',
+        arch: 'arm64',
+        sasCode: '123456',
+        createdAt: 2000,
+      },
+    }
+
+    render(
+      <Sidebar
+        {...makeProps(dev, {
+          unifiedAttention: [qEntry, joinEntry],
+          canApproveJoin: false,
+          canRejectJoin: true,
+          onRejectJoinRequest,
+          chatApprovalPreviews: {
+            'dev-1\u0000c-q': { requestId: 'q-1', kind: 'question', summary: '确认发布环境？' },
+          },
+        })}
+      />,
+    )
+
+    expect(within(screen.getByTestId('attention-item-chat-c-q')).getByText('待回答')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('attention-expand-join:req-m1'))
+    const detail = screen.getByTestId('attention-detail-join:req-m1')
+    expect(within(detail).queryByRole('button', { name: '批准入域' })).toBeNull()
+    expect(within(detail).getByTestId('attention-join-member-hint')).toBeInTheDocument()
+    fireEvent.click(within(detail).getByRole('button', { name: '拒绝' }))
+    expect(onRejectJoinRequest).toHaveBeenCalledWith('req-m1', 'new-mac')
   })
 })

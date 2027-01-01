@@ -3,7 +3,9 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { CHAT_UI, DELEGATION_UI } from '../../copy'
-import type { ChatItem, ChatToolItem } from '../../state/chatStore'
+import type { ChatItem, ChatState, ChatToolItem } from '../../state/chatStore'
+import { BackgroundTasksBar } from './BackgroundTasksBar'
+import { buildAgentRuntimeSnapshot } from './buildAgentRuntimeSnapshot'
 import { DelegationToolCard } from './DelegationToolCard'
 import {
   classifyDelegationToolName,
@@ -13,7 +15,7 @@ import {
 } from './delegationTool'
 import { MessageList, computeVisualBlockStarts } from './MessageList'
 import type { BlobLoader } from './ToolBlobOutput'
-import { inferToolKind } from './toolKind'
+import { inferToolKind, subagentDisplayTitle, summarizeSubagentChildren } from './toolKind'
 
 function tool(overrides: Partial<ChatToolItem> = {}): ChatToolItem {
   return {
@@ -97,7 +99,7 @@ describe('Subtask 与委派类工具识别与解析', () => {
         projectPath: '/workspace/starhive-api',
         title: '补充协议字段',
         prompt: '在 protocol 中新增字段并补充单测',
-        engine: 'claude',
+        engine: 'agy',
         branch: 'feat/add-field',
       }),
       JSON.stringify({
@@ -114,7 +116,7 @@ describe('Subtask 与委派类工具识别与解析', () => {
       targetChatId: 'chat_sub_99',
       linkId: 'sub_abc123',
       nodeId: 'node-2',
-      engine: 'claude',
+      engine: 'agy',
       branch: 'feat/add-field',
       instruction: '在 protocol 中新增字段并补充单测',
       outputIsJson: true,
@@ -289,5 +291,171 @@ describe('消息流分组拆分与独立委派卡片渲染', () => {
     fireEvent.click(screen.getByRole('button', { name: /纠偏任务/ }))
     await waitFor(() => expect(screen.getByText('请把错误提示改成中文')).toBeInTheDocument())
     expect(screen.getByText('#chat_target_7')).toBeInTheDocument()
+  })
+
+  it('cancelled 态渲染中性灰样式且默认不展开，4 处步数口径统一取 Math.max(detail.stepCount, children.length)', () => {
+    const cancelledSub = tool({
+      id: 'sub-cancel',
+      toolId: 'sub-cancel',
+      name: 'invoke_subagent',
+      toolKind: 'task',
+      status: 'cancelled',
+      summary: '委派子任务 Worker 1',
+      childRef: 'conv-worker-1',
+      detail: { description: 'Worker 1', subagentType: 'worker', stepCount: 9 },
+      output: '已完成调研并发布到讨论板',
+    })
+    const childTool = tool({
+      id: 'sub-child-1',
+      toolId: 'sub-child-1',
+      parentId: 'sub-cancel',
+      name: 'Read',
+      toolKind: 'read',
+      status: 'succeeded',
+      summary: '读取 a.ts',
+    })
+
+    // 1. summarizeSubagentChildren
+    expect(summarizeSubagentChildren([childTool], cancelledSub.detail).stepCount).toBe(9)
+    expect(summarizeSubagentChildren([childTool, childTool], { description: 'x', stepCount: 1 }).stepCount).toBe(2)
+
+    // 2. MessageList + DelegationToolCard（中性灰 tone-muted，默认折叠不展示正文，底部显示 9 步）
+    const { container } = render(
+      <MessageList
+        items={[cancelledSub, childTool]}
+        v3
+        features={FEATURES_V3}
+        onOpenChildSession={() => undefined}
+      />,
+    )
+    expect(container.querySelector('.cdeleg.tone-muted')).not.toBeNull()
+    expect(container.querySelector('.cdeleg.tone-err')).toBeNull()
+    expect(screen.getByText(DELEGATION_UI.statusCancelled)).toBeInTheDocument()
+    expect(screen.getByText('子会话已结束 · 共 9 步')).toBeInTheDocument()
+    expect(screen.queryByText('已完成调研并发布到讨论板')).not.toBeInTheDocument()
+
+    // 3. buildAgentRuntimeSnapshot
+    const runningSub = { ...cancelledSub, id: 'sub-run', toolId: 'sub-run', status: 'running' as const }
+    const snapshot = buildAgentRuntimeSnapshot({
+      deviceId: 'dev-1',
+      chatId: 'chat12345678',
+      engine: 'agy',
+      summary: {
+        chatId: 'chat12345678',
+        engine: 'agy',
+        cwd: '/tmp/repo',
+        mode: 'bypassPermissions',
+        turnState: 'running',
+        pendingApprovals: 0,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+        lastSeq: 1,
+      },
+      state: {
+        items: [runningSub],
+        approvals: [],
+        turnState: 'running',
+        lastSeq: 1,
+      } as unknown as ChatState,
+      catalog: null,
+      v3Ready: true,
+      synced: true,
+      connectionOpen: true,
+      deviceOnline: true,
+    })
+    expect(snapshot.subagentStats?.['sub-run']?.stepCount).toBe(9)
+
+    // 4. BackgroundTasksBar
+    render(<BackgroundTasksBar tasks={[runningSub]} allItems={[runningSub]} v3 />)
+    expect(screen.getByText(CHAT_UI.bgTaskSteps(9))).toBeInTheDocument()
+  })
+
+  it('消除「委派子任务 子代理任务」三重重复，且 buildAgentRuntimeSnapshot 按 childRef 去重 runningSubagents', () => {
+    // 1. 无 subagentType 时也剥离「委派子任务 / 子代理：」前缀；占位文案优雅回退
+    expect(
+      subagentDisplayTitle({ summary: '委派子任务 代码审查', detail: undefined, input: undefined }),
+    ).toEqual({ description: '代码审查', fullTitle: '代码审查' })
+    expect(
+      subagentDisplayTitle({
+        summary: '委派子任务 子代理任务',
+        detail: { description: '子代理任务' },
+        input: JSON.stringify({ Prompt: '# 排查超时原因\n详情' }),
+      }),
+    ).toEqual({ description: '排查超时原因', fullTitle: '排查超时原因' })
+    expect(
+      subagentDisplayTitle({
+        summary: '委派子任务 子代理任务',
+        detail: { description: '子代理任务' },
+        input: undefined,
+        childRef: '9f86db8f-a5f3-4884-bb0f-97f5e0165b48',
+      }),
+    ).toEqual({ description: '子会话 9f86db8f', fullTitle: '子会话 9f86db8f' })
+
+    // 2. DelegationToolCard 对脏历史数据不渲染「委派子任务 子代理任务」
+    render(
+      <DelegationToolCard
+        item={tool({
+          id: 'dirty-sub',
+          toolId: 'dirty-sub',
+          name: 'invoke_subagent',
+          toolKind: 'task',
+          status: 'succeeded',
+          summary: '委派子任务 子代理任务',
+          detail: { description: '子代理任务' },
+          childRef: '9f86db8f-a5f3-4884-bb0f-97f5e0165b48',
+        })}
+        v3
+      />,
+    )
+    expect(screen.queryByText(/委派子任务\s+子代理任务/)).toBeNull()
+    expect(screen.getByText('子会话 9f86db8f')).toBeInTheDocument()
+
+    // 3. buildAgentRuntimeSnapshot 同一 childRef 两条 running 子代理只计为 1
+    const dupA = tool({
+      id: 'agy-subagent-dup1',
+      toolId: 'agy-subagent-dup1',
+      name: 'invoke_subagent',
+      toolKind: 'task',
+      status: 'running',
+      summary: '子会话 dup1',
+      childRef: 'dup-child-ref-1',
+    })
+    const dupB = tool({
+      id: 'call_real_dup1',
+      toolId: 'call_real_dup1',
+      name: 'invoke_subagent',
+      toolKind: 'task',
+      status: 'running',
+      summary: '架构调研',
+      childRef: 'dup-child-ref-1',
+    })
+    const snap = buildAgentRuntimeSnapshot({
+      deviceId: 'dev-1',
+      chatId: 'chat-dedup',
+      engine: 'agy',
+      summary: {
+        chatId: 'chat-dedup',
+        engine: 'agy',
+        cwd: '/repo',
+        mode: 'bypassPermissions',
+        turnState: 'idle',
+        pendingApprovals: 0,
+        createdAt: '2026-12-30T00:00:00Z',
+        updatedAt: '2026-12-30T00:00:00Z',
+        lastSeq: 2,
+      },
+      state: {
+        items: [dupA, dupB],
+        approvals: [],
+        turnState: 'idle',
+        lastSeq: 2,
+      } as unknown as ChatState,
+      catalog: null,
+      v3Ready: true,
+      synced: true,
+      connectionOpen: true,
+      deviceOnline: true,
+    })
+    expect(snap.runningSubagents).toBe(1)
   })
 })

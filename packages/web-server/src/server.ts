@@ -5,7 +5,7 @@ import type { Duplex } from 'node:stream'
 
 import {
   FEATURE_QUERY,
-  MAX_TEXT_FRAME_BYTES,
+  MAX_WS_PAYLOAD_BYTES,
   PROTOCOL_VERSION,
   deviceLoginChallengeRequestSchema,
   deviceLoginChallengeResponseSchema,
@@ -20,7 +20,6 @@ import {
   usageQueryResponseSchema,
   type AuthPrincipal,
   type ErrorCode,
-  type WebProxyTarget,
 } from '@starhive/protocol'
 import { WebSocketServer } from 'ws'
 
@@ -56,6 +55,7 @@ import {
   proxyHttpRequest,
   proxyWebSocketUpgrade,
   resolveProxyTargets,
+  type ProxyTargetEntryInput,
 } from './proxy/reverseProxy.js'
 import { handleDesktopRoutes } from './routes/desktop.js'
 import { handleDeviceRoutes } from './routes/devices.js'
@@ -86,7 +86,7 @@ export interface MeshWebServerDeps {
   tls?: WebTlsMaterial
   getTlsInfo?: () => WebTlsPublicInfo | undefined
   getWorkspaceInfo?: () => WorkspaceRuntimeInfo | undefined
-  getProxyTargets?: () => readonly WebProxyTarget[]
+  getProxyTargets?: () => readonly ProxyTargetEntryInput[]
   getClientMode?: ClientModeProvider
   desktopPairing?: DesktopPairingController
   zeroHubControl?: ZeroHubWebController
@@ -130,28 +130,13 @@ function authenticateRequest(
   }
   const sessionCookie = parseCookie(req.headers.cookie, ADMIN_COOKIE_NAME)
   if (sessionCookie === undefined) return undefined
-  if (auth.verifySessionPrincipal !== undefined) {
-    const principal = auth.verifySessionPrincipal(sessionCookie)
-    if (principal === undefined) return undefined
-    return {
-      principal,
-      sessionKey: hashSessionKey(sessionCookie),
-      resolvePrincipal: () => auth.verifySessionPrincipal?.(sessionCookie),
-      verifyAuth: () => auth.verifySessionPrincipal?.(sessionCookie) !== undefined,
-    }
-  }
-  if (!auth.verifySession(sessionCookie)) return undefined
-  const fallbackPrincipal: AuthPrincipal = {
-    kind: 'local-admin',
-    id: 'local-admin',
-    role: 'admin',
-    authMethod: 'token',
-  }
+  const principal = auth.verifySessionPrincipal(sessionCookie)
+  if (principal === undefined) return undefined
   return {
-    principal: fallbackPrincipal,
+    principal,
     sessionKey: hashSessionKey(sessionCookie),
-    resolvePrincipal: () => (auth.verifySession(sessionCookie) ? fallbackPrincipal : undefined),
-    verifyAuth: () => auth.verifySession(sessionCookie),
+    resolvePrincipal: () => auth.verifySessionPrincipal(sessionCookie),
+    verifyAuth: () => auth.verifySessionPrincipal(sessionCookie) !== undefined,
   }
 }
 
@@ -193,10 +178,15 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
   const deviceLoginLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 30 })
   const wssUi = new WebSocketServer({
     noServer: true,
-    maxPayload: MAX_TEXT_FRAME_BYTES,
+    maxPayload: MAX_WS_PAYLOAD_BYTES,
     perMessageDeflate: WS_PER_MESSAGE_DEFLATE,
   })
   const proxyAuthCache = new ProxyAuthCache({ router: deps.router, logger: deps.logger })
+  const getEffectiveProxyTargets: (() => readonly ProxyTargetEntryInput[]) | undefined =
+    deps.getProxyTargets ??
+    (deps.zeroHubControl?.listProxyConfigTargets !== undefined
+      ? () => deps.zeroHubControl!.listProxyConfigTargets!().targets
+      : undefined)
 
   const listener = new MultiHostListener({
     tls: deps.tls,
@@ -248,7 +238,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         rejectUpgrade(socket, 404, 'Not Found')
         return
       }
-      const target = resolveProxyTargets(deps.getProxyTargets?.()).get(parsed.id)
+      const target = resolveProxyTargets(getEffectiveProxyTargets?.()).get(parsed.id)
       if (target === undefined) {
         rejectUpgrade(socket, 404, 'Not Found')
         return
@@ -283,6 +273,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
       return
     }
     const features = parseFeatureHeader(url.searchParams.get(FEATURE_QUERY))
+    const mode = url.searchParams.get('mode') === 'bg' ? 'bg' : 'fg'
     wssUi.handleUpgrade(req, socket, head, ws =>
       deps.uiHub.attach(ws, features, {
         principal: authResult.principal,
@@ -294,6 +285,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
           return effectiveWorkspaceInfoForPrincipal(deps.getWorkspaceInfo?.(), latestPrincipal)
         },
         requireWorkspaceWrite: deps.getWorkspaceInfo !== undefined || deps.zeroHubControl !== undefined,
+        mode,
       }),
     )
   }
@@ -344,7 +336,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
       if (parsed === null) {
         throw new WebHttpError(404, 'NOT_FOUND', 'invalid proxy path')
       }
-      const target = resolveProxyTargets(deps.getProxyTargets?.()).get(parsed.id)
+      const target = resolveProxyTargets(getEffectiveProxyTargets?.()).get(parsed.id)
       if (target === undefined) {
         throw new WebHttpError(404, 'NOT_FOUND', `unknown proxy target "${parsed.id}"`)
       }
@@ -550,7 +542,10 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         res,
         pathname,
         method,
-        ...(deps.getProxyTargets !== undefined ? { getProxyTargets: deps.getProxyTargets } : {}),
+        isTls: listener.tls !== undefined,
+        ...(getEffectiveProxyTargets !== undefined ? { getProxyTargets: getEffectiveProxyTargets } : {}),
+        ...(effectiveWorkspaceInfo !== undefined ? { workspaceInfo: effectiveWorkspaceInfo } : {}),
+        ...(deps.zeroHubControl !== undefined ? { controller: deps.zeroHubControl } : {}),
         authCache: proxyAuthCache,
       })
     ) {

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { filePathSchema, nonEmptyStringSchema, timestampSchema } from './common.js'
+import { filePathSchema, nonEmptyStringSchema, opaqueIdSchema, timestampSchema } from './common.js'
 
 /** 项目目录的版本控制画像（tasks.v2）。 */
 export const PROJECT_VCS_KINDS = ['git-remote', 'git-local', 'git-empty', 'non-git'] as const
@@ -339,3 +339,24 @@ export const taskFindingMetaSchema = z
   .strict()
 
 export type TaskFindingMeta = z.infer<typeof taskFindingMetaSchema>
+
+/**
+ * 控制面二次派发补修/后续任务时附带的蓝图防忘引用（复用已有 Plan / Mission 存储，不新增独立索引）。
+ * Broker 据此在首轮 Prompt 头部自动注入 ≤ 400 字的只读蓝图提示块。
+ */
+export const taskBlueprintRefSchema = z
+  .object({
+    planChatId: opaqueIdSchema.optional(),
+    missionChatId: opaqueIdSchema.optional(),
+    note: nonEmptyStringSchema.max(300).optional(),
+  })
+  .strict()
+  .refine(
+    val =>
+      val.planChatId !== undefined ||
+      val.missionChatId !== undefined ||
+      val.note !== undefined,
+    { message: 'blueprintRef 至少需要提供 planChatId、missionChatId 或 note 之一' },
+  )
+
+export type TaskBlueprintRef = z.infer<typeof taskBlueprintRefSchema>

@@ -3,9 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { ensureChatDir, writeChatMeta } from '../chat/log.js'
+import { appendChatEvent, ensureChatDir, writeChatMeta } from '../chat/log.js'
 import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
 import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
+import { BrokerRequestError } from '../shared/errors.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './storeHelpers.js'
 import { renderLayer2LiveStateBoard } from './stateProjection.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
@@ -15,13 +16,15 @@ import {
   renderTriggerText,
   type TaskTriggerWakeEvent,
 } from './triggerEngine.js'
+import { detectReconciledEvent } from './triggerHelpers.js'
 import { TERMINAL_TRIGGER_RETENTION_MS, TaskTriggerStore, isExpiredTerminalTrigger } from './triggerStore.js'
+import type { HostControlEvent } from './eventBus.js'
 import {
   createTriggerEngineForManager,
   createTriggerToolsBridge,
+  executeDirectTriggerAction,
   notifyTriggersFromControlEvent,
 } from './triggerWiring.js'
-import type { HostControlEvent } from './eventBus.js'
 import type { HostToolsBackend } from './toolsShared.js'
 
 const tempDirs: string[] = []
@@ -65,7 +68,15 @@ describe('TaskTriggerEngine', () => {
       expectWake: 0,
     },
     {
-      name: 'skip_and_notify 错过即跳过',
+      name: 'skip_and_notify 正常到点（含 tick 抖动）必触发',
+      misfirePolicy: 'skip_and_notify' as const,
+      advanceSec: 15,
+      expectStatus: 'fired',
+      expectDirect: 1,
+      expectWake: 0,
+    },
+    {
+      name: 'skip_and_notify 超出窗口真超期跳过',
       misfirePolicy: 'skip_and_notify' as const,
       advanceSec: 120,
       expectStatus: 'expired',
@@ -357,7 +368,6 @@ describe('TaskTriggerEngine', () => {
         pendingDecisions: [],
         enabledCronsCount: 0,
       },
-      crons: [],
       pendingTriggers: store.listPending(),
     })
     expect(boardText).toContain('待触发任务联动与定时 (1)')
@@ -852,6 +862,522 @@ describe('TaskTriggerEngine', () => {
     store.save(makeRecord('trg_fresh_pending', 'pending', 0), nowMs)
     expect(store.get('trg_stale_no_firedAt')).toBeNull()
     expect(store.get('trg_fresh_pending')).not.toBeNull()
+  })
+
+  it('有效空闲门控：后台子代理活跃期间 idle 不误触发 completed，tool_call 终态归零后补发且 60s 对账同步拦截', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-trigger-bg-idle-'))
+    tempDirs.push(root)
+    const chatId = 't-bg-idle'
+    await ensureChatDir(root, chatId)
+    await writeChatMeta(root, {
+      chatId,
+      engine: 'agy',
+      cwd: '/repo/app',
+      projectPath: '/repo/app',
+      mode: 'bypassPermissions',
+      kind: 'task',
+      title: '后台子代理任务',
+      createdAt: '2026-12-28T01:00:00.000Z',
+      updatedAt: '2026-12-28T01:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+    await appendChatEvent(root, chatId, 1, {
+      type: 'tool_call',
+      id: 'sub-1',
+      name: 'invoke_subagent',
+      status: 'running',
+      summary: '运行子代理',
+    })
+    await appendChatEvent(root, chatId, 2, { type: 'turn_state', state: 'idle' })
+
+    const translator = new TaskBridgeEventTranslator({
+      brokerRoot: root,
+      now: () => new Date('2026-12-28T01:02:00.000Z'),
+    })
+    expect(
+      await translator.translateChatEvent({ chatId, seq: 2, event: { type: 'turn_state', state: 'idle' } }),
+    ).toBeNull()
+
+    const baseline = { lastSeq: 1, turnState: 'running', capturedAt: '2026-12-28T01:00:00.000Z' }
+    expect(
+      detectReconciledEvent(['completed'], { turnState: 'idle', lastSeq: 2, runningSubagents: 1 }, baseline),
+    ).toBeNull()
+    expect(
+      detectReconciledEvent(['completed'], { turnState: 'idle', lastSeq: 2, hasPendingDecision: true }, baseline),
+    ).toBeNull()
+    expect(
+      detectReconciledEvent(['completed'], { turnState: 'idle', lastSeq: 3, runningSubagents: 0 }, baseline),
+    ).toBe('completed')
+
+    await appendChatEvent(root, chatId, 3, {
+      type: 'tool_call',
+      id: 'sub-1',
+      name: 'invoke_subagent',
+      status: 'succeeded',
+      summary: '子代理完成',
+    })
+    const completedEv = await translator.translateChatEvent({
+      chatId,
+      seq: 3,
+      event: { type: 'tool_call', id: 'sub-1', name: 'invoke_subagent', status: 'succeeded', summary: '子代理完成' },
+    })
+    expect(completedEv).toMatchObject({ source: 'task.completed', chatId })
+  })
+
+  it('upsert_task_trigger 的 inputSchema 通过严格白名单校验器（对所有 properties 对象强制 additionalProperties: false）', async () => {
+    const fixedNowMs = Date.parse('2026-12-30T00:00:00.000Z')
+    const store = makeStore()
+    const engine = new TaskTriggerEngine({
+      store,
+      now: () => new Date(fixedNowMs),
+      getTaskDetail: async () => ({}),
+      executeDirectAction: async () => ({ summary: 'ok' }),
+      publishWakeEvent: () => undefined,
+    })
+    const backend = { triggers: createTriggerToolsBridge(engine) } as unknown as HostToolsBackend
+    const upsertTool = buildTriggerControlTools(backend).find(t => t.name === 'upsert_task_trigger')!
+
+    const validateStrict = (schema: Record<string, unknown>, value: unknown, path = ''): string[] => {
+      const errors: string[] = []
+      const expectedType = schema.type
+      if (expectedType === 'object') {
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+          return [`${path || '/'}: expected object`]
+        }
+        const obj = value as Record<string, unknown>
+        const required = Array.isArray(schema.required) ? (schema.required as string[]) : []
+        for (const req of required) {
+          if (!(req in obj)) errors.push(`${path || '/'}: missing required "${req}"`)
+        }
+        const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>
+        for (const [k, v] of Object.entries(obj)) {
+          if (!(k in props)) {
+            errors.push(`${path}/${k}: additional property not allowed in strict mode`)
+          } else {
+            errors.push(...validateStrict(props[k]!, v, `${path}/${k}`))
+          }
+        }
+      } else if (expectedType === 'array') {
+        if (!Array.isArray(value)) return [`${path || '/'}: expected array`]
+        const itemSchema = schema.items as Record<string, unknown> | undefined
+        if (itemSchema) {
+          value.forEach((item, idx) => errors.push(...validateStrict(itemSchema, item, `${path}/${idx}`)))
+        }
+      } else if (expectedType === 'string' && typeof value !== 'string') {
+        errors.push(`${path}: expected string`)
+      } else if (expectedType === 'number' && typeof value !== 'number') {
+        errors.push(`${path}: expected number`)
+      } else if (expectedType === 'boolean' && typeof value !== 'boolean') {
+        errors.push(`${path}: expected boolean`)
+      }
+      if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
+        errors.push(`${path}: value "${String(value)}" not in enum`)
+      }
+      return errors
+    }
+
+    const cases: Array<Record<string, unknown>> = [
+      {
+        name: 'PR 合入后晋升任务',
+        when: { kind: 'task_event', target: { chatId: 't-1', deviceId: 'dev-a' }, on: ['pr_merged'], afterDelaySeconds: 10 },
+        then: {
+          kind: 'promote_task',
+          target: { chatId: 't-2', deviceId: 'dev-a' },
+          targetMode: 'worktree',
+          baseRef: 'master',
+          branch: 'feat/next',
+          fetchRemote: true,
+          deliveryOverride: { mode: 'autopilot', autoMerge: true, autoFixCi: true, autoFixConflict: true, draft: false },
+          notifyOn: 'terminal',
+          carryUncommitted: 'patch',
+          handoffNotes: '继续执行',
+          message: '请开始落地',
+          includeSourceContext: true,
+        },
+        expiresInHours: 48,
+        onExpire: 'wake_bot',
+        idempotencyKey: 'idem-promote',
+      },
+      {
+        name: 'PR 合入后发消息',
+        when: { kind: 'task_event', target: { chatId: 't-1' }, on: ['pr_merged', 'ci_passed'] },
+        then: { kind: 'send_to_task', target: { chatId: 't-2' }, text: '可以联调了', delivery: 'steer', includeSourceContext: true },
+      },
+      {
+        name: '多任务汇聚后创建新任务',
+        when: { kind: 'task_barrier', targets: [{ chatId: 'fe-1' }, { chatId: 'be-1', deviceId: 'dev-b' }], on: ['pr_merged'], mode: 'all', afterDelaySeconds: 5 },
+        then: {
+          kind: 'create_task',
+          deviceId: 'dev-a',
+          projectPath: '/repo/app',
+          title: '端到端联调',
+          prompt: '执行联调验证',
+          baseRef: 'master',
+          branch: 'feat/e2e',
+          engine: 'codex',
+          model: 'gpt-5',
+          workspaceMode: 'worktree',
+          taskIntent: 'execute',
+          notifyOn: 'terminal',
+          deliveryOverride: { mode: 'prompt', draft: true },
+          recyclePolicy: 'on_stage_done',
+          ideaId: 'idea-1',
+          includeSourceContext: true,
+        },
+      },
+      {
+        name: '定时唤醒 Bot',
+        when: { kind: 'timer', delaySeconds: 60, misfirePolicy: 'fire_if_within_grace', graceSeconds: 600 },
+        then: { kind: 'wake_bot', instruction: '检查发布状态', severity: 'high', includeSourceContext: false },
+      },
+      {
+        name: '绝对时间重启任务',
+        when: { kind: 'timer', at: new Date(fixedNowMs + 12 * 3_600_000).toISOString(), delayMinutes: 5 },
+        then: { kind: 'restart_task', target: { chatId: 't-3' }, prompt: '重试构建', delivery: 'queue', includeSourceContext: true },
+      },
+      {
+        name: '异常时停止任务',
+        when: { kind: 'task_event', target: { chatId: 't-4' }, on: ['error'] },
+        then: { kind: 'stop_task', target: { chatId: 't-5' } },
+      },
+      {
+        name: '完成后归档',
+        when: { kind: 'task_event', target: { chatId: 't-6' }, on: ['completed'] },
+        then: { kind: 'archive_task', target: { chatId: 't-6' } },
+      },
+    ]
+
+    const ctx = {
+      hostId: DEVICE_HOST_ID,
+      scope: DEVICE_HOST_SCOPE,
+      origin: 'user' as const,
+      signal: new AbortController().signal,
+    }
+    let lastCreatedId = ''
+    for (const payload of cases) {
+      expect(validateStrict(upsertTool.inputSchema, payload)).toEqual([])
+      const res = await upsertTool.execute(payload, ctx)
+      expect(res.isError, `payload "${String(payload.name)}" failed: ${res.text}`).toBeUndefined()
+      lastCreatedId = (JSON.parse(res.text) as { trigger: { id: string } }).trigger.id
+    }
+    const updatePayload = {
+      triggerId: lastCreatedId,
+      name: '完成后归档（已更新）',
+      when: { kind: 'task_event', target: { chatId: 't-6' }, on: ['completed'] },
+      then: { kind: 'archive_task', target: { chatId: 't-6' } },
+    }
+    expect(validateStrict(upsertTool.inputSchema, updatePayload)).toEqual([])
+    const updateRes = await upsertTool.execute(updatePayload, ctx)
+    expect(updateRes.isError, `update failed: ${updateRes.text}`).toBeUndefined()
+  })
+
+  it('瞬断退避重试（复现现场 B）：timer create_task 首次断连转 delayed，15s 后重试成功并透传确定性 idempotencyKey', async () => {
+    const store = makeStore()
+    let nowMs = Date.parse('2026-12-30T00:00:00.000Z')
+    const wakes: TaskTriggerWakeEvent[] = []
+    const seenCreateInputs: Array<{ idempotencyKey?: string; deviceId?: string }> = []
+    let createAttempts = 0
+
+    const backend = {
+      createTask: vi.fn(async (input: { idempotencyKey?: string; deviceId?: string; projectPath: string }) => {
+        createAttempts += 1
+        seenCreateInputs.push({
+          ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
+          ...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
+        })
+        if (createAttempts === 1) {
+          throw new BrokerRequestError('BROKER_DISCONNECTED', 'peer dev-remote disconnected')
+        }
+        return { chatId: 'chat_created_1', deviceId: input.deviceId, projectPath: input.projectPath }
+      }),
+    } as unknown as HostToolsBackend
+
+    const engine = new TaskTriggerEngine({
+      store,
+      now: () => new Date(nowMs),
+      getTaskDetail: async () => ({}),
+      executeDirectAction: (action, rendered, meta) => executeDirectTriggerAction(backend, action, rendered, meta),
+      publishWakeEvent: ev => wakes.push(ev),
+    })
+
+    const { trigger } = await engine.upsertTrigger(
+      {
+        name: '定时远端建单',
+        when: { kind: 'timer', delaySeconds: 60 },
+        then: {
+          kind: 'create_task',
+          deviceId: 'dev-remote',
+          projectPath: '/repo/app',
+          title: '定时巡检',
+          prompt: '开始巡检',
+          includeSourceContext: true,
+        },
+      },
+      { origin: 'user' },
+    )
+
+    nowMs += 60_000
+    await engine.tick()
+
+    const delayed = store.get(trigger.id)
+    expect(delayed?.status).toBe('delayed')
+    expect(delayed?.retryCount).toBe(1)
+    expect(delayed?.delayedUntil).toBe(new Date(nowMs + 15_000).toISOString())
+    expect(delayed?.lastError).toContain('[瞬断重试 1/4，15s 后重试]')
+    expect(store.listRecentRuns(10)).toHaveLength(0)
+    expect(wakes).toHaveLength(0)
+
+    nowMs += 10_000
+    await engine.tick()
+    expect(createAttempts).toBe(1)
+
+    nowMs += 5_000
+    await engine.tick()
+    expect(createAttempts).toBe(2)
+
+    const fired = store.get(trigger.id)
+    expect(fired?.status).toBe('fired')
+    expect(fired?.lastError).toBeUndefined()
+    expect(fired?.delayedUntil).toBeUndefined()
+    expect(seenCreateInputs).toEqual([
+      { idempotencyKey: `trigger:${trigger.id}`, deviceId: 'dev-remote' },
+      { idempotencyKey: `trigger:${trigger.id}`, deviceId: 'dev-remote' },
+    ])
+    expect(store.listRecentRuns(10).map(r => r.outcome)).toEqual(['fired'])
+  })
+
+  it('TIMEOUT 动作幂等分级：send_to_task 遇 TIMEOUT 立即失败不重放，create_task 与 promote_task 详情超时可重试', async () => {
+    const store = makeStore()
+    let nowMs = Date.parse('2026-12-30T01:00:00.000Z')
+    const wakes: TaskTriggerWakeEvent[] = []
+    let sendCalls = 0
+    let createCalls = 0
+    let promoteDetailCalls = 0
+
+    const backend = {
+      getTaskDetail: vi.fn(async () => {
+        promoteDetailCalls += 1
+        if (promoteDetailCalls === 1) {
+          throw new BrokerRequestError('TIMEOUT', 'peer hostAgent.remote.taskDetail timed out after 10000ms')
+        }
+        return { workspaceMode: 'worktree', title: '已隔离任务' }
+      }),
+      sendToTask: vi.fn(async () => {
+        sendCalls += 1
+        throw new BrokerRequestError('TIMEOUT', 'peer hostAgent.remote.taskSend timed out after 30000ms')
+      }),
+      createTask: vi.fn(async (input: { projectPath: string }) => {
+        createCalls += 1
+        if (createCalls === 1) {
+          throw new BrokerRequestError('TIMEOUT', 'peer hostAgent.remote.taskCreate timed out after 180000ms')
+        }
+        return { chatId: 't-after-timeout', projectPath: input.projectPath }
+      }),
+      promoteTaskWorkspace: vi.fn(async () => ({ promoted: true })),
+    } as unknown as HostToolsBackend
+
+    const engine = new TaskTriggerEngine({
+      store,
+      now: () => new Date(nowMs),
+      getTaskDetail: async () => ({}),
+      executeDirectAction: (action, rendered, meta) => executeDirectTriggerAction(backend, action, rendered, meta),
+      publishWakeEvent: ev => wakes.push(ev),
+    })
+
+    const { trigger: sendTrigger } = await engine.upsertTrigger(
+      {
+        name: '发送指令遇超时不重放',
+        when: { kind: 'timer', delaySeconds: 30 },
+        then: {
+          kind: 'send_to_task',
+          target: { chatId: 't-1', deviceId: 'dev-a' },
+          text: '继续执行',
+          delivery: 'queue',
+          includeSourceContext: false,
+        },
+      },
+      { origin: 'user' },
+    )
+    const { trigger: createTrigger } = await engine.upsertTrigger(
+      {
+        name: '建单遇超时可退避重试',
+        when: { kind: 'timer', delaySeconds: 30 },
+        then: {
+          kind: 'create_task',
+          deviceId: 'dev-a',
+          projectPath: '/repo/app',
+          title: '超时重试建单',
+          prompt: '执行',
+          includeSourceContext: false,
+        },
+      },
+      { origin: 'user' },
+    )
+    const { trigger: promoteTrigger } = await engine.upsertTrigger(
+      {
+        name: '晋升详情超时保留 cause 可重试',
+        when: { kind: 'timer', delaySeconds: 30 },
+        then: {
+          kind: 'promote_task',
+          target: { chatId: 't-plan', deviceId: 'dev-a' },
+          fetchRemote: true,
+          includeSourceContext: false,
+        },
+      },
+      { origin: 'user' },
+    )
+
+    nowMs += 30_000
+    await engine.tick()
+
+    expect(sendCalls).toBe(1)
+    expect(store.get(sendTrigger.id)?.status).toBe('failed')
+    expect(wakes.some(w => w.triggerId === sendTrigger.id)).toBe(true)
+
+    expect(createCalls).toBe(1)
+    expect(store.get(createTrigger.id)?.status).toBe('delayed')
+    expect(promoteDetailCalls).toBe(1)
+    expect(store.get(promoteTrigger.id)?.status).toBe('delayed')
+
+    nowMs += 15_000
+    await engine.tick()
+    expect(sendCalls).toBe(1)
+    expect(createCalls).toBe(2)
+    expect(promoteDetailCalls).toBe(2)
+    expect(store.get(createTrigger.id)?.status).toBe('fired')
+    expect(store.get(promoteTrigger.id)?.status).toBe('fired')
+  })
+
+  it('连续 5 次瞬断失败后落盘终态 failed（含重试次数）、写 1 条 failed run 并触发 1 次失败唤醒', async () => {
+    const store = makeStore()
+    let nowMs = Date.parse('2026-12-30T02:00:00.000Z')
+    const wakes: TaskTriggerWakeEvent[] = []
+    let attempts = 0
+
+    const engine = new TaskTriggerEngine({
+      store,
+      now: () => new Date(nowMs),
+      getTaskDetail: async () => ({}),
+      executeDirectAction: async () => {
+        attempts += 1
+        throw new BrokerRequestError('BROKER_DISCONNECTED', 'peer dev-b disconnected')
+      },
+      publishWakeEvent: ev => wakes.push(ev),
+    })
+
+    const { trigger } = await engine.upsertTrigger(
+      {
+        name: '重试耗尽告警',
+        when: { kind: 'timer', delaySeconds: 30, misfirePolicy: 'fire_immediately' },
+        then: {
+          kind: 'create_task',
+          deviceId: 'dev-b',
+          projectPath: '/repo/app',
+          title: '建单',
+          prompt: '执行',
+          includeSourceContext: false,
+        },
+      },
+      { origin: 'user' },
+    )
+
+    nowMs += 30_000
+    await engine.tick()
+    expect(attempts).toBe(1)
+    expect(store.get(trigger.id)?.status).toBe('delayed')
+
+    for (const [idx, waitSec] of ([15, 30, 60, 90] as const).entries()) {
+      nowMs += waitSec * 1000
+      await engine.tick()
+      expect(attempts).toBe(idx + 2)
+      if (idx < 3) {
+        expect(store.get(trigger.id)?.status).toBe('delayed')
+        expect(store.get(trigger.id)?.retryCount).toBe(idx + 2)
+        expect(wakes).toHaveLength(0)
+        expect(store.listRecentRuns(10)).toHaveLength(0)
+      }
+    }
+
+    const failed = store.get(trigger.id)
+    expect(failed?.status).toBe('failed')
+    expect(failed?.retryCount).toBe(4)
+    expect(failed?.delayedUntil).toBeUndefined()
+    expect(failed?.lastError).toContain('瞬态故障重试 4 次后仍失败')
+    const runs = store.listRecentRuns(10)
+    expect(runs).toHaveLength(1)
+    expect(runs[0]?.outcome).toBe('failed')
+    expect(wakes).toHaveLength(1)
+    expect(wakes[0]?.summary).toContain('瞬态故障重试 4 次后仍失败')
+  })
+
+  it('delayed 状态下 Broker 重启（reconcileOnStart）不被误标 failed，到期继续重试并保留 node_version 前缀', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-triggers-restart-'))
+    tempDirs.push(dir)
+    let nowMs = Date.parse('2026-12-30T03:00:00.000Z')
+    let curVersion = '1.0.0'
+    const wakes: TaskTriggerWakeEvent[] = []
+    const receivedTexts: string[] = []
+    let attempts = 0
+
+    const makeEngine = () =>
+      new TaskTriggerEngine({
+        store: new TaskTriggerStore(dir),
+        now: () => new Date(nowMs),
+        getNodeVersion: () => curVersion,
+        getTaskDetail: async () => ({}),
+        executeDirectAction: async (_action, renderedText) => {
+          attempts += 1
+          receivedTexts.push(renderedText)
+          if (attempts === 1) {
+            throw new BrokerRequestError('BROKER_DISCONNECTED', 'peer dev-c disconnected')
+          }
+          return { summary: 'ok', affectedChatId: 't-nv' }
+        },
+        publishWakeEvent: ev => wakes.push(ev),
+      })
+
+    const engine1 = makeEngine()
+    const { trigger } = await engine1.upsertTrigger(
+      {
+        name: '节点升级后发消息',
+        when: { kind: 'node_version', nodeId: 'dev-c', baselineVersion: '1.0.0', expectedMinVersion: '1.1.0' },
+        then: {
+          kind: 'send_to_task',
+          target: { chatId: 't-nv', deviceId: 'dev-c' },
+          text: '请验证新版本',
+          delivery: 'queue',
+          includeSourceContext: false,
+        },
+      },
+      { origin: 'user' },
+    )
+
+    curVersion = '1.1.0'
+    await engine1.tick()
+    expect(attempts).toBe(1)
+    expect(engine1.store.get(trigger.id)?.status).toBe('delayed')
+    expect(receivedTexts[0]).toContain('[Starhive 自唤醒通知 · 节点版本已更新]')
+
+    // 模拟 Broker 重启（退避尚未到期）
+    nowMs += 5_000
+    const engine2 = makeEngine()
+    await engine2.reconcileOnStart()
+    expect(attempts).toBe(1)
+    expect(engine2.store.get(trigger.id)?.status).toBe('delayed')
+    expect(wakes).toHaveLength(0)
+
+    // 推进至 15s 到期继续重试，成功并保留 nodeVersionPrefix
+    nowMs += 10_000
+    await engine2.tick()
+    expect(attempts).toBe(2)
+    expect(engine2.store.get(trigger.id)?.status).toBe('fired')
+    expect(engine2.store.get(trigger.id)?.lastError).toBeUndefined()
+    expect(engine2.store.get(trigger.id)?.delayedUntil).toBeUndefined()
+    expect(receivedTexts[1]).toContain('[Starhive 自唤醒通知 · 节点版本已更新]')
+    expect(receivedTexts[1]).toContain('请验证新版本')
   })
 
   it.each([

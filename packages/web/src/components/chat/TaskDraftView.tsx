@@ -17,7 +17,7 @@ import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI, KIND_LABEL, TASK_UI, apiErrorText, deviceCapAvailable } from '../../copy'
 import { Icon } from '../../icons'
 import { engineState, engineStateHint, pickerEngines, readLastEngine, writeLastEngine } from './chatCache'
-import { imagesFromClipboard, useChatImages } from './chatImages'
+import { filesFromClipboard, useChatAttachments, useFileDropZone } from './chatAttachments'
 import { ComposerAttachments } from './ComposerAttachments'
 import {
   buildFailedTaskSetupProgress,
@@ -89,8 +89,9 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const activeOpRef = useRef<string | null>(null)
   activeOpRef.current = activeOpId
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const images = useChatImages({ connection, deviceId, chatId: draftImageScope, home: device?.home, onNotice })
+  const images = useChatAttachments({ connection, deviceId, chatId: draftImageScope, home: device?.home, onNotice })
   const prevDeviceIdRef = useRef(deviceId)
   useEffect(() => {
     if (prevDeviceIdRef.current !== deviceId) {
@@ -364,7 +365,7 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
         const terminalPhase = cancelling ? 'cancelled' : 'failed'
         setErrorMsg(message)
         setProgress(current =>
-          buildFailedTaskSetupProgress(current, opId, terminalPhase, fetchRemote, message),
+          buildFailedTaskSetupProgress(current, deviceId, opId, terminalPhase, fetchRemote, message),
         )
       }
     } finally {
@@ -385,11 +386,12 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
 
   const handlePaste = (event: ClipboardEvent<HTMLElement>): void => {
     if (!ready || formLocked) return
-    const files = imagesFromClipboard(event.clipboardData)
+    const files = filesFromClipboard(event.clipboardData)
     if (files.length === 0) return
     event.preventDefault()
     images.add(files)
   }
+  const dropZone = useFileDropZone({ disabled: !ready || formLocked, onDropFiles: images.add })
 
   const handleCancelSetup = (): void => {
     if (connection === null || activeOpId === null || cancelling) return
@@ -429,7 +431,8 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
         </div>
 
         {/* Prompt-First 主输入区 */}
-        <div className="task-draft-composer prompt-first" data-testid="task-draft-prompt-first">
+        <div className="task-draft-composer prompt-first" data-testid="task-draft-prompt-first" style={{ position: 'relative' }} {...dropZone.bind}>
+          {dropZone.dragging ? <div className="ccomposer-drop">{CHAT_UI.dropFilesHint}</div> : null}
           <ComposerAttachments
             images={images.images}
             attachments={[]}
@@ -489,16 +492,10 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
             {mode === 'task' ? <TaskIntentPicker value={taskIntent} disabled={formLocked} onChange={setTaskIntent} /> : null}
 
             <div className="task-draft-actions">
-              <button type="button" className="btn sm" disabled={runningSetup} onClick={onDismiss}>
-                {TASK_UI.draftCancel}
-              </button>
-              <button
-                type="button"
-                className="btn sm pri"
-                title={images.uploading ? CHAT_UI.imageWaitUpload : undefined}
-                disabled={!canSubmit}
-                onClick={handleSubmit}
-              >
+              <input ref={fileInputRef} type="file" multiple hidden data-testid="draft-upload-file-input" onChange={e => { const fs = Array.from(e.target.files ?? []); if (fs.length > 0) images.add(fs); e.target.value = '' }} />
+              <button type="button" className="ib" data-testid="draft-upload-file-btn" title={CHAT_UI.uploadFileHint} aria-label={CHAT_UI.uploadFileBtn} disabled={!ready || formLocked} onClick={() => fileInputRef.current?.click()}><Icon name="clip" /></button>
+              <button type="button" className="btn sm" disabled={runningSetup} onClick={onDismiss}>{TASK_UI.draftCancel}</button>
+              <button type="button" className="btn sm pri" title={images.uploading ? CHAT_UI.imageWaitUpload : undefined} disabled={!canSubmit} onClick={handleSubmit}>
                 {busy ? <span className="spin" aria-hidden="true" /> : null}
                 {mode === 'task' ? TASK_UI.draftSend : TASK_UI.draftSendSession}
               </button>

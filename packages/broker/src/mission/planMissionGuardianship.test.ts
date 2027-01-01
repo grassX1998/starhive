@@ -10,6 +10,8 @@ import type { ChatManager } from '../chat/manager.js'
 import { createSubtaskIpcServer, type SubtaskIpcServer } from '../chat/subtaskIpc.js'
 import { callSubtaskIpc, visibleTaskMcpTools } from '../chat/taskMcpServer.js'
 import { patchMissionLedger, readMissionLedger } from '../chat/storage/missionStore.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from '../hostAgent/store.js'
+import { buildMissionControlTools } from '../hostAgent/toolsMission.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { MissionRunner } from './missionRunner.js'
 import { MissionService, dispatchMissionRpc } from './missionService.js'
@@ -21,7 +23,7 @@ const NOW = '2026-12-15T12:00:00.000Z'
 function makeMeta(chatId: string, overrides: Partial<ChatMeta> = {}): ChatMeta {
   return {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/repo/starhive',
     mode: 'bypassPermissions',
     title: `Task ${chatId}`,
@@ -274,7 +276,35 @@ describe('PR 3 · Plan Task 监护闭环、通知去重与动态改图', () => {
         hostNotices.push(payload)
       },
     })
+    // s1 跳过但 s2 merged 且终态 __verify__ PASS：走 0-Token 自动安全回收（方案 A 延迟收口汇报，不唤醒 Plan 烧 Token）
     expect(completedRoute).toEqual({
+      notifiedOwnerPlan: false,
+      notifiedHostAgent: false,
+      fallbackToHostAgent: false,
+      deferredToAutoRecycle: true,
+    })
+    expect(planNotices).toHaveLength(0)
+    expect(hostNotices).toHaveLength(0)
+
+    // 未通过自动回收资格的 completed（如显式跳过自动验收 verificationPolicy.mode === 'skip'）：立即唤醒 Plan 验收并通知 HostAgent 人工复核
+    const manualReviewEv = {
+      ...completedEv!,
+      ledger: {
+        ...completedEv!.ledger!,
+        verificationPolicy: { mode: 'skip' as const, skipReason: '需人工复核跳过项' },
+      },
+    }
+    const manualRoute = await routeMissionNotification(manualReviewEv, {
+      brokerRoot: root,
+      deliverToOwnerPlan: async (id, text) => {
+        planNotices.push({ planChatId: id, text })
+        return true
+      },
+      deliverToHostAgent: payload => {
+        hostNotices.push(payload)
+      },
+    })
+    expect(manualRoute).toEqual({
       notifiedOwnerPlan: true,
       notifiedHostAgent: true,
       fallbackToHostAgent: false,
@@ -282,6 +312,7 @@ describe('PR 3 · Plan Task 监护闭环、通知去重与动态改图', () => {
     expect(planNotices[0]!.text).toContain('[Starhive Mission 监护通知 · 全部阶段已完成待验收]')
     expect(planNotices[0]!.text).toContain('PR：#402 (merged)')
     expect(hostNotices).toHaveLength(1)
+    expect(hostNotices[0]!.summary).toContain('含跳过/未启用自动归档，请人工复核后再决定是否归档')
 
     // 3. 无 ownerPlanChatId 的普通 Mission 暂停仍直达 HostAgent，且 HostAgent 拥有全局列表与 pause/cancel 总控权
     const botMission = await service.createMission({
@@ -495,7 +526,7 @@ describe('PR 3 · Plan Task 监护闭环、通知去重与动态改图', () => {
     ).rejects.toThrow(/禁止直接取消/)
     await expect(
       callSubtaskIpc(ipc.socketPath, ownerToken, 'control_mission', { action: 'resume' }),
-    ).rejects.toThrow(/仅允许在 paused 态/)
+    ).rejects.toThrow(/仅允许在 paused 或 waiting_trigger 态/)
 
     // 4. 跨 Plan Task 越权改图与越权控制被拦截
     await expect(
@@ -550,6 +581,34 @@ describe('PR 3 · Plan Task 监护闭环、通知去重与动态改图', () => {
     })) as { ok: boolean; phase: string }
     expect(resumed.ok).toBe(true)
     expect(resumed.phase).toBe('running')
+
+    // 7. running 态下 Owner Plan Task 可调用 rerun_verify 原子重置验收阶段
+    const rerun = (await callSubtaskIpc(ipc.socketPath, ownerToken, 'control_mission', {
+      action: 'rerun_verify',
+      reason: '外部修复 PR 已合入，重跑验收',
+    })) as { ok: boolean; action: string; phase: string }
+    expect(rerun.ok).toBe(true)
+    expect(rerun.action).toBe('rerun_verify')
+    expect(rerun.phase).toBe('running')
+
+    // 8. waiting_trigger 态下放行 Owner Plan Task 调用 resume（仍拦截 skip_stage）
+    await patchMissionLedger(root, proposed.missionChatId, prev => ({
+      ...prev,
+      phase: 'waiting_trigger',
+      waitingReason: '等待远端基线同步',
+    }))
+    await expect(
+      callSubtaskIpc(ipc.socketPath, ownerToken, 'control_mission', {
+        action: 'skip_stage',
+        stageId: '__verify__',
+      }),
+    ).rejects.toThrow(/仅允许在 paused 态/)
+    const resumedFromWait = (await callSubtaskIpc(ipc.socketPath, ownerToken, 'control_mission', {
+      action: 'resume',
+    })) as { ok: boolean; action: string; phase: string }
+    expect(resumedFromWait.ok).toBe(true)
+    expect(resumedFromWait.action).toBe('resume')
+    expect(resumedFromWait.phase).toBe('running')
   })
 
   it('skips waking ownerPlanChatId on fully-completed auto-recyclable mission (0-Token) while still notifying HostAgent', async () => {
@@ -601,12 +660,127 @@ describe('PR 3 · Plan Task 监护闭环、通知去重与动态改图', () => {
       deliverToOwnerPlan,
       deliverToHostAgent,
     })
+    // 方案 A：合格自动回收的完成 Mission T+0s 静默进入宽限期队列，由 onAutoArchived 收口后统一汇报 1 次
     expect(route).toEqual({
       notifiedOwnerPlan: false,
-      notifiedHostAgent: true,
+      notifiedHostAgent: false,
       fallbackToHostAgent: false,
+      deferredToAutoRecycle: true,
     })
     expect(deliverToOwnerPlan).not.toHaveBeenCalled()
-    expect(deliverToHostAgent).toHaveBeenCalledTimes(1)
+    expect(deliverToHostAgent).not.toHaveBeenCalled()
+  })
+
+  it('enforces controlled monotonic maxChildTasks expansion across Web RPC, HostAgent user/event turns, and Owner Plan bounded steps', async () => {
+    const planChatId = 'plan00000110'
+    await writeChatMeta(root, makeMeta(planChatId))
+    ipc = createSubtaskIpcServer({
+      root,
+      local: { dispatch: vi.fn(), attachSubtaskLink: vi.fn() },
+      transport: { selfNodeId: 'dev-local', listClusterProjects: async () => [], callNode: vi.fn() },
+      getMissionService: () => service,
+    })
+    await ipc.start()
+    const ownerToken = ipc.issueToken(planChatId)
+
+    const proposed = (await callSubtaskIpc(ipc.socketPath, ownerToken, 'propose_mission', {
+      goal: '测试 maxChildTasks 受控原子扩容',
+      stages: [makeStage('s1'), makeStage('s2', { dependsOn: ['s1'] })],
+    })) as { missionChatId: string }
+    const missionChatId = proposed.missionChatId
+    await runner.startMission(missionChatId)
+    await service.controlMission({ chatId: missionChatId, action: 'pause', reason: '测试暂停' })
+
+    // 1. 非 resume/rerun_verify 传 maxChildTasks 拒绝
+    await expect(
+      service.controlMission({ chatId: missionChatId, action: 'pause', maxChildTasks: 16 }),
+    ).rejects.toThrow(/仅允许在 resume 或 rerun_verify/)
+
+    // 2. Plan Task 扩容：缺 reason / 单次 > +4 / 缩容 均拒绝
+    await expect(
+      callSubtaskIpc(ipc.socketPath, ownerToken, 'control_mission', {
+        action: 'resume',
+        maxChildTasks: 14,
+      }),
+    ).rejects.toThrow(/必须提供非空 reason/)
+    await expect(
+      callSubtaskIpc(ipc.socketPath, ownerToken, 'control_mission', {
+        action: 'resume',
+        reason: '一次多扩',
+        maxChildTasks: 17, // current=12, +5 > +4
+      }),
+    ).rejects.toThrow(/不能超过 \+4.*escalate/)
+    await expect(
+      callSubtaskIpc(ipc.socketPath, ownerToken, 'control_mission', {
+        action: 'resume',
+        reason: '试图缩容',
+        maxChildTasks: 10,
+      }),
+    ).rejects.toThrow(/不允许缩容/)
+
+    // 3. Plan Task 合法小步扩容：12 -> 16 (<= +4) -> 20 (= baseline 12 + 8)，再扩至 21 超总上限引导 escalate
+    const step1 = (await callSubtaskIpc(ipc.socketPath, ownerToken, 'control_mission', {
+      action: 'resume',
+      reason: '补充修复与复验槽位',
+      maxChildTasks: 16,
+    })) as { ok: boolean }
+    expect(step1.ok).toBe(true)
+    const afterStep1 = await readMissionLedger(root, missionChatId)
+    expect(afterStep1?.budget.maxChildTasks).toBe(16)
+    const createdBefore = afterStep1!.budget.childTasksCreated
+
+    // 幂等 = current (16) 不报错且不改 childTasksCreated
+    const idemp = (await callSubtaskIpc(ipc.socketPath, ownerToken, 'control_mission', {
+      action: 'rerun_verify',
+      reason: '幂等核验',
+      maxChildTasks: 16,
+    })) as { ok: boolean }
+    expect(idemp.ok).toBe(true)
+    expect((await readMissionLedger(root, missionChatId))?.budget.maxChildTasks).toBe(16)
+
+    // 扩至上限 20 (12 + 8) 成功
+    const step2 = (await callSubtaskIpc(ipc.socketPath, ownerToken, 'control_mission', {
+      action: 'rerun_verify',
+      reason: '再补 4 槽重验',
+      maxChildTasks: 20,
+    })) as { ok: boolean }
+    expect(step2.ok).toBe(true)
+    const afterStep2 = await readMissionLedger(root, missionChatId)
+    expect(afterStep2?.budget.maxChildTasks).toBe(20)
+    expect(afterStep2!.budget.childTasksCreated).toBeGreaterThanOrEqual(createdBefore)
+
+    // 再扩至 21 超 Plan 上限 20 -> 拒绝并引导 escalate
+    await expect(
+      callSubtaskIpc(ipc.socketPath, ownerToken, 'control_mission', {
+        action: 'rerun_verify',
+        reason: '继续扩容',
+        maxChildTasks: 21,
+      }),
+    ).rejects.toThrow(/超出托管上限.*escalate/)
+
+    // 4. Web RPC & HostAgent user 轮可直扩至 64；HostAgent event 轮严禁扩容（即使搭配 pause）
+    const missionTools = buildMissionControlTools({
+      missions: {
+        getMission: (id: string) => service.getMission(id),
+        listMissions: (f?: Parameters<MissionService['listMissions']>[0]) => service.listMissions(f),
+        controlMission: (body: Parameters<MissionService['controlMission']>[0]) => service.controlMission(body),
+      },
+    } as never)
+    const ctrlTool = missionTools.find(t => t.name === 'control_mission')!
+
+    const eventBlocked = await ctrlTool.execute(
+      { chatId: missionChatId, action: 'pause', maxChildTasks: 30 },
+      { hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'event', signal: new AbortController().signal },
+    )
+    expect(eventBlocked.isError).toBe(true)
+    expect(eventBlocked.text).toContain('严禁扩容 maxChildTasks')
+
+    await service.controlMission({ chatId: missionChatId, action: 'pause', reason: '准备人工直扩' })
+    const userExpanded = await ctrlTool.execute(
+      { chatId: missionChatId, action: 'resume', maxChildTasks: 64, reason: '人工授权直扩至 64' },
+      { hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', signal: new AbortController().signal },
+    )
+    expect(userExpanded.isError).toBeUndefined()
+    expect((await readMissionLedger(root, missionChatId))?.budget.maxChildTasks).toBe(64)
   })
 })

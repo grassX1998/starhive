@@ -4,10 +4,11 @@ import {
   type BotDefinition,
   type BotUpsertInput,
 } from '@starhive/protocol'
-import { useCallback, useState, type Dispatch } from 'react'
+import { useCallback, useRef, useState, type Dispatch } from 'react'
 
 import type { ApiClient } from '../../api/client'
 import type { UiConnection } from '../../conn/UiConnection'
+import type { BotNotificationFocus } from '../../hooks/useAttentionNotifications'
 import { useBots } from '../../hooks/useBots'
 import type { AuthState } from '../../state/appState'
 import { writeActive } from '../../state/persistence'
@@ -21,6 +22,14 @@ export interface BotReturnTarget {
 export interface BotEditorModalState {
   open: boolean
   editing?: BotDefinition
+}
+
+export interface DesktopBotFocusIntent {
+  botId: string
+  focusReportSeq?: number
+  focusConfirmationId?: string
+  focusChatId?: string
+  focusNonce: number
 }
 
 export function useBotShellController(params: {
@@ -39,10 +48,24 @@ export function useBotShellController(params: {
   const botsState = useBots(params.api, params.auth, params.connection, params.connectionOpen)
   const [editor, setEditor] = useState<BotEditorModalState>({ open: false })
   const [returnToBot, setReturnToBot] = useState<BotReturnTarget | null>(null)
+  const [botFocusIntent, setBotFocusIntent] = useState<DesktopBotFocusIntent | null>(null)
+  const focusNonceRef = useRef(0)
 
   const activateBot = useCallback(
-    (botId: string) => {
+    (botId: string, focus?: BotNotificationFocus) => {
       setReturnToBot(null)
+      if (focus !== undefined) {
+        focusNonceRef.current += 1
+        setBotFocusIntent({
+          botId,
+          ...(focus.reportSeq !== undefined ? { focusReportSeq: focus.reportSeq } : {}),
+          ...(focus.confirmationId !== undefined ? { focusConfirmationId: focus.confirmationId } : {}),
+          ...(focus.chatId !== undefined ? { focusChatId: focus.chatId } : {}),
+          focusNonce: focusNonceRef.current,
+        })
+      } else {
+        setBotFocusIntent(null)
+      }
       params.wsDispatch({ type: 'activate-bot', botId })
       writeActive({ type: 'bot', botId })
     },
@@ -64,7 +87,7 @@ export function useBotShellController(params: {
   const handleSubmitBot = useCallback(
     async (input: BotUpsertInput) => {
       const saved = await botsState.upsertBot(input)
-      params.onToast(input.id !== undefined ? `已更新 Scenario Bot「${saved.name}」` : `已创建 Scenario Bot「${saved.name}」`)
+      params.onToast(input.id !== undefined ? `已更新场景助手「${saved.name}」` : `已创建场景助手「${saved.name}」`)
       params.wsDispatch({ type: 'activate-bot', botId: saved.id })
       writeActive({ type: 'bot', botId: saved.id })
     },
@@ -74,7 +97,7 @@ export function useBotShellController(params: {
   const handleArchiveBot = useCallback(
     async (botId: string) => {
       const archived = await botsState.archiveBot(botId)
-      params.onToast(`已归档 Scenario Bot「${archived.name}」`)
+      params.onToast(`已归档场景助手「${archived.name}」`)
       if (params.active?.type === 'bot' && params.active.botId === botId) {
         const starhive = botsState.bots.find(
           b => b.archived !== true && (b.id === STARHIVE_BOT_ID || b.kind === 'starhive'),
@@ -120,6 +143,7 @@ export function useBotShellController(params: {
     ...botsState,
     editor,
     returnToBot,
+    botFocusIntent,
     clearReturnToBot: () => setReturnToBot(null),
     activateBot,
     openCreateModal,

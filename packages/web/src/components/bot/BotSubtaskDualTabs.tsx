@@ -1,5 +1,6 @@
 import {
   DEFAULT_ENGINE,
+  resolveDefaultPlanMissionFace,
   type ChatSummary,
   type DeviceSummary,
   type HostAgentStateBoard,
@@ -24,11 +25,12 @@ function buildMinimalDigest(params: {
   chatId: string
   baseTask: HostAgentTaskDigest
   liveSummary?: ChatSummary
+  overrideDeviceId?: string
   isMission: boolean
   devices: readonly DeviceSummary[]
 }): HostAgentTaskDigest {
-  const { chatId, baseTask, liveSummary, isMission, devices } = params
-  const deviceId = baseTask.deviceId
+  const { chatId, baseTask, liveSummary, overrideDeviceId, isMission, devices } = params
+  const deviceId = overrideDeviceId ?? baseTask.deviceId
   const device = deviceId !== undefined ? devices.find(d => d.deviceId === deviceId) : undefined
   return {
     chatId,
@@ -51,11 +53,35 @@ function buildMinimalDigest(params: {
     ...(liveSummary?.managedMissionId !== undefined
       ? { managedMissionId: liveSummary.managedMissionId }
       : {}),
+    ...(liveSummary?.ownerPlanChatId !== undefined
+      ? { ownerPlanChatId: liveSummary.ownerPlanChatId }
+      : {}),
   }
 }
 
+/** 根据配对的 Plan↔Mission 实时状态计算弹窗智能默认落面。 */
+export function resolveBotModalDefaultFace(
+  pair: BotPlanMissionPair,
+  fallbackIsMission: boolean,
+): BotModalPlanMissionFace {
+  if (!pair.paired) return fallbackIsMission ? 'mission' : 'plan'
+  return resolveDefaultPlanMissionFace({
+    planBlocked: pair.planTask?.blockedKind !== undefined,
+    planPendingApprovals:
+      pair.planLiveSummary?.pendingApprovals ?? (pair.planTask?.blockedKind !== undefined ? 1 : 0),
+    missionPhase:
+      pair.missionLiveSummary?.missionProgress?.phase ??
+      pair.missionTask?.missionProgress?.phase,
+    failedStages:
+      pair.missionLiveSummary?.missionProgress?.failedStages ??
+      pair.missionTask?.missionProgress?.failedStages,
+  })
+}
+
 /**
- * 解析当前在 BotSubtaskModal 中打开的任务是否绑定了 Plan Task ↔ Mission 对。
+ * 解析当前在 BotSubtaskModal 中打开的任务是否绑定了 Plan Task ↔ Mission 对：
+ * 优先检索 `resolvedDeviceId`，兜底扫描全量 `chatsByDevice` 并利用 `ChatSummary.ownerPlanChatId`，
+ * 确保跨节点 Plan↔Mission 弹窗双 Tab 稳定配对。
  */
 export function resolveBotPlanMissionPair(params: {
   task: HostAgentTaskDigest
@@ -78,30 +104,51 @@ export function resolveBotPlanMissionPair(params: {
     devices = [],
   } = params
   const resolvedDeviceId = task.deviceId ?? defaultDeviceId
-  const deviceChats = chatsByDevice?.[resolvedDeviceId] ?? []
   const findDigest = (id: string): HostAgentTaskDigest | undefined =>
     subtaskList.find(t => t.chatId === id) ?? board?.activeTasks.find(t => t.chatId === id)
-  const findSummary = (id: string): ChatSummary | undefined =>
-    deviceChats.find(c => c.chatId === id)
+  const findSummaryAcrossDevices = (
+    predicate: (chat: ChatSummary, deviceId: string) => boolean,
+  ): { chat: ChatSummary; deviceId: string } | undefined => {
+    const preferredList = chatsByDevice?.[resolvedDeviceId]
+    if (preferredList !== undefined) {
+      const hit = preferredList.find(c => predicate(c, resolvedDeviceId))
+      if (hit !== undefined) return { chat: hit, deviceId: resolvedDeviceId }
+    }
+    if (chatsByDevice !== undefined) {
+      for (const [devId, list] of Object.entries(chatsByDevice)) {
+        if (devId === resolvedDeviceId) continue
+        const hit = list.find(c => predicate(c, devId))
+        if (hit !== undefined) return { chat: hit, deviceId: devId }
+      }
+    }
+    return undefined
+  }
+  const findSummaryById = (id: string) => findSummaryAcrossDevices(c => c.chatId === id)
 
   const taskIsMission = isMissionTask(task, liveSummary)
   if (taskIsMission) {
     const ownerPlanId =
       task.ownerPlanChatId ??
+      liveSummary?.ownerPlanChatId ??
       discoveredOwnerPlanChatId ??
       subtaskList.find(t => t.managedMissionId === task.chatId)?.chatId ??
       board?.activeTasks.find(t => t.managedMissionId === task.chatId)?.chatId ??
-      deviceChats.find(c => c.managedMissionId === task.chatId && c.archived !== true)?.chatId
+      findSummaryAcrossDevices(c => c.managedMissionId === task.chatId && c.archived !== true)?.chat.chatId
     if (ownerPlanId === undefined || ownerPlanId === task.chatId) {
       return { paired: false }
     }
-    const planLiveSummary = findSummary(ownerPlanId)
+    const planFound = findSummaryById(ownerPlanId)
+    if (planFound?.chat.archived === true) {
+      return { paired: false }
+    }
+    const planLiveSummary = planFound?.chat
     const planTask =
       findDigest(ownerPlanId) ??
       buildMinimalDigest({
         chatId: ownerPlanId,
         baseTask: task,
         ...(planLiveSummary !== undefined ? { liveSummary: planLiveSummary } : {}),
+        ...(planFound?.deviceId !== undefined ? { overrideDeviceId: planFound.deviceId } : {}),
         isMission: false,
         devices,
       })
@@ -118,11 +165,13 @@ export function resolveBotPlanMissionPair(params: {
     task.managedMissionId ??
     liveSummary?.managedMissionId ??
     subtaskList.find(t => t.ownerPlanChatId === task.chatId)?.chatId ??
-    board?.activeTasks.find(t => t.ownerPlanChatId === task.chatId)?.chatId
+    board?.activeTasks.find(t => t.ownerPlanChatId === task.chatId)?.chatId ??
+    findSummaryAcrossDevices(c => c.ownerPlanChatId === task.chatId && c.archived !== true)?.chat.chatId
   if (managedMissionId === undefined || managedMissionId === task.chatId) {
     return { paired: false }
   }
-  const missionLiveSummary = findSummary(managedMissionId)
+  const missionFound = findSummaryById(managedMissionId)
+  const missionLiveSummary = missionFound?.chat
   if (missionLiveSummary?.archived === true) {
     return { paired: false }
   }
@@ -132,6 +181,7 @@ export function resolveBotPlanMissionPair(params: {
       chatId: managedMissionId,
       baseTask: task,
       ...(missionLiveSummary !== undefined ? { liveSummary: missionLiveSummary } : {}),
+      ...(missionFound?.deviceId !== undefined ? { overrideDeviceId: missionFound.deviceId } : {}),
       isMission: true,
       devices,
     })

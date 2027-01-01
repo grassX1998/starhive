@@ -3,6 +3,10 @@
     position: fixed;
     z-index: var(--z-popover);
     min-width: 180px;
+    max-height: min(340px, calc(100dvh - 24px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    box-sizing: border-box;
     padding: 5px;
     background: var(--menu-bg);
     border: 1px solid var(--line-strong);

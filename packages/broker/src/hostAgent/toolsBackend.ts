@@ -1,6 +1,8 @@
 import {
+  DEFAULT_ENGINE,
   STARHIVE_BOT_ID,
   type BotKind,
+  type EngineName,
   type HostAgentScope,
   type HostAgentStreamEvent,
 } from '@starhive/protocol'
@@ -25,7 +27,6 @@ import {
   resolveAllowedProjectRoots,
 } from './projectAdmin.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
-import type { HostCronBridge } from './rpcDispatch.js'
 import {
   deleteSkillSourceAdmin,
   listSkillSourcesAdmin,
@@ -34,8 +35,9 @@ import {
 } from './skillSourcesAdmin.js'
 import type { HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
-import { dedupeTaskDetailDelivery } from '../shared/textSlice.js'
+import { dedupeTaskDetailDelivery, projectTaskDetailSlicePayload } from '../shared/textSlice.js'
 import type { HostTaskBridge } from './taskBridge.js'
+import { mergeTaskSourceTrust } from './taskBridgeHelpers.js'
 import type { HostToolsBackend } from './tools.js'
 import {
   applyRemoteTaskCopyBackend, createRemoteDeviceTaskBackend, getRemoteTaskDiffBackend,
@@ -63,7 +65,6 @@ export interface CreateToolsBackendDeps {
   getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
   onAgentConfigChanged?: (rev: number) => void
   onProjectRegistered?: (projectPath: string) => Promise<void> | void
-  getCronBridge: () => HostCronBridge | null
   emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
   onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
   onTaskArchived?: (chatId: string) => void
@@ -76,6 +77,7 @@ export interface CreateToolsBackendDeps {
     kind?: BotKind
     name: string
     hostDeviceId?: string
+    getDefaultEngine?: () => EngineName
   }
   getBotCollaboration?: () => HostBotCollaborationBridge | null
   getMissionService?: () => MissionService | null
@@ -83,7 +85,6 @@ export interface CreateToolsBackendDeps {
 }
 
 export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsBackend {
-  const cron = (): HostCronBridge | null => deps.getCronBridge()
   const isRemoteDevice = (deviceId?: string): deviceId is string =>
     deviceId !== undefined &&
     deviceId.length > 0 &&
@@ -100,8 +101,10 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
   const selfDeviceId = deps.remote?.selfDeviceId ?? deps.botContext?.hostDeviceId ?? 'local-self'
   const selfBotId = deps.botContext?.id ?? STARHIVE_BOT_ID
   const selfBotName = deps.botContext?.name ?? 'Starhive'
+  const getDefaultEngine = (): EngineName => deps.botContext?.getDefaultEngine?.() ?? DEFAULT_ENGINE
   const remoteHelperDeps = (): RemoteBackendHelperDeps => ({
     remote: deps.remote!, store: deps.store, confirmations: deps.confirmations, now: deps.now,
+    getDefaultEngine,
     ...(deps.botContext !== undefined ? { botContext: { id: deps.botContext.id, name: deps.botContext.name } } : {}),
     ...(deps.onTaskArchived !== undefined ? { onTaskArchived: deps.onTaskArchived } : {}),
     ...(deps.onTaskCreated !== undefined ? { onTaskCreated: deps.onTaskCreated } : {}),
@@ -110,6 +113,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
 
   return {
     listManagedProjects: () => deps.listManagedProjects().map(normalizeProjectPath),
+    getDefaultEngine,
     ...(deps.getMissionService !== undefined
       ? {
           missions: {
@@ -196,15 +200,27 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     },
     getTaskDetail: async (chatId, scope, deviceId, options) =>
       isRemoteDevice(deviceId)
-        ? dedupeTaskDetailDelivery(await deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId, options))
+        ? projectTaskDetailSlicePayload(
+            dedupeTaskDetailDelivery(await deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId, options)),
+            options,
+          )
         : deps.taskBridge.getTaskDetail(chatId, scope, options),
     createTask: async input => {
+      const resolvedEngine = input.engine ?? getDefaultEngine()
       if (isRemoteDevice(input.deviceId)) {
+        const remoteAttachments =
+          input.attachments !== undefined && input.attachments.length > 0
+            ? await deps.remote!.cluster.forwardAttachmentsToRemote(
+                input.deviceId,
+                input.attachments,
+                deps.homeDir !== undefined ? { home: deps.homeDir } : undefined,
+              )
+            : undefined
         const res = await deps.remote!.cluster.createRemoteTask(input.deviceId, {
           projectPath: input.projectPath,
           title: input.title,
           prompt: input.prompt,
-          ...(input.engine !== undefined ? { engine: input.engine } : {}),
+          engine: resolvedEngine,
           ...(input.model !== undefined ? { model: input.model } : {}),
           ...(input.branch !== undefined ? { branch: input.branch } : {}),
           ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
@@ -216,6 +232,8 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
           ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
           ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
+          ...(input.blueprintRef !== undefined ? { blueprintRef: input.blueprintRef } : {}),
+          ...(remoteAttachments !== undefined && remoteAttachments.length > 0 ? { attachments: remoteAttachments } : {}),
           callerHostId: deps.botContext?.id ?? DEVICE_HOST_ID,
           ...(deps.botContext !== undefined
             ? { callerBotId: deps.botContext.id, callerBotName: deps.botContext.name }
@@ -228,20 +246,25 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           chatId: res.chatId,
           projectPath: res.projectPath,
           title: input.title,
-          ...(input.engine !== undefined ? { engine: input.engine } : {}),
+          engine: resolvedEngine,
           relation: 'owner',
         })
         const out = { ...res, deviceId: input.deviceId, deviceHostname }
-        deps.onTaskCreated?.({ chatId: res.chatId, projectPath: res.projectPath, title: input.title, ...(input.engine ? { engine: input.engine } : {}), deviceId: input.deviceId, deviceHostname })
+        deps.onTaskCreated?.({ chatId: res.chatId, projectPath: res.projectPath, title: input.title, engine: resolvedEngine, deviceId: input.deviceId, deviceHostname })
         return out
       }
       const safeInput = { ...input }
       delete (safeInput as { delegation?: unknown }).delegation
-      const localRes = await deps.taskBridge.createTask({
-        ...safeInput,
+      const mergedTrust = mergeTaskSourceTrust({
         ...(deps.delegationContext !== undefined ? { delegation: deps.delegationContext } : {}),
       })
-      deps.onTaskCreated?.({ chatId: localRes.chatId, projectPath: localRes.projectPath, title: input.title, ...(input.engine ? { engine: input.engine } : {}), deviceId: selfDeviceId })
+      const localRes = await deps.taskBridge.createTask({
+        ...safeInput,
+        ...mergedTrust,
+        engine: resolvedEngine,
+        ...(deps.delegationContext !== undefined ? { delegation: deps.delegationContext } : {}),
+      })
+      deps.onTaskCreated?.({ chatId: localRes.chatId, projectPath: localRes.projectPath, title: input.title, engine: resolvedEngine, deviceId: selfDeviceId })
       return localRes
     },
     mergeTaskLocal: async input => {
@@ -280,14 +303,25 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         throw new Error('暂不支持跨设备签发 authorizeMissionStart 授权令牌')
       }
       const res = isRemoteDevice(input.deviceId)
-        ? await deps.remote!.cluster.sendToRemoteTask(input.deviceId, {
-            chatId: input.chatId,
-            text: input.text,
-            ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
-            ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
-            ...(input.notifyOn !== undefined ? { notifyOn: input.notifyOn } : {}),
-            ...(input.origin !== undefined ? { origin: input.origin } : {}),
-          })
+        ? await (async () => {
+            const remoteAttachments =
+              input.attachments !== undefined && input.attachments.length > 0
+                ? await deps.remote!.cluster.forwardAttachmentsToRemote(
+                    input.deviceId!,
+                    input.attachments,
+                    deps.homeDir !== undefined ? { home: deps.homeDir } : undefined,
+                  )
+                : undefined
+            return deps.remote!.cluster.sendToRemoteTask(input.deviceId!, {
+              chatId: input.chatId,
+              text: input.text,
+              ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
+              ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
+              ...(input.notifyOn !== undefined ? { notifyOn: input.notifyOn } : {}),
+              ...(input.origin !== undefined ? { origin: input.origin } : {}),
+              ...(remoteAttachments !== undefined && remoteAttachments.length > 0 ? { attachments: remoteAttachments } : {}),
+            })
+          })()
         : await deps.taskBridge.sendToTask({
             ...input,
             ...(input.authorizeMissionStart === true ? { issuedByBotId: selfBotId } : {}),
@@ -313,6 +347,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           ...(input.branch !== undefined ? { branch: input.branch } : {}),
           ...(input.fetchRemote !== undefined ? { fetchRemote: input.fetchRemote } : {}),
           ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
+          ...(input.notifyOn !== undefined ? { notifyOn: input.notifyOn } : {}),
           ...(carry !== undefined ? { carryUncommitted: carry } : {}),
           ...(input.handoffNotes !== undefined ? { handoffNotes: input.handoffNotes } : {}),
           ...(input.message !== undefined ? { message: input.message } : {}),
@@ -440,6 +475,32 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       }
       return res
     },
+    pauseTaskDelivery: async input => {
+      if (isRemoteDevice(input.deviceId)) {
+        return {
+          ok: false,
+          paused: false,
+          chatId: input.chatId,
+          code: 'unavailable',
+          message: '暂不支持跨设备暂停 PR 交付托管，请在本机节点操作',
+        }
+      }
+      const res = await deps.taskBridge.pauseTaskDelivery({
+        chatId: input.chatId,
+        scope: input.scope,
+        ...(input.reason !== undefined ? { reason: input.reason } : {}),
+      })
+      if (res.ok && res.paused) {
+        deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
+          at: deps.now().toISOString(),
+          kind: 'task',
+          refId: input.chatId,
+          line: `已暂停任务 ${input.chatId} 的 PR 交付托管${input.reason ? `（原因：${input.reason}）` : ''}`,
+          ...(res.projectPath !== undefined ? { projectPath: res.projectPath } : {}),
+        })
+      }
+      return res
+    },
     setTaskConfirmationState: input =>
       applyTaskConfirmationState(
         {
@@ -455,14 +516,6 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         },
         input,
       ),
-    listCrons: (_scope, projectPath) => {
-      const bridge = cron()
-      if (bridge === null) return { jobs: [], recentRuns: [] }
-      if (projectPath !== undefined) {
-        return bridge.list({ kind: 'project', projectPath: normalizeProjectPath(projectPath) })
-      }
-      return bridge.list(DEVICE_HOST_SCOPE)
-    },
     ...(deps.getFlowToolsContext !== undefined
       ? {
           canManageCrossBotFlows: () => {
@@ -537,14 +590,22 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     },
     createDeviceTask: async input => {
       if (isRemoteDevice(input.deviceId)) {
-        return createRemoteDeviceTaskBackend(remoteHelperDeps(), input.deviceId, input)
+        return createRemoteDeviceTaskBackend(remoteHelperDeps(), input.deviceId, {
+          ...input,
+          ...(deps.homeDir !== undefined ? { homeDir: deps.homeDir } : {}),
+        })
       }
       const workspacePath = await ensureDeviceWorkspace(deps.brokerRoot, deps.getGit?.())
+      const mergedTrust = mergeTaskSourceTrust({
+        ...(deps.delegationContext !== undefined ? { delegation: deps.delegationContext } : {}),
+      })
       const created = await deps.taskBridge.createTask({
         projectPath: workspacePath, title: input.title, prompt: input.prompt,
         taskIntent: input.taskIntent ?? 'ops', workspaceMode: input.workspaceMode ?? 'inplace', allowSharedInplace: input.allowSharedInplace ?? true,
         ...(input.engine !== undefined ? { engine: input.engine } : {}), ...(input.model !== undefined ? { model: input.model } : {}),
         ...(input.branch !== undefined ? { branch: input.branch } : {}), ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
+        ...(input.attachments !== undefined && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
+        ...mergedTrust,
         ...(deps.delegationContext !== undefined ? { delegation: deps.delegationContext } : {}),
       })
       deps.onTaskCreated?.({ chatId: created.chatId, projectPath: created.projectPath, title: input.title, ...(input.engine ? { engine: input.engine } : {}), deviceId: selfDeviceId })

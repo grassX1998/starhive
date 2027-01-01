@@ -1,4 +1,8 @@
-import type { MissionStage, MissionVerificationPolicy } from '@starhive/protocol'
+import type {
+  MissionAcceptanceCriterion,
+  MissionStage,
+  MissionVerificationPolicy,
+} from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
 import styles from './MissionBoard.module.css'
@@ -10,6 +14,7 @@ import {
 export interface MissionCompletionBannerProps {
   stages: readonly MissionStage[]
   verificationPolicy?: MissionVerificationPolicy
+  acceptanceCriteria?: readonly MissionAcceptanceCriterion[]
   disabled?: boolean
   archiving?: boolean
   onAcceptArchive?: () => void
@@ -19,14 +24,22 @@ export interface MissionCompletionBannerProps {
 export function MissionCompletionBanner({
   stages,
   verificationPolicy,
+  acceptanceCriteria,
   disabled = false,
   archiving = false,
   onAcceptArchive,
 }: MissionCompletionBannerProps): ReactNode {
   const summary = collectMissionDeliverySummary(stages)
-  const verifySummary = collectMissionVerifySummary(stages, verificationPolicy)
+  const verifySummary = collectMissionVerifySummary(stages, verificationPolicy, acceptanceCriteria)
   const isVerifiedPass = verifySummary.status === 'verified_pass' && summary.skippedCount === 0
   const isSkippedVerify = verifySummary.status === 'skipped'
+  const rtm = verifySummary.rtm
+  const rtmBadgeText =
+    rtm !== undefined && rtm.total > 0
+      ? rtm.waived > 0
+        ? `RTM ${rtm.met}/${rtm.total} · ${rtm.waived} 豁免`
+        : `RTM ${rtm.met}/${rtm.total}`
+      : null
 
   const title = isVerifiedPass
     ? '已完成 · 验收通过'
@@ -34,10 +47,20 @@ export function MissionCompletionBanner({
       ? '已完成 · 豁免验收'
       : '已完成 · 待验收'
 
+  const nonBlockingParts = [
+    ...(verifySummary.p2Count > 0 ? [`P2=${verifySummary.p2Count}`] : []),
+    ...(verifySummary.p3Count > 0 ? [`P3=${verifySummary.p3Count}`] : []),
+    ...(verifySummary.infoCount > 0 ? [`info=${verifySummary.infoCount}`] : []),
+  ]
+  const nonBlockingNote =
+    verifySummary.nonBlockingCount === 0
+      ? ''
+      : verifySummary.p3Count === 0 && verifySummary.infoCount === 0
+        ? `（含 ${verifySummary.p2Count} 条 P2 非阻断建议）`
+        : `（含 ${verifySummary.nonBlockingCount} 条非阻断建议：${nonBlockingParts.join(' · ')}）`
+
   const subtitle = isVerifiedPass
-    ? `${verifySummary.summary ?? '自动测试验收已通过'}${
-        verifySummary.p2Count > 0 ? `（含 ${verifySummary.p2Count} 条 P2 非阻断建议）` : ''
-      }`
+    ? `${verifySummary.summary ?? '自动测试验收已通过'}${nonBlockingNote}`
     : isSkippedVerify
       ? `豁免原因：${verifySummary.skipReason ?? '已声明跳过自动验收'}，请人工验收后归档`
       : summary.skippedCount > 0
@@ -68,6 +91,14 @@ export function MissionCompletionBanner({
               data-testid="mission-completion-verify-badge"
             >
               豁免验收
+            </span>
+          ) : null}
+          {isVerifiedPass && rtmBadgeText !== null ? (
+            <span
+              className={styles.verifyRtmBadge}
+              data-testid="mission-completion-rtm-badge"
+            >
+              {rtmBadgeText}
             </span>
           ) : null}
           <span className={styles.completionSubtitle}>{subtitle}</span>

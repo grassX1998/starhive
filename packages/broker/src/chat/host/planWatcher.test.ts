@@ -95,9 +95,9 @@ describe('extractInlinePlanToolPayload & materializeInlinePlanDoc', () => {
     expect(
       extractInlinePlanToolPayload(
         'ExitPlanMode',
-        JSON.stringify({ plan: '# Plan', filePath: '/tmp/claude-plan.md' }),
+        JSON.stringify({ plan: '# Plan', filePath: '/tmp/agent-plan.md' }),
       ),
-    ).toEqual({ plan: '# Plan', filePath: '/tmp/claude-plan.md' })
+    ).toEqual({ plan: '# Plan', filePath: '/tmp/agent-plan.md' })
 
     expect(extractInlinePlanToolPayload('read_file', JSON.stringify({ plan: '# Ignored' }))).toBeNull()
   })
@@ -137,7 +137,7 @@ describe('SessionPlanWatcher', () => {
 
     const watcher = new SessionPlanWatcher({
       planDir,
-      getEngine: () => 'opencode',
+      getEngine: () => 'codex',
       getResumeId: () => undefined,
       getPlanFiles: () => [],
       onState: state => {
@@ -229,47 +229,6 @@ describe('SessionPlanWatcher', () => {
         { text: '原生已完成', status: 'completed' },
         { text: '原生待办', status: 'pending' },
       ])
-    } finally {
-      watcher.close()
-    }
-  })
-
-  it('Claude 原生 planFiles 可被跟踪并标记为 native', async () => {
-    const root = await makeTempDir()
-    const claudePlansDir = join(root, 'claude-plans')
-    const planDir = join(root, 'plan')
-    await mkdir(claudePlansDir, { recursive: true })
-    const claudePlanFile = join(claudePlansDir, 'sunny-breeze.md')
-    await writeFile(claudePlanFile, '# Claude Plan\n\n## 步骤一\n- [ ] 改文件\n', 'utf8')
-
-    let trackedFiles: string[] = []
-    const states: ChatPlanState[] = []
-    const watcher = new SessionPlanWatcher({
-      planDir,
-      getEngine: () => 'claude',
-      getResumeId: () => 'session-1',
-      getPlanFiles: () => trackedFiles,
-      onState: state => {
-        states.push(state)
-      },
-      debounceMs: 20,
-    })
-
-    try {
-      await watcher.start()
-      expect(states).toHaveLength(0)
-
-      trackedFiles = [claudePlanFile]
-      await watcher.scanNow()
-      expect(states).toHaveLength(1)
-      expect(states[0]?.docs[0]).toMatchObject({
-        path: claudePlanFile,
-        name: 'sunny-breeze.md',
-        title: 'Claude Plan',
-        source: 'native',
-        steps: ['步骤一'],
-      })
-      expect(states[0]?.tasks).toEqual([{ text: '改文件', status: 'pending' }])
     } finally {
       watcher.close()
     }
