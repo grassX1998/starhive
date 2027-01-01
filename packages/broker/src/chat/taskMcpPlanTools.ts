@@ -221,7 +221,7 @@ export const PLAN_MISSION_TOOLS = [
   {
     name: 'control_mission',
     description:
-      '受控监护绑定 Mission（仅 plan 意图可用；支持 pause / resume[paused] / skip_stage[paused] / rerun_verify / escalate；禁 start/cancel）。',
+      '受控监护绑定 Mission（仅 plan 意图可用；支持 pause / resume[paused] / skip_stage[paused] / rerun_verify / escalate；禁 start/cancel；resume/rerun_verify 支持有界扩容 maxChildTasks）。',
     inputSchema: {
       type: 'object',
       required: ['action'],
@@ -232,9 +232,14 @@ export const PLAN_MISSION_TOOLS = [
           enum: ['pause', 'resume', 'skip_stage', 'rerun_verify', 'escalate'],
           description: '受控动作',
         },
-        reason: { type: 'string', description: '操作原因（escalate 必填）' },
+        reason: { type: 'string', description: '操作原因（escalate 与扩容 maxChildTasks 时必填）' },
         stageId: { type: 'string', description: 'skip_stage 必填；resume/escalate 可选' },
         retryFailedStages: { type: 'boolean', description: 'resume 时是否重试失败阶段（默认 true）' },
+        maxChildTasks: {
+          type: 'number',
+          description:
+            '仅 resume/rerun_verify 可用，单调小步扩容子任务预算上限（必填 reason，单次 ≤ +4，总上限 ≤ min(64, 动态基线+8)，超限请改用 escalate）',
+        },
         recommendation: { type: 'string', description: 'escalate 附带建议方案' },
       },
       additionalProperties: false,

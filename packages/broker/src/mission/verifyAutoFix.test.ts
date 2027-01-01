@@ -822,4 +822,169 @@ describe('MissionRunner Strategy B opt-in auto-fix integration', () => {
       expect(plan.reason).toContain('反循环保护')
     }
   })
+
+  it('repairs __verify__ format_error in-place once (without creating new child task), succeeds on fixed JSON, and fails closed on 2nd failure or send error', async () => {
+    const root = makeTempRoot()
+    const missionId = 'mission-verdict-repair-ok'
+    await writeMissionLedger(
+      root,
+      missionId,
+      createInitialMissionLedger({
+        goal: '验证同子任务 1 轮轻量 JSON 纠偏',
+        acceptanceCriteria: [
+          { id: 'AC-1', summary: '单测全绿', ownerStageId: 's1', verifyKind: 'unit', mandatory: true },
+          { id: 'AC-2', summary: '文档同步', ownerStageId: 's1', verifyKind: 'unit', mandatory: true },
+        ],
+        stages: [
+          { id: 's1', title: '实施阶段', prompt: '实现功能', projectPath: '/repo/starhive' },
+          {
+            id: MISSION_VERIFY_STAGE_ID,
+            kind: 'verify',
+            title: '自动测试验收',
+            prompt: '验收',
+            projectPath: '/repo/starhive',
+            dependsOn: ['s1'],
+            advanceOn: 'completed',
+          },
+        ],
+        nowIso: NOW,
+      }),
+    )
+
+    const details = new Map<string, Record<string, unknown>>()
+    const sentRepairs: Array<{ chatId: string; text: string; clientMessageId: string }> = []
+    let seq = 0
+    const runner = new MissionRunner({
+      brokerRoot: root,
+      createStageTask: async () => {
+        seq += 1
+        return { chatId: `vr-task-${seq}`, branch: `task/vr${seq}` }
+      },
+      getTaskDetail: async chatId => details.get(chatId) ?? null,
+      sendToStageTask: async req => {
+        sentRepairs.push({ chatId: req.chatId, text: req.text, clientMessageId: req.clientMessageId })
+      },
+      inspectProject: async () => ({ vcsKind: 'git-remote' as const }),
+      now: () => new Date(NOW),
+    })
+
+    await runner.startMission(missionId)
+    details.set('vr-task-1', { remoteStatus: { pr: { number: 801, state: 'merged' } } })
+    await runner.onTaskSignal({ chatId: 'vr-task-1', event: 'pr_merged' })
+    expect(seq).toBe(2)
+
+    // 首次验收输出：pass + 零缺陷但漏填 AC-2 -> 命中 format_error，同子任务发送 1 轮轻量纠偏
+    details.set('vr-task-2', {
+      turnState: 'idle',
+      lastAssistantText: makeVerdictMarkdown({
+        verdict: 'pass',
+        tier: 'L2',
+        summary: '全部检查通过',
+        checks: [{ name: 'pnpm verify', status: 'pass', evidence: 'ok' }],
+        criteriaResults: [{ id: 'AC-1', status: 'met', evidence: 'ok' }],
+        findings: [{ severity: 'P3', title: '小建议', detail: '可精简变量名' }],
+      }),
+    })
+    await runner.onTaskSignal({ chatId: 'vr-task-2', event: 'completed' })
+
+    expect(sentRepairs).toHaveLength(1)
+    expect(sentRepairs[0]!.chatId).toBe('vr-task-2')
+    expect(sentRepairs[0]!.clientMessageId).toMatch(/^mission-verdict-repair-/)
+    expect(sentRepairs[0]!.text).toContain('AC-2')
+    expect(sentRepairs[0]!.text).toContain('严禁重跑单测')
+    expect(seq).toBe(2) // 未新建子任务
+
+    const repairingLedger = await readMissionLedger(root, missionId)
+    expect(repairingLedger?.phase).toBe('running')
+    expect(repairingLedger?.budget.childTasksCreated).toBe(2)
+    expect(repairingLedger?.stages?.find(s => s.id === MISSION_VERIFY_STAGE_ID)?.status).toBe('running')
+    expect(repairingLedger?.stages?.find(s => s.id === MISSION_VERIFY_STAGE_ID)?.verdictRepairAttempts).toBe(1)
+    expect(runner.isStageTask('vr-task-2')).toBe(true)
+
+    // 同子任务补齐 AC-2 后完成 -> 直接推进 Mission completed
+    details.set('vr-task-2', {
+      turnState: 'idle',
+      lastAssistantText: makeVerdictMarkdown({
+        verdict: 'pass',
+        tier: 'L2',
+        summary: '全部检查通过',
+        checks: [{ name: 'pnpm verify', status: 'pass', evidence: 'ok' }],
+        criteriaResults: [
+          { id: 'AC-1', status: 'met', evidence: 'ok' },
+          { id: 'AC-2', status: 'met', evidence: 'doc synced' },
+        ],
+        findings: [
+          { severity: 'P3', title: '小建议', detail: '可精简变量名' },
+          { severity: 'info', title: '耗时说明', detail: '8s' },
+        ],
+      }),
+    })
+    await runner.onTaskSignal({ chatId: 'vr-task-2', event: 'completed' })
+
+    const doneLedger = await readMissionLedger(root, missionId)
+    expect(doneLedger?.phase).toBe('completed')
+    expect(doneLedger?.finalSummary?.deliverables.join('\n')).toContain('P3=1/info=1')
+
+    // 二次失败不再重试 + 真实 verdict_fail 严禁走纠偏 + sendToStageTask 异常回落暂停
+    const missionFailId = 'mission-verdict-repair-cap'
+    await writeMissionLedger(
+      root,
+      missionFailId,
+      createInitialMissionLedger({
+        goal: '验证纠偏上限与异常回落',
+        stages: [
+          { id: 's1', title: '实施', prompt: 'p', projectPath: '/repo/starhive', advanceOn: 'completed' },
+          {
+            id: MISSION_VERIFY_STAGE_ID,
+            kind: 'verify',
+            title: '验收',
+            prompt: 'v',
+            projectPath: '/repo/starhive',
+            dependsOn: ['s1'],
+            advanceOn: 'completed',
+          },
+        ],
+        nowIso: NOW,
+      }),
+    )
+    const capSent: string[] = []
+    let failSend = false
+    const capDetails = new Map<string, Record<string, unknown>>()
+    let capSeq = 0
+    const capRunner = new MissionRunner({
+      brokerRoot: root,
+      createStageTask: async () => ({ chatId: `cap-task-${++capSeq}` }),
+      getTaskDetail: async id => capDetails.get(id) ?? null,
+      sendToStageTask: async req => {
+        if (failSend) throw new Error('session closed')
+        capSent.push(req.chatId)
+      },
+      inspectProject: async () => ({ vcsKind: 'non-git' as const }),
+      now: () => new Date(NOW),
+    })
+    await capRunner.startMission(missionFailId)
+    capDetails.set('cap-task-1', { turnState: 'idle', lastAssistantText: 'done' })
+    await capRunner.onTaskSignal({ chatId: 'cap-task-1', event: 'completed' })
+    // 1st bad output -> triggers 1 repair
+    capDetails.set('cap-task-2', { turnState: 'idle', lastAssistantText: 'no fence at all' })
+    await capRunner.onTaskSignal({ chatId: 'cap-task-2', event: 'completed' })
+    expect(capSent).toEqual(['cap-task-2'])
+    // 2nd bad output -> hits cap -> Fail-Closed pause (still bound in taskToStage for inspection)
+    await capRunner.onTaskSignal({ chatId: 'cap-task-2', event: 'completed' })
+    expect(capSent).toEqual(['cap-task-2'])
+    const capPaused = await readMissionLedger(root, missionFailId)
+    expect(capPaused?.phase).toBe('paused')
+    expect(capRunner.isStageTask('cap-task-2')).toBe(true)
+
+    // resume resets stage & clears verdictRepairAttempts; next send error falls back to Fail-Closed pause
+    failSend = true
+    await capRunner.resumeMission(missionFailId)
+    const resetLedger = await readMissionLedger(root, missionFailId)
+    expect(resetLedger?.stages?.find(s => s.id === MISSION_VERIFY_STAGE_ID)?.verdictRepairAttempts).toBeUndefined()
+    capDetails.set('cap-task-3', { turnState: 'idle', lastAssistantText: '```starhive-verify-verdict\n{bad\n```' })
+    await capRunner.onTaskSignal({ chatId: 'cap-task-3', event: 'completed' })
+    const sendErrPaused = await readMissionLedger(root, missionFailId)
+    expect(sendErrPaused?.phase).toBe('paused')
+    expect(sendErrPaused?.pausedReason).toContain('纠偏发送失败')
+  })
 })

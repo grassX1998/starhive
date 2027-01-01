@@ -721,4 +721,71 @@ describe('wireBroker 跨工作区派发与 bot_ui Fail-Closed 校验广播', () 
     expect(mission?.triggers?.map(t => t.id)).toContain('trg-wake-1')
     runner.stop()
   })
+
+  it('wires sendToStageTask to chat.send(delivery=queue) for __verify__ 1-round verdict JSON repair and passes chatSendV3BodySchema', async () => {
+    const root = await makeRoot()
+    const missionId = 'missrepair01'
+    const verifyChatId = 'verrepair001'
+    await ensureChatDir(root, missionId)
+    await ensureChatDir(root, verifyChatId)
+    await writeChatMeta(root, makeMeta(missionId, { taskKind: 'orchestrator' }))
+    await writeChatMeta(root, makeMeta(verifyChatId, { taskIntent: 'explore', recyclePolicy: 'on_stage_done' }))
+    await appendChatEvent(root, verifyChatId, 1, {
+      type: 'message',
+      message: { id: 'm1', role: 'assistant', text: '所有检查通过但忘了输出围栏块', at: NOW },
+    })
+    await appendChatEvent(root, verifyChatId, 2, { type: 'turn_state', state: 'idle' })
+    await writeMissionLedger(
+      root,
+      missionId,
+      makeLedger({
+        phase: 'running',
+        stages: [
+          {
+            id: '__verify__',
+            kind: 'verify',
+            title: '自动验收',
+            prompt: '验收',
+            projectPath: '/repo/demo',
+            dependsOn: [],
+            status: 'running',
+            advanceOn: 'completed',
+            chatId: verifyChatId,
+            failureCount: 0,
+            updatedAt: NOW,
+          },
+        ],
+      }),
+    )
+
+    const dispatched: Array<{ op: string; body: Record<string, unknown> }> = []
+    const fakeChat = {
+      dispatch: vi.fn(async (op: string, body: Record<string, unknown>) => {
+        dispatched.push({ op, body })
+        return {}
+      }),
+      invalidateChatSummary: vi.fn(),
+    }
+    const runner = createBrokerMissionRunner({
+      brokerRoot: root,
+      getChat: () => fakeChat as never,
+      getGit: () => null,
+      getBotManager: () => null,
+      logger: silentLogger,
+    })
+
+    await runner.recoverOnStart()
+    const sendCalls = dispatched.filter(d => d.op === 'chat.send')
+    expect(sendCalls).toHaveLength(1)
+    const body = sendCalls[0]!.body
+    expect(body.chatId).toBe(verifyChatId)
+    expect(body.delivery).toBe('queue')
+    expect(String(body.clientMessageId)).toMatch(/^mission-verdict-repair-/)
+    expect(chatSendV3BodySchema.safeParse(body).success).toBe(true)
+    expect(chatSendAnyBodySchema.safeParse(body).success).toBe(true)
+    const updated = await readMissionLedger(root, missionId)
+    expect(updated?.stages?.[0]?.verdictRepairAttempts).toBe(1)
+    expect(updated?.stages?.[0]?.status).toBe('running')
+    runner.stop()
+  })
 })

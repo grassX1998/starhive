@@ -400,6 +400,7 @@ export function isFullyCompletedMissionLedger(
 
 const INTERNAL_SYSTEM_CLIENT_MSG_PREFIXES = [
   'mission-notice-',
+  'mission-verdict-repair-',
   'autopilot-',
   'trigger-',
   'intent-',

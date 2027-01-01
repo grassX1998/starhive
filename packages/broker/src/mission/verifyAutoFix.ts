@@ -1,4 +1,5 @@
 import {
+  isBlockingVerifyFindingSeverity,
   isMissionStageSatisfied,
   MAX_MISSION_STAGES,
   type MissionLedger,
@@ -46,7 +47,7 @@ function buildFixStagePrompt(input: {
   isGitLocal: boolean
 }): string {
   const { ledger, verifyResult, round, maxRounds, isNonGit, isGitLocal } = input
-  const blocking = verifyResult.findings.filter(f => f.severity === 'P0' || f.severity === 'P1')
+  const blocking = verifyResult.findings.filter(f => isBlockingVerifyFindingSeverity(f.severity))
   const unmetCriteria = (verifyResult.criteriaResults ?? []).filter(c => c.status === 'unmet')
   const acById = new Map((ledger.acceptanceCriteria ?? []).map(ac => [ac.id, ac]))
   const failedChecks = verifyResult.checks.filter(c => c.status === 'fail')
@@ -175,7 +176,7 @@ export function planVerifyAutoFix(input: {
   if (verifyResult === undefined) {
     return { action: 'pause', reason: failReason }
   }
-  const blocking = verifyResult.findings.filter(f => f.severity === 'P0' || f.severity === 'P1')
+  const blocking = verifyResult.findings.filter(f => isBlockingVerifyFindingSeverity(f.severity))
   const unmetCriteria = (verifyResult.criteriaResults ?? []).filter(c => c.status === 'unmet')
   if (blocking.length === 0 && unmetCriteria.length === 0) {
     return { action: 'pause', reason: failReason }

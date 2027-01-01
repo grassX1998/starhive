@@ -421,4 +421,93 @@ describe('Mission verification UI (stage node, drawer verdict & completion banne
       screen.getByTestId('mission-drawer-verify-rtm-mandatory-warn-AC-3').textContent,
     ).toContain('必达项禁自动豁免')
   })
+
+  it('sorts and renders P0/P1/P2/P3/info findings in drawer and summarizes P3/info non-blocking notes in completion banner', () => {
+    const stages = [
+      makeStage('s1', 'Stage 1', [], { artifacts: { prNumber: 520, prState: 'MERGED' } }),
+      makeStage(MISSION_VERIFY_STAGE_ID, '自动测试与方案验收', ['s1'], {
+        kind: 'verify',
+        status: 'completed',
+        advanceOn: 'completed',
+        artifacts: {
+          verifyResult: {
+            verdict: 'pass',
+            tier: 'L2',
+            summary: '全量通过，含多级非阻断建议',
+            checks: [{ name: 'pnpm verify', status: 'pass', evidence: 'ok' }],
+            findings: [
+              { severity: 'info', title: '运行耗时', detail: '单测总耗时 9s' },
+              { severity: 'P3', title: '微调注释', detail: '可选优化注释表述' },
+              { severity: 'P2', title: '抽离公共常量', detail: '建议后续抽离' },
+            ],
+          },
+        },
+      }),
+    ]
+
+    render(
+      <MissionBoard
+        connection={null}
+        connectionOpen={true}
+        deviceOnline={true}
+        deviceId="dev-1"
+        chatId="mission-verify-p3-info"
+        initialData={makeBoardData(stages)}
+      />,
+    )
+
+    const banner = screen.getByTestId('mission-completion-banner')
+    expect(banner.textContent).toContain('含 3 条非阻断建议：P2=1 · P3=1 · info=1')
+
+    fireEvent.click(screen.getByTestId(`mission-stage-${MISSION_VERIFY_STAGE_ID}`))
+    const counts = screen.getByTestId('mission-drawer-verify-findings-counts')
+    expect(counts.textContent).toBe('P0=0 · P1=0 · P2=1 · P3=1 · info=1')
+    const items = Array.from(
+      screen.getByTestId('mission-drawer-verify-findings').querySelectorAll('li'),
+    )
+    expect(items.map(el => el.getAttribute('data-severity'))).toEqual(['P2', 'P3', 'info'])
+
+    // 同时覆盖包含全 5 级（P0/P1/P2/P3/info）的倒序输入排序
+    cleanup()
+    const failStages = [
+      makeStage('s1', 'Stage 1', []),
+      makeStage(MISSION_VERIFY_STAGE_ID, '验收', ['s1'], {
+        kind: 'verify',
+        status: 'failed',
+        advanceOn: 'completed',
+        artifacts: {
+          verifyResult: {
+            verdict: 'fail',
+            tier: 'L3',
+            summary: '覆盖 5 级排序',
+            checks: [{ name: 'test', status: 'fail' }],
+            findings: [
+              { severity: 'info', title: 'i', detail: 'd' },
+              { severity: 'P3', title: 'p3', detail: 'd' },
+              { severity: 'P1', title: 'p1', detail: 'd' },
+              { severity: 'P2', title: 'p2', detail: 'd' },
+              { severity: 'P0', title: 'p0', detail: 'd' },
+            ],
+          },
+        },
+      }),
+    ]
+    render(
+      <MissionBoard
+        connection={null}
+        connectionOpen={false}
+        deviceOnline={false}
+        deviceId="dev-1"
+        chatId="mission-verify-5-levels"
+        initialData={makeBoardData(failStages, { phase: 'paused' })}
+      />,
+    )
+    const allFive = Array.from(
+      screen.getByTestId('mission-drawer-verify-findings').querySelectorAll('li'),
+    )
+    expect(allFive.map(el => el.getAttribute('data-severity'))).toEqual(['P0', 'P1', 'P2', 'P3', 'info'])
+    expect(screen.getByTestId('mission-drawer-verify-findings-counts').textContent).toBe(
+      'P0=1 · P1=1 · P2=1 · P3=1 · info=1',
+    )
+  })
 })

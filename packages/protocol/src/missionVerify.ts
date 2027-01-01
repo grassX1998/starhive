@@ -59,9 +59,31 @@ export const missionVerifyCheckSchema = z
 
 export type MissionVerifyCheck = z.infer<typeof missionVerifyCheckSchema>
 
+export const MISSION_VERIFY_FINDING_SEVERITIES = ['P0', 'P1', 'P2', 'P3', 'info'] as const
+
+export type MissionVerifyFindingSeverity = (typeof MISSION_VERIFY_FINDING_SEVERITIES)[number]
+
+/** 单一真相源：仅 P0 / P1 阻断 PASS 与触发 verify-fix-*，P2 / P3 / info 均为非阻断建议。 */
+export function isBlockingVerifyFindingSeverity(severity: MissionVerifyFindingSeverity): boolean {
+  return severity === 'P0' || severity === 'P1'
+}
+
+function normalizeVerifyFindingSeverity(raw: unknown): unknown {
+  if (typeof raw !== 'string') return raw
+  const trimmed = raw.trim()
+  if (/^p[0-3]$/i.test(trimmed)) return trimmed.toUpperCase()
+  if (trimmed.toLowerCase() === 'info') return 'info'
+  return trimmed
+}
+
+export const missionVerifyFindingSeveritySchema = z.preprocess(
+  normalizeVerifyFindingSeverity,
+  z.enum(MISSION_VERIFY_FINDING_SEVERITIES),
+)
+
 export const missionVerifyFindingSchema = z
   .object({
-    severity: z.enum(['P0', 'P1', 'P2']),
+    severity: missionVerifyFindingSeveritySchema,
     title: nonEmptyStringSchema.max(300),
     detail: z.string().min(1).max(2000),
     file: z.string().max(512).optional(),

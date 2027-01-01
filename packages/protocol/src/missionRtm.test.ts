@@ -2,18 +2,23 @@ import { describe, expect, it } from 'vitest'
 
 import {
   DEFAULT_TIME_GATE_PROMPT,
+  isBlockingVerifyFindingSeverity,
   MAX_MISSION_ACCEPTANCE_CRITERIA,
   MISSION_AC_RESULT_STATUSES,
   MISSION_AC_VERIFY_KINDS,
   MISSION_STAGE_KINDS,
   MISSION_STAGE_WORKSPACE_TARGETS,
+  MISSION_VERIFY_FINDING_SEVERITIES,
   missionAcceptanceCriterionSchema,
+  missionControlBodySchema,
   missionCreateBodySchema,
   missionLedgerSchema,
   missionStageInputSchema,
+  missionStageSchema,
   missionTimeGateSchema,
   missionUpdateStagesBodySchema,
   missionVerifyCriterionResultSchema,
+  missionVerifyFindingSchema,
   missionVerifyResultSchema,
   resolveMissionStageAdvanceOn,
   resolveMissionStageWorkspaceMode,
@@ -309,5 +314,68 @@ describe('mission RTM protocol schemas & static ownership validator', () => {
     },
   ])('rejects invalid workspaceTarget stage input: $label', ({ input }) => {
     expect(missionStageInputSchema.safeParse(input).success).toBe(false)
+  })
+
+  it('normalizes verify finding severities (P0..P3/info), rejects unknown values, and parses verdictRepairAttempts & maxChildTasks', () => {
+    expect(MISSION_VERIFY_FINDING_SEVERITIES).toEqual(['P0', 'P1', 'P2', 'P3', 'info'])
+    expect(isBlockingVerifyFindingSeverity('P0')).toBe(true)
+    expect(isBlockingVerifyFindingSeverity('P1')).toBe(true)
+    expect(isBlockingVerifyFindingSeverity('P2')).toBe(false)
+    expect(isBlockingVerifyFindingSeverity('P3')).toBe(false)
+    expect(isBlockingVerifyFindingSeverity('info')).toBe(false)
+
+    for (const [raw, expected] of [
+      ['p0', 'P0'],
+      [' p1 ', 'P1'],
+      ['p2', 'P2'],
+      ['p3', 'P3'],
+      ['INFO', 'info'],
+      [' Info ', 'info'],
+    ] as const) {
+      const parsed = missionVerifyFindingSchema.parse({ severity: raw, title: 't', detail: 'd' })
+      expect(parsed.severity).toBe(expected)
+    }
+
+    for (const invalid of ['P4', 'critical', 'warning', '', 123]) {
+      expect(
+        missionVerifyFindingSchema.safeParse({ severity: invalid, title: 't', detail: 'd' }).success,
+      ).toBe(false)
+    }
+
+    const stage = missionStageSchema.parse({
+      id: '__verify__',
+      kind: 'verify',
+      title: '验收',
+      prompt: 'verify',
+      projectPath: '/repo/a',
+      verdictRepairAttempts: 1,
+      updatedAt: NOW,
+    })
+    expect(stage.verdictRepairAttempts).toBe(1)
+    expect(
+      missionStageSchema.safeParse({ ...stage, verdictRepairAttempts: 4 }).success,
+    ).toBe(false)
+
+    expect(
+      missionControlBodySchema.parse({
+        chatId: 'miss00000001',
+        action: 'resume',
+        maxChildTasks: 20,
+      }).maxChildTasks,
+    ).toBe(20)
+    expect(
+      missionControlBodySchema.safeParse({
+        chatId: 'miss00000001',
+        action: 'resume',
+        maxChildTasks: 65,
+      }).success,
+    ).toBe(false)
+    expect(
+      missionControlBodySchema.safeParse({
+        chatId: 'miss00000001',
+        action: 'resume',
+        maxChildTasks: 0,
+      }).success,
+    ).toBe(false)
   })
 })

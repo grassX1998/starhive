@@ -108,6 +108,13 @@ export interface MissionRunnerDeps {
   /** 主动刷新远端 PR/CI 状态（用于 resume / 重启对账，即使子任务已归档也可探测远端最新合并态）。 */
   refreshTaskRemoteStatus?: (chatId: string, deviceId?: string) => Promise<TaskRemoteStatus | null>
   stopTask?: (chatId: string, deviceId?: string) => Promise<void>
+  /** 可选：向运行中的阶段子任务追加轻量纠偏指令（用于 __verify__ 1 轮 JSON 格式纠偏）。 */
+  sendToStageTask?: (input: {
+    chatId: string
+    deviceId?: string
+    text: string
+    clientMessageId: string
+  }) => Promise<void>
   /** 可选：0-Token 持久化唤醒调度（复用 TaskTriggerEngine timer / task_event）；返回 false 或抛错时自动降级内存兜底定时器。 */
   scheduleMissionWakeup?: (input: MissionWakeupScheduleInput) => boolean | void | Promise<boolean | void>
   /** 可选：清理指定 Mission 或阶段的挂起唤醒触发器。 */

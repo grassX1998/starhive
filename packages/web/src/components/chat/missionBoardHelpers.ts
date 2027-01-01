@@ -152,80 +152,42 @@ export function formatStageDuration(
   return `${Math.floor(min / 60)}h${min % 60}m`
 }
 
+const MISSION_PHASE_LABELS: Record<MissionPhase, string> = {
+  planning: '规划中', running: '执行中', waiting_trigger: '等待推进',
+  waiting_decision: '待决策', paused: '已暂停', completed: '已完成', cancelled: '已取消',
+}
+
 export function missionPhaseLabel(phase: MissionPhase): string {
-  switch (phase) {
-    case 'planning':
-      return '规划中'
-    case 'running':
-      return '执行中'
-    case 'waiting_trigger':
-      return '等待推进'
-    case 'waiting_decision':
-      return '待决策'
-    case 'paused':
-      return '已暂停'
-    case 'completed':
-      return '已完成'
-    case 'cancelled':
-      return '已取消'
-  }
+  return MISSION_PHASE_LABELS[phase]
+}
+
+const MISSION_STAGE_STATUS_LABELS: Record<MissionStageStatus, string> = {
+  pending: '待派发', running: '执行中', pr_open: 'PR 已开', merged: '已合并',
+  completed: '已完成', paused: '已暂停', failed: '失败', skipped: '已跳过',
 }
 
 export function missionStageStatusLabel(status: MissionStageStatus): string {
-  switch (status) {
-    case 'pending':
-      return '待派发'
-    case 'running':
-      return '执行中'
-    case 'pr_open':
-      return 'PR 已开'
-    case 'merged':
-      return '已合并'
-    case 'completed':
-      return '已完成'
-    case 'paused':
-      return '已暂停'
-    case 'failed':
-      return '失败'
-    case 'skipped':
-      return '已跳过'
-  }
+  return MISSION_STAGE_STATUS_LABELS[status]
 }
 
 export type SemanticTone = 'run' | 'ok' | 'warn' | 'err' | 'skip' | 'idle'
 
+const STAGE_STATUS_TONES: Record<MissionStageStatus, SemanticTone> = {
+  pending: 'idle', running: 'run', pr_open: 'run', merged: 'ok',
+  completed: 'ok', paused: 'warn', failed: 'err', skipped: 'skip',
+}
+
 export function stageStatusTone(status: MissionStageStatus): SemanticTone {
-  switch (status) {
-    case 'merged':
-    case 'completed':
-      return 'ok'
-    case 'running':
-    case 'pr_open':
-      return 'run'
-    case 'paused':
-      return 'warn'
-    case 'failed':
-      return 'err'
-    case 'skipped':
-      return 'skip'
-    default:
-      return 'idle'
-  }
+  return STAGE_STATUS_TONES[status]
+}
+
+const MISSION_PHASE_TONES: Record<MissionPhase, SemanticTone> = {
+  planning: 'idle', running: 'run', waiting_trigger: 'run',
+  waiting_decision: 'warn', paused: 'warn', completed: 'ok', cancelled: 'idle',
 }
 
 export function missionPhaseTone(phase: MissionPhase): SemanticTone {
-  switch (phase) {
-    case 'running':
-    case 'waiting_trigger':
-      return 'run'
-    case 'completed':
-      return 'ok'
-    case 'paused':
-    case 'waiting_decision':
-      return 'warn'
-    default:
-      return 'idle'
-  }
+  return MISSION_PHASE_TONES[phase]
 }
 
 /** 格式化侧栏/列表用的 Mission 轻量进度徽标。 */
@@ -492,6 +454,9 @@ export interface MissionVerifyBannerSummary {
   tier?: MissionVerifyTier
   summary?: string
   p2Count: number
+  p3Count: number
+  infoCount: number
+  nonBlockingCount: number
   skipReason?: string
   rtm?: MissionVerifyRtmSummary
 }
@@ -506,6 +471,9 @@ export function collectMissionVerifySummary(
     return {
       status: 'skipped',
       p2Count: 0,
+      p3Count: 0,
+      infoCount: 0,
+      nonBlockingCount: 0,
       ...(verificationPolicy.skipReason !== undefined
         ? { skipReason: verificationPolicy.skipReason }
         : {}),
@@ -516,7 +484,15 @@ export function collectMissionVerifySummary(
     .find(s => s.kind === 'verify' && s.artifacts?.verifyResult !== undefined)
   const vr = verifyStage?.artifacts?.verifyResult
   if (vr !== undefined && vr.verdict === 'pass') {
-    const p2Count = vr.findings.filter(f => f.severity === 'P2').length
+    let p2Count = 0
+    let p3Count = 0
+    let infoCount = 0
+    for (const f of vr.findings) {
+      if (f.severity === 'P2') p2Count += 1
+      else if (f.severity === 'P3') p3Count += 1
+      else if (f.severity === 'info') infoCount += 1
+    }
+    const nonBlockingCount = p2Count + p3Count + infoCount
     const criteriaResults = vr.criteriaResults ?? []
     const total = Math.max(acceptanceCriteria?.length ?? 0, criteriaResults.length)
     let rtm: MissionVerifyRtmSummary | undefined
@@ -536,10 +512,13 @@ export function collectMissionVerifySummary(
       tier: vr.tier,
       summary: vr.summary,
       p2Count,
+      p3Count,
+      infoCount,
+      nonBlockingCount,
       ...(rtm !== undefined ? { rtm } : {}),
     }
   }
-  return { status: 'standard', p2Count: 0 }
+  return { status: 'standard', p2Count: 0, p3Count: 0, infoCount: 0, nonBlockingCount: 0 }
 }
 
 export type StageWorkspaceBadgeTone = 'project' | 'deviceWs' | 'botUi'

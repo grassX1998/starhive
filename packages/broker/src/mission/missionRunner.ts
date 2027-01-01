@@ -10,6 +10,7 @@ import { patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { TaskStalledNotice } from '../chat/managerParts/types.js'
 import { patchMissionLedger, readMissionLedger } from '../chat/storage/missionStore.js'
 import { silentLogger, type Logger } from '../log.js'
+import { applyExpandedBudgetWithAudit, resolveMissionBudgetExpansion, type MissionBudgetExpansionPolicy } from './budgetExpansion.js'
 import { areStageArtifactsEqual, extractDeliveryAlertFromDetail, extractStageArtifactsFromDetail } from './contextBuilder.js'
 import { applyMissionCancelled, applyMissionCompleted, applyMissionPaused, applyMissionResumed, applyMissionStart, applyStageDispatched, applyStageDone, applyStageSkipped, applyStageSnapshot, computeMissionProgress, countActiveMissionStages, mapMissionStage } from './ledgerTransitions.js'
 import { dispatchTimeGateStage, executeMissionStageWakeup, hasWaitingMissionStages, isStageWaitingInplaceLock, isStageWaitingVerifyBaseline, MissionWakeupTracker, reconcileMissionWaitingStages, scheduleInplaceLockedBackoff, type MissionWakeupRuntimeCtx } from './missionWakeup.js'
@@ -200,35 +201,33 @@ export class MissionRunner {
   async onTaskCopyApplied(chatId: string): Promise<void> { if (!this.stopped && this.taskToStage.has(chatId)) await this.onTaskSignal({ chatId, event: 'copy_applied' }) }
   async pauseMission(missionChatId: string, reason = '用户手动暂停 Mission'): Promise<MissionLedger> { return this.withMissionLock(missionChatId, () => this.pauseMissionLocked(missionChatId, reason)) }
 
-  /** 断点续跑：先对账已有子任务远端状态再决策恢复或重试，严防重复建 PR 与空转。 */
-  async resumeMission(missionChatId: string, options?: { retryFailedStages?: boolean; stageId?: string }): Promise<MissionLedger> {
+  /** 断点续跑：先对账已有子任务远端状态再决策恢复或重试，严防重复建 PR 与空转（支持受控原子扩容 maxChildTasks）。 */
+  async resumeMission(
+    missionChatId: string,
+    options?: { retryFailedStages?: boolean; stageId?: string; maxChildTasks?: number; reason?: string; budgetExpansionPolicy?: MissionBudgetExpansionPolicy },
+  ): Promise<MissionLedger> {
     return this.withMissionLock(missionChatId, async () => {
       const current = await readMissionLedger(this.deps.brokerRoot, missionChatId)
       if (current === null) throw new Error(`Mission 账本不存在：${missionChatId}`)
       if (current.phase === 'completed' || current.phase === 'cancelled') throw new Error(`Mission ${missionChatId} 已处于终态 (${current.phase})，无法续跑`)
+      const expansion = resolveMissionBudgetExpansion({ ledger: current, ...(options?.maxChildTasks !== undefined ? { requestedMaxChildTasks: options.maxChildTasks } : {}), ...(options?.budgetExpansionPolicy !== undefined ? { policy: options.budgetExpansionPolicy } : {}), ...(options?.reason !== undefined ? { reason: options.reason } : {}) })
       const retryFailed = options?.retryFailedStages ?? true
       const targetStageId = options?.stageId?.trim() || undefined
       const nowIso = this.now().toISOString()
+      const applyBudget = (base: MissionLedger): MissionLedger => applyExpandedBudgetWithAudit({ ledger: base, expansion, missionChatId, action: 'resume', ...(options?.budgetExpansionPolicy !== undefined ? { policy: options.budgetExpansionPolicy } : {}), ...(options?.reason !== undefined ? { reason: options.reason } : {}), nowIso, logger: this.logger })
       this.wakeups.clearMission(missionChatId); this.idleWatchdog.clearMission(missionChatId)
-      const { nextStages, blockingReasons, unbindChatIds, recycleNoOpChatIds } = await reconcileStagesForResume({
-        stages: current.stages ?? [], retryFailed, ...(targetStageId !== undefined ? { targetStageId } : {}),
-        ...(current.acceptanceCriteria !== undefined ? { acceptanceCriteria: current.acceptanceCriteria } : {}), nowIso,
-        fetchDetail: (id, devId) => this.safeRefreshAndGetDetail(id, devId),
-      })
+      const { nextStages, blockingReasons, unbindChatIds, recycleNoOpChatIds } = await reconcileStagesForResume({ stages: current.stages ?? [], retryFailed, ...(targetStageId !== undefined ? { targetStageId } : {}), ...(current.acceptanceCriteria !== undefined ? { acceptanceCriteria: current.acceptanceCriteria } : {}), nowIso, fetchDetail: (id, devId) => this.safeRefreshAndGetDetail(id, devId) })
       const allDone = nextStages.length > 0 && nextStages.every(isMissionStageSatisfied)
       const hasActiveOrReady = nextStages.some(s => s.status === 'running' || s.status === 'pr_open') || (current.budget.autoAdvanceEnabled && findReadyMissionStages(nextStages).length > 0)
       if (!allDone && blockingReasons.length > 0 && !hasActiveOrReady) {
-        const paused = await this.updateLedger(missionChatId, prev => applyMissionPaused({ ...prev, stages: nextStages }, blockingReasons[0]!, nowIso))
+        const paused = await this.updateLedger(missionChatId, prev => applyBudget(applyMissionPaused({ ...prev, stages: nextStages }, blockingReasons[0]!, nowIso)))
         for (const id of unbindChatIds) this.unbindStageTask(id)
         this.reindexMissionStages(missionChatId, paused); return paused
       }
-      const updated = await this.updateLedger(missionChatId, prev => applyMissionResumed({ ...prev, stages: nextStages }, nowIso))
+      const updated = await this.updateLedger(missionChatId, prev => applyBudget(applyMissionResumed({ ...prev, stages: nextStages }, nowIso)))
       for (const id of unbindChatIds) this.unbindStageTask(id)
       this.reindexMissionStages(missionChatId, updated)
-      for (const chatId of recycleNoOpChatIds) {
-        const s = (updated.stages ?? []).find(st => st.chatId === chatId)
-        await this.markNonPrStageForRecycleLocked(chatId, s?.deviceId, updated.ownerBotId, nowIso)
-      }
+      for (const chatId of recycleNoOpChatIds) { const s = (updated.stages ?? []).find(st => st.chatId === chatId); await this.markNonPrStageForRecycleLocked(chatId, s?.deviceId, updated.ownerBotId, nowIso) }
       for (const s of updated.stages ?? []) if (s.status === 'completed') await downgradeCompletedInplaceStageIfNeeded({ brokerRoot: this.deps.brokerRoot, ledger: updated, stage: s, nowIso })
       return await this.dispatchReadyStagesLocked(missionChatId)
     })
@@ -267,17 +266,19 @@ export class MissionRunner {
     })
   }
 
-  /** 原子重跑终态验收：停并跳过未完成 `verify-fix-*`、重置 `__verify__` 依赖并恢复立即派发。 */
-  async rerunVerify(missionChatId: string, reason?: string): Promise<MissionLedger> {
+  /** 原子重跑终态验收：停并跳过未完成 `verify-fix-*`、重置 `__verify__` 依赖并恢复立即派发（支持受控原子扩容 maxChildTasks）。 */
+  async rerunVerify(missionChatId: string, reason?: string, options?: { maxChildTasks?: number; budgetExpansionPolicy?: MissionBudgetExpansionPolicy }): Promise<MissionLedger> {
     return this.withMissionLock(missionChatId, async () => {
       const current = await readMissionLedger(this.deps.brokerRoot, missionChatId)
       if (current === null) throw new Error(`Mission 账本不存在：${missionChatId}`)
-      const plan = planRerunVerify({ ledger: current, nowIso: this.now().toISOString(), ...(reason !== undefined ? { reason } : {}) })
+      const nowIso = this.now().toISOString()
+      const plan = planRerunVerify({ ledger: current, nowIso, ...(reason !== undefined ? { reason } : {}) })
+      const expansion = resolveMissionBudgetExpansion({ ledger: current, ...(options?.maxChildTasks !== undefined ? { requestedMaxChildTasks: options.maxChildTasks } : {}), ...(options?.budgetExpansionPolicy !== undefined ? { policy: options.budgetExpansionPolicy } : {}), ...(reason !== undefined ? { reason } : {}) })
       await this.stopStageTasks(plan.stagesToStop, 'rerunVerify')
-      this.wakeups.clearMission(missionChatId)
-      this.idleWatchdog.clearMission(missionChatId)
-      const updated = await this.updateLedger(missionChatId, () => plan.nextLedger)
-      for (const id of plan.unbindChatIds) this.taskToStage.delete(id)
+      this.wakeups.clearMission(missionChatId); this.idleWatchdog.clearMission(missionChatId)
+      const nextLedger = applyExpandedBudgetWithAudit({ ledger: plan.nextLedger, expansion, missionChatId, action: 'rerun_verify', ...(options?.budgetExpansionPolicy !== undefined ? { policy: options.budgetExpansionPolicy } : {}), ...(reason !== undefined ? { reason } : {}), nowIso, logger: this.logger })
+      const updated = await this.updateLedger(missionChatId, () => nextLedger)
+      for (const id of plan.unbindChatIds) this.unbindStageTask(id)
       this.reindexMissionStages(missionChatId, updated)
       return await this.dispatchReadyStagesLocked(missionChatId)
     })
@@ -591,19 +592,13 @@ export class MissionRunner {
   private idlePrCtx(): IdlePrSignalRuntimeCtx {
     return {
       now: this.now, watchdog: this.idleWatchdog,
-      debounceMs: this.deps.idleNoPrDebounceMs ?? DEFAULT_IDLE_NO_PR_DEBOUNCE_MS,
-      retryDelayMs: this.deps.idleNoPrRetryDelayMs ?? DEFAULT_IDLE_NO_PR_TRANSIENT_RETRY_MS,
-      refreshAndGetDetail: (id, devId) => this.safeRefreshAndGetDetail(id, devId),
-      updateLedger: (id, updater) => this.updateLedger(id, updater),
-      completeStageAndAdvance: (m, s, st, ex, iso) => this.completeStageAndAdvanceLocked(m, s, st, ex, iso),
-      skipNoOpStageAndAdvance: (m, s, sum, art, iso) => this.skipNoOpStageAndAdvanceLocked(m, s, sum, art, iso),
-      pauseMission: (m, r, su, iso) => this.pauseMissionLocked(m, r, su, iso),
-      handleVerifyFailed: (m, l, st, v, iso) => this.handleVerifyFailedLocked(m, l, st, v, iso),
-      ...(this.deps.inspectProject !== undefined ? { inspectProject: this.deps.inspectProject } : {}),
-      ...(this.deps.applyCopyStage !== undefined ? { applyCopyStage: this.deps.applyCopyStage } : {}),
-      ...(this.deps.reconcileBotUiWorkspace !== undefined ? { reconcileBotUiWorkspace: this.deps.reconcileBotUiWorkspace } : {}),
-      recheckIdlePrStage: chatId => { void this.onTaskSignal({ chatId, event: 'completed', skipDebounce: true }).catch(() => undefined) },
-      unbindStageTask: chatId => { this.unbindStageTask(chatId) },
+      debounceMs: this.deps.idleNoPrDebounceMs ?? DEFAULT_IDLE_NO_PR_DEBOUNCE_MS, retryDelayMs: this.deps.idleNoPrRetryDelayMs ?? DEFAULT_IDLE_NO_PR_TRANSIENT_RETRY_MS,
+      refreshAndGetDetail: (id, devId) => this.safeRefreshAndGetDetail(id, devId), updateLedger: (id, updater) => this.updateLedger(id, updater),
+      completeStageAndAdvance: (m, s, st, ex, iso) => this.completeStageAndAdvanceLocked(m, s, st, ex, iso), skipNoOpStageAndAdvance: (m, s, sum, art, iso) => this.skipNoOpStageAndAdvanceLocked(m, s, sum, art, iso),
+      pauseMission: (m, r, su, iso) => this.pauseMissionLocked(m, r, su, iso), handleVerifyFailed: (m, l, st, v, iso) => this.handleVerifyFailedLocked(m, l, st, v, iso),
+      ...(this.deps.inspectProject !== undefined ? { inspectProject: this.deps.inspectProject } : {}), ...(this.deps.applyCopyStage !== undefined ? { applyCopyStage: this.deps.applyCopyStage } : {}),
+      ...(this.deps.reconcileBotUiWorkspace !== undefined ? { reconcileBotUiWorkspace: this.deps.reconcileBotUiWorkspace } : {}), ...(this.deps.sendToStageTask !== undefined ? { sendToStageTask: this.deps.sendToStageTask } : {}),
+      recheckIdlePrStage: chatId => { void this.onTaskSignal({ chatId, event: 'completed', skipDebounce: true }).catch(() => undefined) }, unbindStageTask: chatId => { this.unbindStageTask(chatId) },
     }
   }
 

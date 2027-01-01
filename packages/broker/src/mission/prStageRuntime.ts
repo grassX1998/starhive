@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import {
   areProjectPathsEqual,
   isMissionStageSatisfied,
@@ -22,9 +24,9 @@ import {
   type VerifyRemoteBaseAlignmentInput,
   type VerifyRemoteBaseAlignmentResult,
 } from './prStageGuard.js'
-import type { MissionBotUiReconcileResult } from './types.js'
-import { isVerifyMissionStage } from './verifyStageBuilder.js'
-import { resolveVerifyStageCompletion } from './verifyVerdict.js'
+import type { MissionBotUiReconcileResult, MissionRunnerDeps } from './types.js'
+import { buildVerifyVerdictRepairPrompt, isVerifyMissionStage } from './verifyStageBuilder.js'
+import { MAX_VERIFY_VERDICT_REPAIR_ATTEMPTS, resolveVerifyStageCompletion } from './verifyVerdict.js'
 
 export { IdlePrStageWatchdog, scanIdlePrStagesWatchdog } from './missionHealthWatchdog.js'
 
@@ -83,6 +85,7 @@ export interface IdlePrSignalRuntimeCtx {
   }) => Promise<MissionBotUiReconcileResult>
   recheckIdlePrStage: (chatId: string) => void
   unbindStageTask: (chatId: string) => void
+  sendToStageTask?: MissionRunnerDeps['sendToStageTask']
 }
 
 /** 统一路由阶段 `completed`（idle）信号：open PR 兜底拦截 → `pr_merged` 无 PR 状态机 → `completed` 终态门禁（verify/bot_ui/copy）。 */
@@ -95,6 +98,7 @@ export async function handleStageCompletedSignalLocked(args: {
   mergedDetail: Record<string, unknown> | null
   extracted: { artifacts?: MissionStage['artifacts']; summary?: string }
   skipDebounce: boolean
+  allowVerdictRepair?: boolean
   nowIso: string
 }): Promise<boolean> {
   const { ctx, missionChatId, ledger, stage, chatId, mergedDetail, extracted, skipDebounce, nowIso } = args
@@ -129,6 +133,35 @@ export async function handleStageCompletedSignalLocked(args: {
     })
     if (verdict.passed) {
       await ctx.completeStageAndAdvance(missionChatId, stage.id, 'completed', verdict.extracted, nowIso)
+    } else if (
+      args.allowVerdictRepair !== false &&
+      verdict.failureKind === 'format_error' &&
+      (stage.verdictRepairAttempts ?? 0) < MAX_VERIFY_VERDICT_REPAIR_ATTEMPTS &&
+      mergedDetail?.archived !== true &&
+      ctx.sendToStageTask !== undefined
+    ) {
+      const nextAttempt = (stage.verdictRepairAttempts ?? 0) + 1
+      const updatedLedger = await ctx.updateLedger(missionChatId, prev =>
+        mapMissionStage(prev, stage.id, s => ({ ...s, status: 'running', verdictRepairAttempts: nextAttempt, updatedAt: nowIso }), nowIso),
+      )
+      const updatedStage = (updatedLedger.stages ?? []).find(s => s.id === stage.id) ?? { ...stage, verdictRepairAttempts: nextAttempt }
+      const repairPrompt = buildVerifyVerdictRepairPrompt({
+        stageTitle: stage.title,
+        formatErrorDetail: verdict.formatErrorDetail ?? verdict.reason ?? 'starhive-verify-verdict 格式校验失败',
+        ...(ledger.acceptanceCriteria !== undefined ? { acceptanceCriteria: ledger.acceptanceCriteria } : {}),
+      })
+      try {
+        await ctx.sendToStageTask({
+          chatId,
+          ...(stage.deviceId !== undefined ? { deviceId: stage.deviceId } : {}),
+          text: repairPrompt,
+          clientMessageId: `mission-verdict-repair-${stage.id}-${nextAttempt}-${randomUUID().slice(0, 8)}`,
+        })
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err)
+        const fallbackReason = `${verdict.reason ?? 'Verdict 格式校验失败'}（同子任务轻量纠偏发送失败：${errMsg.slice(0, 200)}）`.slice(0, 1000)
+        await ctx.handleVerifyFailed(missionChatId, updatedLedger, updatedStage, { ...verdict, reason: fallbackReason }, nowIso)
+      }
     } else {
       await ctx.handleVerifyFailed(missionChatId, ledger, stage, verdict, nowIso)
     }
@@ -342,6 +375,7 @@ export async function handleStageArchivedSignalLocked(args: {
       mergedDetail: refreshed,
       extracted,
       skipDebounce: true,
+      allowVerdictRepair: false,
       nowIso,
     })
     if (completed) {

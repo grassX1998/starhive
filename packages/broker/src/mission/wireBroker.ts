@@ -466,6 +466,14 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
       if (chat === null) return
       await chat.dispatch('chat.interrupt', { chatId, clientProto: 3 }).catch(() => undefined)
     },
+    sendToStageTask: async req => {
+      if (req.deviceId !== undefined && req.deviceId !== input.selfDeviceId) {
+        throw new Error(`跨设备阶段暂不支持同子任务纠偏消息投递 (${req.deviceId})`)
+      }
+      const chat = input.getChat()
+      if (chat === null) throw new Error('ChatManager 未初始化，无法向阶段子任务发送消息')
+      await chat.dispatch('chat.send', { chatId: req.chatId, clientMessageId: req.clientMessageId, input: { kind: 'prompt', text: req.text }, delivery: 'queue', clientProto: 3 })
+    },
     scheduleMissionWakeup: async req => {
       const triggers = resolveTriggers()
       if (triggers === null) return false

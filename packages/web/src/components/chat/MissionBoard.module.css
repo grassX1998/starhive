@@ -1295,6 +1295,15 @@
     border-left-color: var(--run);
   }
 
+  .verifyFindingP3 {
+    border-left-color: var(--muted);
+  }
+
+  .verifyFindingInfo {
+    border-left-color: var(--line-strong);
+    background: var(--card);
+  }
+
   .verifyFindingHead {
     display: flex;
     align-items: center;
@@ -1324,6 +1333,17 @@
   .verifySeverityP2 {
     background: var(--m-run-soft);
     color: var(--m-run-tx);
+  }
+
+  .verifySeverityP3 {
+    background: color-mix(in srgb, var(--muted) 16%, transparent);
+    color: var(--muted);
+  }
+
+  .verifySeverityInfo {
+    background: var(--card);
+    color: var(--muted);
+    border: 1px solid var(--line-strong);
   }
 
   .verifyFindingTitle {

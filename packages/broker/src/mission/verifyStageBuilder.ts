@@ -445,6 +445,7 @@ export function buildVerifyStagePrompt(input: {
     '```',
     '',
     '门禁裁决硬规则（Broker 0-Token 严格校验，Fail-Closed）：',
+    '- `findings[].severity` 仅允许枚举值 `"P0" | "P1" | "P2" | "P3" | "info"`（严禁其他未知级别）：仅 `P0` / `P1` 阻断 **PASS** 并可触发自动修复，`P2` / `P3` / `info` 均为非阻断建议；',
     '- 仅当 JSON 校验通过 + `verdict === "pass"` + `P0`/`P1` 发现数为 `0` + `checks` 至少包含 1 项 `pass` 且无任何 `fail` 时，才判为 **PASS**；',
     ...(acceptanceCriteria.length > 0
       ? [
@@ -455,6 +456,35 @@ export function buildVerifyStagePrompt(input: {
   )
 
   return sections.join('\n')
+}
+
+/**
+ * 构造 `__verify__` 同子任务 1 轮轻量 JSON 格式纠偏提示词：
+ * 严禁重跑单测/构建/浏览器等外部命令，仅基于当前会话已有实测证据重写紧凑合法的 `starhive-verify-verdict` 围栏块。
+ */
+export function buildVerifyVerdictRepairPrompt(input: {
+  stageTitle: string
+  formatErrorDetail: string
+  acceptanceCriteria?: readonly MissionAcceptanceCriterion[]
+}): string {
+  const acList = input.acceptanceCriteria ?? []
+  const lines: string[] = [
+    `[Starhive Mission 验收 Verdict 格式纠偏 · 阶段「${input.stageTitle}」]`,
+    '',
+    `上一轮验收输出未通过结构化格式校验：${input.formatErrorDetail}`,
+    '',
+    '请严格遵守以下纠偏约束（仅本轮 1 次机会）：',
+    '1. **严禁重跑单测、构建、Playwright 或任何外部命令，严禁修改任何文件**；',
+    '2. 仅基于本会话已完成的验收证据，直接重新输出位于回复最末尾的紧凑合法 ```` ```starhive-verify-verdict ```` JSON 围栏块（禁止多余注释或未声明字段）；',
+    '3. `findings[].severity` 仅允许 `"P0" | "P1" | "P2" | "P3" | "info"`（仅 `P0`/`P1` 阻断 PASS，`P2`/`P3`/`info` 为非阻断建议）；',
+    ...(acList.length > 0
+      ? [
+          `4. **RTM 逐项补齐**：\`criteriaResults\` 必须 100% 覆盖全部声明的 AC ID（共 ${acList.length} 项，禁止遗漏、重复或未知 ID）：${acList.map(ac => `\`${ac.id}\``).join('、')}；`,
+          '5. 必须如实裁决，不得为通过门禁而掩盖缺陷或伪造证据。',
+        ]
+      : ['4. 必须如实裁决，不得为通过门禁而掩盖缺陷或伪造证据。']),
+  ]
+  return lines.join('\n')
 }
 
 /** 为 MissionRunner 统一构造阶段派发入参：verify 阶段自动汇总上游改动与 Plan 文档并拼装验收 Prompt。 */

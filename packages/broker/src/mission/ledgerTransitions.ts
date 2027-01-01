@@ -155,11 +155,28 @@ export function resetStageToPending(stage: MissionStage, nowIso: string): Missio
   delete reset.waitingUntil
   delete reset.waitingHolderChatId
   delete reset.waitingAttempt
+  delete reset.verdictRepairAttempts
   delete reset.startedAt
   delete reset.completedAt
   delete reset.artifacts
   delete reset.summary
   return reset
+}
+
+/** 原子单调扩容 `budget.maxChildTasks`（严格保持 `childTasksCreated` 单调审计计数不变）。 */
+export function applyMissionBudgetExpanded(
+  prev: MissionLedger,
+  nextMaxChildTasks: number,
+  nowIso: string,
+): MissionLedger {
+  return {
+    ...prev,
+    budget: {
+      ...prev.budget,
+      maxChildTasks: nextMaxChildTasks,
+    },
+    updatedAt: nowIso,
+  }
 }
 
 export function applyMissionResumed(prev: MissionLedger, nowIso: string): MissionLedger {

@@ -547,6 +547,11 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
     })
 
     const archiveCalls: string[] = []
+    let activeMissionVerify = true
+    await seedIdleTask(root, 't-verify-bound', projectPath, {
+      taskIntent: 'explore',
+      recyclePolicy: 'on_stage_done',
+    })
     const recycler = new TaskAutoRecycler({
       brokerRoot: root,
       store: {
@@ -561,6 +566,7 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
       ensureMeta: () => ({ id: DEVICE_HOST_ID } as unknown as import('./store.js').HostAgentMetaRecord),
       isManagedProject: () => true,
       hasActiveTriggers: cid => cid === 't-trigger-bound',
+      isActiveMissionStageTask: cid => activeMissionVerify && cid === 't-verify-bound',
       isStopped: () => false,
       isDraining: () => false,
       isTaskActivelyRunning: async () => false,
@@ -582,8 +588,13 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
       expect(await recycler.tryRecycle('tsublocalp01')).toEqual({ archived: false, reason: 'has_active_subtasks' })
       expect(await recycler.tryRecycle('t-trigger-bound')).toEqual({ archived: false, reason: 'has_active_triggers' })
       expect(await recycler.tryRecycle('t-interactive-explore')).toEqual({ archived: false, reason: 'manual_policy' })
+      expect(await recycler.tryRecycle('t-verify-bound')).toEqual({ archived: false, reason: 'mission_stage_active' })
+      recycler.schedule('t-verify-bound', 0)
+      expect(recycler.hasPending('t-verify-bound')).toBe(false)
+      activeMissionVerify = false
+      expect(await recycler.tryRecycle('t-verify-bound')).toEqual({ archived: true })
       expect(await recycler.tryRecycle('t-stage-plan-files')).toEqual({ archived: true })
-      expect(archiveCalls).toEqual(['t-stage-plan-files'])
+      expect(archiveCalls).toEqual(['t-verify-bound', 't-stage-plan-files'])
     } finally {
       recycler.stop()
     }
