@@ -113,6 +113,13 @@ function mapGitLabMr(
       : raw.auto_merge === false || raw.merge_when_pipeline_succeeds === false
         ? false
         : undefined
+  const rawMergeSha =
+    typeof raw.merge_commit_sha === 'string' && raw.merge_commit_sha.length > 0
+      ? raw.merge_commit_sha
+      : typeof raw.squash_commit_sha === 'string' && raw.squash_commit_sha.length > 0
+        ? raw.squash_commit_sha
+        : undefined
+  const mergeCommitSha = rawMergeSha?.slice(0, 64)
   const pr: TaskPrInfo = {
     number,
     title: typeof raw.title === 'string' ? raw.title.slice(0, 512) : '',
@@ -121,6 +128,7 @@ function mapGitLabMr(
     draft: raw.draft === true || raw.work_in_progress === true,
     ...mergeInfo,
     ...(autoMergeEnabled !== undefined ? { autoMergeEnabled } : {}),
+    ...(mergeCommitSha !== undefined ? { mergeCommitSha } : {}),
     ...(mergedAt !== undefined ? { mergedAt } : {}),
     ...(updatedAt !== undefined ? { updatedAt } : {}),
   }

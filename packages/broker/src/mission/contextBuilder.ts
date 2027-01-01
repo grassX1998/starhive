@@ -52,6 +52,11 @@ export function extractStageArtifactsFromDetail(
 
   const mergedIntoBase = remote?.mergedIntoBase === true
   const branch = asStr(detail.branch) ?? asStr(worktree?.branch) ?? existing?.branch
+  const baseRef =
+    asStr(remote?.baseBranch) ??
+    asStr(detail.baseRef) ??
+    asStr(worktree?.baseBranch) ??
+    existing?.baseRef
   const prNumber = asNum(pr?.number) ?? existing?.prNumber
   const prUrl = asStr(pr?.url) ?? existing?.prUrl
   const rawPrState = asStr(pr?.state)
@@ -62,6 +67,8 @@ export function extractStageArtifactsFromDetail(
       : typeof pr?.draft === 'boolean'
         ? pr.draft
         : existing?.prDraft
+  const mergeCommitSha = asStr(pr?.mergeCommitSha) ?? existing?.mergeCommitSha
+  const noOp = existing?.noOp
   const rawChanged = Array.isArray(detail.changedFiles)
     ? detail.changedFiles
         .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
@@ -74,10 +81,13 @@ export function extractStageArtifactsFromDetail(
 
   const artifacts: MissionStageArtifacts = {
     ...(branch !== undefined ? { branch } : {}),
+    ...(baseRef !== undefined ? { baseRef } : {}),
     ...(prNumber !== undefined ? { prNumber } : {}),
     ...(prUrl !== undefined ? { prUrl } : {}),
     ...(prState !== undefined ? { prState } : {}),
     ...(prDraft !== undefined ? { prDraft } : {}),
+    ...(mergeCommitSha !== undefined ? { mergeCommitSha } : {}),
+    ...(noOp !== undefined ? { noOp } : {}),
     ...(changedFiles !== undefined && changedFiles.length > 0 ? { changedFiles } : {}),
     ...(summary !== undefined ? { summary } : {}),
     ...(verifyResult !== undefined ? { verifyResult } : {}),
@@ -98,10 +108,13 @@ export function areStageArtifactsEqual(
   if (a === undefined || b === undefined) return false
   if (
     a.branch !== b.branch ||
+    a.baseRef !== b.baseRef ||
     a.prNumber !== b.prNumber ||
     a.prUrl !== b.prUrl ||
     a.prState !== b.prState ||
     a.prDraft !== b.prDraft ||
+    a.mergeCommitSha !== b.mergeCommitSha ||
+    a.noOp !== b.noOp ||
     a.summary !== b.summary
   ) {
     return false
@@ -231,6 +244,8 @@ export function buildCreateStageTaskInput(
   stage: MissionStage,
   options?: {
     fetchRemote?: boolean
+    strictFetch?: boolean
+    baseRef?: string
     workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
     autoApplyCopy?: boolean
     overridePrompt?: string
@@ -253,6 +268,8 @@ export function buildCreateStageTaskInput(
     isVerify || isCrossWorkspaceTarget
       ? undefined
       : (options?.autoApplyCopy ?? stage.autoApplyCopy ?? ledger.autoApplyCopy)
+  const effectiveBaseRef = isCrossWorkspaceTarget ? undefined : (options?.baseRef ?? stage.baseRef)
+  const effectiveFetchRemote = isCrossWorkspaceTarget ? false : (options?.fetchRemote ?? true)
   return {
     missionChatId,
     stageId: stage.id,
@@ -261,12 +278,11 @@ export function buildCreateStageTaskInput(
     projectPath: stage.projectPath,
     title: stage.title,
     prompt: promptWithCtx,
-    fetchRemote: isCrossWorkspaceTarget ? false : (options?.fetchRemote ?? true),
+    fetchRemote: effectiveFetchRemote,
+    ...(options?.strictFetch === true && effectiveFetchRemote ? { strictFetch: true } : {}),
     ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
     ...(effectiveAutoApplyCopy !== undefined ? { autoApplyCopy: effectiveAutoApplyCopy } : {}),
-    ...(!isVerify && !isCrossWorkspaceTarget && stage.baseRef !== undefined
-      ? { baseRef: stage.baseRef }
-      : {}),
+    ...(effectiveBaseRef !== undefined ? { baseRef: effectiveBaseRef } : {}),
     ...(!isVerify && !isCrossWorkspaceTarget && stage.branch !== undefined
       ? { branch: stage.branch }
       : {}),

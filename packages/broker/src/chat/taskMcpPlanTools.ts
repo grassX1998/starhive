@@ -105,7 +105,12 @@ const MISSION_STAGE_ITEM_SCHEMA = {
     projectPath: { type: 'string', description: '目标项目路径（workspaceTarget 为 project/缺省时必填）' },
     dependsOn: { type: 'array', items: { type: 'string' } },
     allowParallelRoot: { type: 'boolean', description: '允许非首阶段作为无依赖并行根阶段' },
-    advanceOn: { type: 'string', enum: ['pr_merged', 'completed'] },
+    advanceOn: {
+      type: 'string',
+      enum: ['pr_merged', 'completed'],
+      description:
+        'pr_merged（git-remote worktree PR 阶段强制）| completed（仅 verify/time_gate/non-git/git-local/inplace/跨工作区允许）',
+    },
     timeGate: TIME_GATE_SCHEMA,
     deliveryOverride: { type: 'object' },
     baseRef: { type: 'string' },
@@ -177,7 +182,8 @@ export const PLAN_MISSION_TOOLS = [
         maxStageFailures: { type: 'number', description: '单阶段连续失败熔断阈值（1-2，默认 2）' },
         budget: {
           type: 'object',
-          description: '预算护栏 {maxChildTasks<=12, maxAutoTurns<=10, autoAdvanceEnabled?, expiresAt?}',
+          description:
+            '预算护栏 {maxChildTasks（默认<=12，按阶段数与auto_fix动态放宽<=64）, maxAutoTurns<=10, autoAdvanceEnabled?, expiresAt?}',
         },
       },
       additionalProperties: false,

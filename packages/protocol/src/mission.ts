@@ -204,10 +204,13 @@ export type MissionVerifyResult = z.infer<typeof missionVerifyResultSchema>
 export const missionStageArtifactsSchema = z
   .object({
     branch: nonEmptyStringSchema.max(200).optional(),
+    baseRef: nonEmptyStringSchema.max(200).optional(),
     prNumber: z.number().int().positive().optional(),
     prUrl: z.string().max(1000).optional(),
     prState: z.string().max(32).optional(),
     prDraft: z.boolean().optional(),
+    mergeCommitSha: nonEmptyStringSchema.max(64).optional(),
+    noOp: z.boolean().optional(),
     changedFiles: z.array(nonEmptyStringSchema.max(512)).max(100).optional(),
     summary: z.string().max(2000).optional(),
     verifyResult: missionVerifyResultSchema.optional(),

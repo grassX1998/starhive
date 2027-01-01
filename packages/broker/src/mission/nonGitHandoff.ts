@@ -13,6 +13,7 @@ import { downgradeInplaceLeaseToReadonly } from '../chat/storage/workspaceLease.
 
 export interface MissionProjectInspection {
   vcsKind: ProjectVcsKind
+  defaultBranch?: string
   defaultTaskMode?: TaskWorkspaceMode
   autoApplyCopy?: boolean
   copyEligible?: boolean

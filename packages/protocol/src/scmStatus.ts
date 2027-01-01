@@ -113,6 +113,7 @@ export const taskPrInfoSchema = z
     mergeState: taskPrMergeStateSchema.optional(),
     autoMergeEnabled: z.boolean().optional(),
     autoMergeMethod: taskMergeMethodSchema.optional(),
+    mergeCommitSha: nonEmptyStringSchema.max(64).optional(),
     mergedAt: timestampSchema.optional(),
     updatedAt: timestampSchema.optional(),
   })

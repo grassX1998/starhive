@@ -127,7 +127,7 @@ function buildFixStagePrompt(input: {
     '2. 在本地重新运行失败检查项及仓库验证命令，确保全部通过；',
     isNonGit
       ? '3. 完成后汇报修复摘要与验证证据，等待主控重跑终态自动验收。'
-      : '3. 按仓库交付规范提交修复、创建 PR 并推进合入主分支；PR 合并后 Broker 将自动重跑终态验收。',
+      : '3. 按仓库交付规范提交修复、创建 PR 并推进合入主分支；PR 合并后 Broker 将自动重跑终态验收。若对齐最新远端基线（`origin/<base>`）后确认缺陷已不存在且全部验收命令全绿，请保持工作区零改动并输出实测证据后结束（无需创建空提交或空 PR），Broker 将自动跳过本修复阶段并重跑终态验收。',
   )
 
   const text = sections.join('\n')
@@ -179,6 +179,16 @@ export function planVerifyAutoFix(input: {
   }
 
   const stages = ledger.stages ?? []
+  const lastFixStage = [...stages].reverse().find(s => isVerifyAutoFixStageId(s.id))
+  if (lastFixStage?.artifacts?.noOp === true) {
+    return {
+      action: 'pause',
+      reason: `上一轮自动修复阶段（${lastFixStage.id}）已判定无有效改动（no-op）但重跑验收仍未通过，已触发反循环保护暂停 Mission，转人工拍板：${failReason}`.slice(
+        0,
+        1000,
+      ),
+    }
+  }
   const maxRounds = resolveEffectiveMaxFixRounds(ledger)
   const usedRounds = countVerifyAutoFixRounds(stages)
   if (usedRounds >= maxRounds) {
@@ -187,10 +197,10 @@ export function planVerifyAutoFix(input: {
       reason: `自动修复已达上限（${usedRounds}/${maxRounds} 轮），转人工拍板：${failReason}`.slice(0, 1000),
     }
   }
-  if (ledger.budget.childTasksCreated >= ledger.budget.maxChildTasks) {
+  if (ledger.budget.childTasksCreated + 2 > ledger.budget.maxChildTasks) {
     return {
       action: 'pause',
-      reason: `已达子任务数量上限 (${ledger.budget.maxChildTasks})，无法启动第 ${usedRounds + 1} 轮自动修复，转人工拍板：${failReason}`.slice(
+      reason: `已达子任务数量上限或剩余预算不足 2 槽（已用 ${ledger.budget.childTasksCreated}/${ledger.budget.maxChildTasks}，每轮自动修复需修复 + 重验 2 槽），无法启动第 ${usedRounds + 1} 轮自动修复，转人工拍板：${failReason}`.slice(
         0,
         1000,
       ),

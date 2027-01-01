@@ -1066,4 +1066,355 @@ describe('MissionRunner deterministic DAG engine', () => {
     expect(prompt).toContain('同步执行全部验收命令')
     expect(prompt).toContain('紧凑 JSON')
   })
+
+  it('blocks premature __verify__ on open PR even if advanceOn=completed, and backs off on remote base replication lag without consuming budget', async () => {
+    const root = makeTempRoot()
+    let nowMs = Date.parse('2026-12-20T10:00:00.000Z')
+    const missionId = 'mission-defect-a'
+
+    // 1) 即便前置阶段误配 advanceOn='completed'，存在 open PR 时绝不提前放行 __verify__
+    await writeMissionLedger(
+      root,
+      missionId,
+      createInitialMissionLedger({
+        goal: '验证 Defect A 门禁与基线对齐',
+        stages: [
+          { id: 'w1', title: 'Wave 1', prompt: 'p1', projectPath: '/repo/demo', advanceOn: 'completed', baseRef: 'release/v2' },
+          { id: '__verify__', kind: 'verify', title: '终态验收', prompt: 'verify', projectPath: '/repo/demo', dependsOn: ['w1'], advanceOn: 'completed' },
+        ],
+        nowIso: new Date(nowMs).toISOString(),
+      }),
+    )
+
+    const dispatched: CreateMissionStageTaskInput[] = []
+    const details = new Map<string, Record<string, unknown>>()
+    const notifications: MissionRunnerNotification[] = []
+    let alignAttempts = 0
+    let alignShouldSucceed = false
+    let seq = 0
+
+    const runner = new MissionRunner({
+      brokerRoot: root,
+      createStageTask: async input => {
+        dispatched.push(input)
+        seq += 1
+        return { chatId: `da-task-${seq}`, branch: `task/${input.stageId}` }
+      },
+      getTaskDetail: async chatId => details.get(chatId) ?? null,
+      inspectProject: async () => ({ vcsKind: 'git-remote' as const, defaultBranch: 'main' }),
+      verifyRemoteBaseAlignment: async req => {
+        alignAttempts += 1
+        if (alignShouldSucceed) return { aligned: true, resolvedHeadSha: req.requiredShas[0] ?? 'head' }
+        return { aligned: false, missingShas: [...req.requiredShas] }
+      },
+      notifyMissionEvent: ev => notifications.push(ev),
+      now: () => new Date(nowMs),
+    })
+
+    // startMission 对 git-remote + worktree + advanceOn='completed' 直接 BAD_REQUEST 拒单
+    await expect(runner.startMission(missionId)).rejects.toThrow(/advanceOn="completed"/)
+
+    // 模拟历史账本中已有运行中阶段（advanceOn='completed' 但存在 open PR）
+    const manualLedger = await readMissionLedger(root, missionId)
+    manualLedger!.phase = 'running'
+    manualLedger!.stages![0] = { ...manualLedger!.stages![0]!, status: 'running', chatId: 'da-task-1' }
+    await writeMissionLedger(root, missionId, manualLedger!)
+    await runner.recoverOnStart()
+
+    // open PR 收到 idle/completed 信号 -> 转 pr_open，严禁提前派发 __verify__
+    details.set('da-task-1', {
+      turnState: 'idle',
+      remoteStatus: { baseBranch: 'release/v2', pr: { number: 801, state: 'open', draft: false }, ci: { state: 'pending', total: 1, passed: 0, failed: 0, pending: 1, checks: [] }, mergedIntoBase: false },
+    })
+    await runner.onTaskSignal({ chatId: 'da-task-1', event: 'completed' })
+    let ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.stages?.[0]?.status).toBe('pr_open')
+    expect(dispatched).toHaveLength(0)
+
+    // PR 真正合并并携带 mergeCommitSha -> 首次基线未对齐（replication lag）：不建子任务、不扣预算、进入 waiting_trigger
+    details.set('da-task-1', {
+      turnState: 'idle',
+      remoteStatus: {
+        baseBranch: 'release/v2',
+        pr: { number: 801, state: 'merged', draft: false, mergeCommitSha: 'abcdef1234567890' },
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+        mergedIntoBase: true,
+      },
+    })
+    await runner.onTaskSignal({ chatId: 'da-task-1', event: 'pr_merged' })
+    ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.stages?.[0]?.status).toBe('merged')
+    expect(ledger?.stages?.[0]?.artifacts?.mergeCommitSha).toBe('abcdef1234567890')
+    expect(ledger?.phase).toBe('waiting_trigger')
+    expect(ledger?.budget.childTasksCreated).toBe(0)
+    expect(dispatched).toHaveLength(0)
+    expect(alignAttempts).toBe(1)
+
+    // 第 2 次唤醒后远端基线已对齐 -> 成功派发 __verify__，继承 baseRef='release/v2' 且 strictFetch=true
+    alignShouldSucceed = true
+    nowMs += 6_000
+    await runner.handleMissionWakeup(missionId, '__verify__', '远端基线同步退避重试')
+    expect(dispatched).toHaveLength(1)
+    expect(dispatched[0]).toMatchObject({ stageId: '__verify__', baseRef: 'release/v2', fetchRemote: true, strictFetch: true })
+
+    // 2) 连续 3 次基线未对齐超限 -> Fail-Closed 暂停，0 子任务消耗
+    const failId = 'mission-defect-a-lag-fail'
+    await writeMissionLedger(
+      root,
+      failId,
+      {
+        ...createInitialMissionLedger({
+          goal: '基线超限熔断',
+          stages: [
+            { id: 'w1', title: 'Wave 1', prompt: 'p1', projectPath: '/repo/demo', advanceOn: 'pr_merged', baseRef: 'main' },
+            { id: '__verify__', kind: 'verify', title: '终态验收', prompt: 'verify', projectPath: '/repo/demo', dependsOn: ['w1'], advanceOn: 'completed' },
+          ],
+          nowIso: new Date(nowMs).toISOString(),
+        }),
+        phase: 'running',
+        stages: [
+          {
+            id: 'w1', title: 'Wave 1', prompt: 'p1', projectPath: '/repo/demo', dependsOn: [], status: 'merged', advanceOn: 'pr_merged', baseRef: 'main',
+            artifacts: { prNumber: 802, prState: 'merged', mergeCommitSha: '1122334455667788' }, failureCount: 0, updatedAt: new Date(nowMs).toISOString(),
+          },
+          {
+            id: '__verify__', kind: 'verify', title: '终态验收', prompt: 'verify', projectPath: '/repo/demo', dependsOn: ['w1'], status: 'pending', advanceOn: 'completed', failureCount: 0, updatedAt: new Date(nowMs).toISOString(),
+          },
+        ],
+      },
+    )
+    alignShouldSucceed = false
+    const failRunner = new MissionRunner({
+      brokerRoot: root,
+      createStageTask: async input => { dispatched.push(input); return { chatId: 'never' } },
+      getTaskDetail: async () => null,
+      inspectProject: async () => ({ vcsKind: 'git-remote' as const, defaultBranch: 'main' }),
+      verifyRemoteBaseAlignment: async req => ({ aligned: false, missingShas: [...req.requiredShas] }),
+      notifyMissionEvent: ev => notifications.push(ev),
+      now: () => new Date(nowMs),
+    })
+    await failRunner.recoverOnStart() // attempt 1 -> wait
+    await failRunner.handleMissionWakeup(failId, '__verify__') // attempt 2 -> wait
+    await failRunner.handleMissionWakeup(failId, '__verify__') // attempt 3 -> wait
+    await failRunner.handleMissionWakeup(failId, '__verify__') // attempt 4 -> pause Fail-Closed
+    const failLedger = await readMissionLedger(root, failId)
+    expect(failLedger?.phase).toBe('paused')
+    expect(failLedger?.pausedReason).toContain('连续 3 次重试后仍未对齐')
+    expect(failLedger?.budget.childTasksCreated).toBe(0)
+    expect(notifications.some(n => n.missionChatId === failId && n.kind === 'mission_paused')).toBe(true)
+    runner.stop()
+    failRunner.stop()
+  })
+
+  it.each([
+    {
+      name: 'B1: verify-fix-1 True No-op (dirtyFiles=0, aheadOfBase=0, isAncestorOfBase=true) -> skipped + noOp + recycle + rerun __verify__',
+      stageId: 'verify-fix-1',
+      snapshot: { dirtyFiles: 0, aheadOfBase: 0, isAncestorOfBase: true, unpushedCommits: 0 },
+      expectedStageStatus: 'skipped' as const,
+      expectedPhase: 'running' as const,
+      expectVerifyRerun: true,
+    },
+    {
+      name: 'B2: verify-fix-1 dirtyFiles=2 without PR -> Fail-Closed pause',
+      stageId: 'verify-fix-1',
+      snapshot: { dirtyFiles: 2, aheadOfBase: 0, isAncestorOfBase: true, unpushedCommits: 0 },
+      expectedStageStatus: 'paused' as const,
+      expectedPhase: 'paused' as const,
+      expectVerifyRerun: false,
+    },
+    {
+      name: 'B2: verify-fix-1 aheadOfBase=1 without PR -> Fail-Closed pause',
+      stageId: 'verify-fix-1',
+      snapshot: { dirtyFiles: 0, aheadOfBase: 1, isAncestorOfBase: false, unpushedCommits: 1 },
+      expectedStageStatus: 'paused' as const,
+      expectedPhase: 'paused' as const,
+      expectVerifyRerun: false,
+    },
+    {
+      name: 'B3: normal execute pr_merged zero-diff without PR -> Fail-Closed pause',
+      stageId: 'w1',
+      snapshot: { dirtyFiles: 0, aheadOfBase: 0, isAncestorOfBase: true, unpushedCommits: 0 },
+      expectedStageStatus: 'paused' as const,
+      expectedPhase: 'paused' as const,
+      expectVerifyRerun: false,
+    },
+    {
+      name: 'B3: normal execute pr_merged dirty changes without PR -> Fail-Closed pause',
+      stageId: 'w1',
+      snapshot: { dirtyFiles: 1, aheadOfBase: 1, isAncestorOfBase: false, unpushedCommits: 1 },
+      expectedStageStatus: 'paused' as const,
+      expectedPhase: 'paused' as const,
+      expectVerifyRerun: false,
+    },
+  ])('$name', async ({ stageId, snapshot, expectedStageStatus, expectedPhase, expectVerifyRerun }) => {
+    const root = makeTempRoot()
+    const nowIso = '2026-12-20T11:00:00.000Z'
+    const missionId = `mission-b-${stageId}-${snapshot.dirtyFiles}-${snapshot.aheadOfBase}`
+    const stageChatId = `chat-${stageId}`
+
+    await ensureChatDir(root, stageChatId)
+    await writeChatMeta(root, {
+      chatId: stageChatId,
+      engine: 'agy',
+      cwd: '/wt/demo',
+      mode: 'bypassPermissions',
+      kind: 'task',
+      projectPath: '/repo/demo',
+      recyclePolicy: 'on_merged',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+
+    const ledgerInit = createInitialMissionLedger({
+      goal: '验证 Defect B 三分叉状态机',
+      verificationPolicy: { mode: 'auto', onFail: 'auto_fix', maxFixRounds: 2 },
+      stages: [
+        { id: stageId, title: `阶段 ${stageId}`, prompt: 'p', projectPath: '/repo/demo', advanceOn: 'pr_merged' },
+        { id: '__verify__', kind: 'verify', title: '终态验收', prompt: 'v', projectPath: '/repo/demo', dependsOn: [stageId], advanceOn: 'completed' },
+      ],
+      nowIso,
+    })
+    ledgerInit.phase = 'running'
+    ledgerInit.stages![0] = { ...ledgerInit.stages![0]!, status: 'running', chatId: stageChatId }
+    await writeMissionLedger(root, missionId, ledgerInit)
+
+    const dispatched: CreateMissionStageTaskInput[] = []
+    const recycled: string[] = []
+    const notifications: MissionRunnerNotification[] = []
+    const details = new Map<string, Record<string, unknown>>([
+      [stageChatId, { chatId: stageChatId, turnState: 'idle', gitDeliverySnapshot: snapshot }],
+    ])
+
+    const runner = new MissionRunner({
+      brokerRoot: root,
+      idleNoPrDebounceMs: 0,
+      createStageTask: async input => {
+        dispatched.push(input)
+        return { chatId: 'rerun-verify-chat' }
+      },
+      getTaskDetail: async chatId => details.get(chatId) ?? null,
+      refreshTaskRemoteStatus: async () => null,
+      scheduleStageTaskRecycle: ({ chatId }) => { recycled.push(chatId) },
+      notifyMissionEvent: ev => notifications.push(ev),
+      now: () => new Date(nowIso),
+    })
+
+    await runner.recoverOnStart() // 顺带验证重启对账立刻解除死锁，不再死等 pr_merged
+    const updated = await readMissionLedger(root, missionId)
+    expect(updated?.stages?.[0]?.status).toBe(expectedStageStatus)
+    expect(updated?.phase).toBe(expectedPhase)
+
+    if (expectVerifyRerun) {
+      expect(updated?.stages?.[0]?.artifacts?.noOp).toBe(true)
+      expect(dispatched.map(d => d.stageId)).toEqual(['__verify__'])
+      expect(recycled).toContain(stageChatId)
+      expect((await readChatMeta(root, stageChatId))?.recyclePolicy).toBe('on_stage_done')
+
+      // 重跑 __verify__ 再次失败 -> 命中 noOp 反循环保护，直接 pause 禁止派生 verify-fix-2
+      details.set('rerun-verify-chat', {
+        turnState: 'idle',
+        lastAssistantText: '```starhive-verify-verdict\n{"verdict":"fail","tier":"L2","summary":"仍失败","checks":[{"name":"test","status":"fail","evidence":"err"}],"findings":[{"severity":"P1","title":"bug","detail":"still failing"}]}\n```',
+      })
+      await runner.onTaskSignal({ chatId: 'rerun-verify-chat', event: 'completed' })
+      const afterLoopGuard = await readMissionLedger(root, missionId)
+      expect(afterLoopGuard?.phase).toBe('paused')
+      expect(afterLoopGuard?.pausedReason).toContain('反循环保护')
+      expect(afterLoopGuard?.stages?.some(s => s.id === 'verify-fix-2')).toBe(false)
+    } else {
+      expect(dispatched).toHaveLength(0)
+      expect(notifications.some(n => n.kind === 'mission_paused')).toBe(true)
+    }
+    runner.stop()
+  })
+
+  it('handles idle-then-open-PR race, SCM rate limit retry, periodic Watchdog tick, and resumeMission reconciliation without false pause', async () => {
+    const root = makeTempRoot()
+    let nowMs = Date.parse('2026-12-20T12:00:00.000Z')
+    const missionId = 'mission-watchdog-race'
+    const baseLedger = createInitialMissionLedger({
+      goal: '验证竞态、限流与看门狗兜底',
+      stages: [
+        { id: 'verify-fix-1', title: '修复 1', prompt: 'p', projectPath: '/repo/demo', advanceOn: 'pr_merged' },
+        { id: '__verify__', kind: 'verify', title: '验收', prompt: 'v', projectPath: '/repo/demo', dependsOn: ['verify-fix-1'], advanceOn: 'completed' },
+      ],
+      nowIso: new Date(nowMs).toISOString(),
+    })
+    baseLedger.phase = 'running'
+    baseLedger.stages![0] = { ...baseLedger.stages![0]!, status: 'running', chatId: 'race-chat-1' }
+    await writeMissionLedger(root, missionId, baseLedger)
+
+    let remoteOverride: Record<string, unknown> | null = {
+      provider: 'github', host: 'github.com', ownerRepo: 'o/r', branch: 'b', baseBranch: 'main',
+      pr: { number: 901, title: 'PR', url: 'https://github.com/o/r/pull/901', state: 'open', draft: false },
+      ci: { state: 'pending', total: 0, passed: 0, failed: 0, pending: 0, checks: [] },
+      mergedIntoBase: false, syncedAt: new Date(nowMs).toISOString(),
+    }
+    const details = new Map<string, Record<string, unknown>>([
+      ['race-chat-1', { chatId: 'race-chat-1', turnState: 'idle', gitDeliverySnapshot: { dirtyFiles: 0, aheadOfBase: 0, isAncestorOfBase: true, unpushedCommits: 0 } }],
+    ])
+    const dispatched: CreateMissionStageTaskInput[] = []
+
+    const runner = new MissionRunner({
+      brokerRoot: root,
+      idleNoPrDebounceMs: 20_000,
+      idleNoPrWatchdogGraceMs: 60_000,
+      createStageTask: async input => { dispatched.push(input); return { chatId: 'v-after-wd' } },
+      getTaskDetail: async id => details.get(id) ?? null,
+      refreshTaskRemoteStatus: async () => remoteOverride as never,
+      now: () => new Date(nowMs),
+    })
+
+    // 1) idle 后远端刷新发现 open PR -> 转 pr_open 不误暂停
+    await runner.recoverOnStart()
+    expect((await readMissionLedger(root, missionId))?.stages?.[0]?.status).toBe('pr_open')
+
+    // 2) 重置为 running + 无 PR 且命中 rateLimitedUntil -> 延后复检不误暂停
+    const rlLedger = (await readMissionLedger(root, missionId))!
+    rlLedger.stages![0] = { ...rlLedger.stages![0]!, status: 'running', artifacts: undefined }
+    await writeMissionLedger(root, missionId, rlLedger)
+    remoteOverride = {
+      provider: 'github', host: 'github.com', ownerRepo: 'o/r', branch: 'b', baseBranch: 'main',
+      ci: { state: 'none', total: 0, passed: 0, failed: 0, pending: 0, checks: [] },
+      mergedIntoBase: false, syncedAt: new Date(nowMs).toISOString(),
+      rateLimitedUntil: new Date(nowMs + 120_000).toISOString(),
+    }
+    await runner.onTaskSignal({ chatId: 'race-chat-1', event: 'completed', skipDebounce: true })
+    expect((await readMissionLedger(root, missionId))?.phase).toBe('running')
+    expect((await readMissionLedger(root, missionId))?.stages?.[0]?.status).toBe('running')
+
+    // 3) 限流解除后，通过 0-Token 周期 Watchdog（宽限期 60s）自动解锁 no-op 并重跑 __verify__
+    remoteOverride = null
+    await runner.runIdleNoPrWatchdogTick() // t=0 首次观测 idle
+    expect((await readMissionLedger(root, missionId))?.stages?.[0]?.status).toBe('running')
+    nowMs += 61_000
+    await runner.runIdleNoPrWatchdogTick() // t=61s 超宽限期触发复检 -> B1 skipped + 派发 __verify__
+    const afterWd = await readMissionLedger(root, missionId)
+    expect(afterWd?.stages?.[0]?.status).toBe('skipped')
+    expect(afterWd?.stages?.[0]?.artifacts?.noOp).toBe(true)
+    expect(dispatched.map(d => d.stageId)).toEqual(['__verify__'])
+
+    // 4) resumeMission 对账同样识别 stuck running + idle no-op 并解锁
+    const resId = 'mission-resume-noop'
+    const resLedger = createInitialMissionLedger({
+      goal: 'resumeMission 对账解锁 no-op',
+      stages: [
+        { id: 'verify-fix-1', title: '修复 1', prompt: 'p', projectPath: '/repo/demo', advanceOn: 'pr_merged' },
+        { id: '__verify__', kind: 'verify', title: '验收', prompt: 'v', projectPath: '/repo/demo', dependsOn: ['verify-fix-1'], advanceOn: 'completed' },
+      ],
+      nowIso: new Date(nowMs).toISOString(),
+    })
+    resLedger.phase = 'paused'
+    resLedger.stages![0] = { ...resLedger.stages![0]!, status: 'running', chatId: 'race-chat-1' }
+    await writeMissionLedger(root, resId, resLedger)
+    const resumed = await runner.resumeMission(resId)
+    expect(resumed.stages?.[0]?.status).toBe('skipped')
+    expect(resumed.stages?.[0]?.artifacts?.noOp).toBe(true)
+    expect(resumed.stages?.[1]?.status).toBe('running')
+    runner.stop()
+  })
 })

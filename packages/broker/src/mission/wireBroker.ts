@@ -31,6 +31,7 @@ import { MissionAutoRecycler, type MissionAutoArchivedInfo } from './missionAuto
 import { MissionRunner } from './missionRunner.js'
 import { MissionService } from './missionService.js'
 import { routeMissionNotification } from './ownerPlanNotify.js'
+import { collectGitDeliverySnapshot, verifyRemoteBaseAlignmentWithGit } from './prStageGuard.js'
 
 export interface CreateBrokerMissionRunnerInput {
   brokerRoot: string
@@ -263,40 +264,22 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
           : null
       return {
         vcsKind: inspected.vcsKind,
+        ...(inspected.defaultBranch !== undefined ? { defaultBranch: inspected.defaultBranch } : {}),
         ...(defaults?.defaultTaskMode !== undefined ? { defaultTaskMode: defaults.defaultTaskMode } : {}),
         ...(defaults?.autoApplyCopy !== undefined ? { autoApplyCopy: defaults.autoApplyCopy } : {}),
         ...(copyEval !== null ? { copyEligible: copyEval.eligible } : {}),
         ...(copyEval?.reason !== undefined ? { copyIneligibleReason: copyEval.reason } : {}),
       }
     },
+    verifyRemoteBaseAlignment: req => verifyRemoteBaseAlignmentWithGit(input.getGit(), req),
     applyCopyStage: async (chatId, options) => {
       const chat = input.getChat()
-      if (chat === null) {
-        return {
-          applied: false,
-          written: [],
-          deleted: [],
-          conflicts: [],
-          blockedReason: 'policy_denied',
-          message: 'ChatManager 未初始化，无法执行副本回写',
-        }
-      }
-      return (await chat.dispatch('task.applyCopy', {
-        chatId,
-        autoApply: options?.autoApply ?? true,
-        clientProto: 3,
-      })) as TaskApplyCopyResponse
+      if (chat === null) return { applied: false, written: [], deleted: [], conflicts: [], blockedReason: 'policy_denied', message: 'ChatManager 未初始化，无法执行副本回写' }
+      return (await chat.dispatch('task.applyCopy', { chatId, autoApply: options?.autoApply ?? true, clientProto: 3 })) as TaskApplyCopyResponse
     },
     reconcileBotUiWorkspace: async ({ botId }) => {
       const botMgr = input.getBotManager()
-      if (botMgr === null) {
-        return {
-          uiValid: false,
-          uiInvalidReason: 'BotManager 未初始化，无法校验 Bot UI 工作区',
-          pagesBroadcast: false,
-          dataBroadcast: false,
-        }
-      }
+      if (botMgr === null) return { uiValid: false, uiInvalidReason: 'BotManager 未初始化，无法校验 Bot UI 工作区', pagesBroadcast: false, dataBroadcast: false }
       return botMgr.reconcileBotUiWorkspace(botId)
     },
     createStageTask: async stageInput => {
@@ -353,20 +336,21 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         fetchRemote: effectiveFetchRemote,
         ...(effectiveAllowSharedInplace ? { allowSharedInplace: true } : {}),
         ...(isVerifyStage
-          ? { taskIntent: 'explore' as const, recyclePolicy: 'on_stage_done' as const }
+          ? {
+              taskIntent: 'explore' as const,
+              recyclePolicy: 'on_stage_done' as const,
+              ...(stageInput.baseRef !== undefined ? { baseRef: stageInput.baseRef } : {}),
+              ...(stageInput.strictFetch === true ? { strictFetch: true } : {}),
+            }
           : isDeviceWorkspaceStage
             ? { taskIntent: 'ops' as const }
             : isBotUiStage
               ? {}
               : {
-                  ...(stageInput.autoApplyCopy !== undefined
-                    ? { autoApplyCopy: stageInput.autoApplyCopy }
-                    : {}),
+                  ...(stageInput.autoApplyCopy !== undefined ? { autoApplyCopy: stageInput.autoApplyCopy } : {}),
                   ...(stageInput.baseRef !== undefined ? { baseRef: stageInput.baseRef } : {}),
                   ...(stageInput.branch !== undefined ? { branch: stageInput.branch } : {}),
-                  ...(stageInput.deliveryOverride !== undefined
-                    ? { deliveryOverride: stageInput.deliveryOverride }
-                    : {}),
+                  ...(stageInput.deliveryOverride !== undefined ? { deliveryOverride: stageInput.deliveryOverride } : {}),
                 }),
         triggerOrigin: 'local' as const,
         clientProto: 3 as const,
@@ -439,17 +423,15 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
       const state = loaded?.state ?? null
       const remoteStatus = await readTaskRemoteStatus(input.brokerRoot, chatId).catch(() => null)
       const delivery = await readTaskDeliveryState(input.brokerRoot, chatId).catch(() => null)
-      const changedFiles = await collectTaskChangedFiles(meta, input.getGit(), input.brokerRoot)
+      const [changedFiles, gitDeliverySnapshot] = await Promise.all([
+        collectTaskChangedFiles(meta, input.getGit(), input.brokerRoot),
+        collectGitDeliverySnapshot(meta, input.getGit()),
+      ])
       const lastAssistant = state?.messages.filter(m => m.role === 'assistant').slice(-1)[0]
       const chatMgr = input.getChat()
-      const hostAlive =
-        chatMgr !== null && chatMgr.isHostAlive !== undefined ? chatMgr.isHostAlive(meta.chatId) : true
-      const bgCounts =
-        state !== null && hostAlive && meta.closedAt === undefined
-          ? countRunningTasks(state.runningTools, state.turnState)
-          : { runningSubagents: 0, runningBgTasks: 0 }
-      const hasPendingDecision =
-        state !== null && (state.questions.size > 0 || state.pending.size > 0)
+      const hostAlive = chatMgr !== null && chatMgr.isHostAlive !== undefined ? chatMgr.isHostAlive(meta.chatId) : true
+      const bgCounts = state !== null && hostAlive && meta.closedAt === undefined ? countRunningTasks(state.runningTools, state.turnState) : { runningSubagents: 0, runningBgTasks: 0 }
+      const hasPendingDecision = state !== null && (state.questions.size > 0 || state.pending.size > 0)
       return {
         chatId: meta.chatId,
         title: meta.title ?? meta.chatId,
@@ -460,6 +442,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         ...(meta.worktree?.baseBranch !== undefined ? { baseRef: meta.worktree.baseBranch } : {}),
         ...(state !== null ? { lastSeq: state.lastSeq } : {}),
         ...(changedFiles !== undefined ? { changedFiles } : {}),
+        ...(gitDeliverySnapshot !== undefined ? { gitDeliverySnapshot } : {}),
         turnState: state?.turnState ?? 'idle',
         runningSubagents: bgCounts.runningSubagents,
         runningBgTasks: bgCounts.runningBgTasks,

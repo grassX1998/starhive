@@ -236,6 +236,7 @@ export function createTaskOpHandlers(
             ...(input.branch !== undefined ? { branch: input.branch } : {}),
             vcsKind,
             ...(input.fetchRemote !== undefined ? { fetchRemote: input.fetchRemote } : {}),
+            ...(input.strictFetch === true ? { strictFetch: true } : {}),
             ...(copyPatterns !== undefined ? { copyPatterns } : {}),
             useReadonlyDetached,
           })

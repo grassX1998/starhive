@@ -134,6 +134,7 @@ export async function handleProposeMission(
 
   assertPlanMissionBudgetGuard({
     stages,
+    ...(verificationPolicy !== undefined ? { verificationPolicy } : {}),
     ...(budget !== undefined ? { budget } : {}),
     ...(maxStageFailures !== undefined ? { maxStageFailures } : {}),
   })

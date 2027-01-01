@@ -73,6 +73,7 @@ export function buildTaskWorktreeCreateInput(input: {
   branch?: string
   vcsKind: ProjectVcsKind
   fetchRemote?: boolean
+  strictFetch?: boolean
   copyPatterns?: string[]
   useReadonlyDetached: boolean
 }): BrokerReqBody<'git.worktreeCreate'> {
@@ -83,6 +84,7 @@ export function buildTaskWorktreeCreateInput(input: {
       baseRef,
       detached: true,
       fetchRemote: input.vcsKind === 'git-local' ? false : (input.fetchRemote ?? true),
+      ...(input.strictFetch === true && input.vcsKind !== 'git-local' ? { strictFetch: true } : {}),
     }
   }
   const fetchRemote = input.vcsKind === 'git-local' ? false : input.fetchRemote

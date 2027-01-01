@@ -32,9 +32,18 @@ export function isStageWaitingInplaceLock(
   return stage.status === 'pending' && stage.waitingHolderChatId !== undefined
 }
 
-/** 判断账本中是否存在任何处于 0-Token 等待态的阶段（time_gate 或 INPLACE_LOCKED 退避）。 */
+/** 判断阶段是否处于 Pre-Verify 远端基线同步 0-Token 退避等待态。 */
+export function isStageWaitingVerifyBaseline(
+  stage: Pick<MissionStage, 'status' | 'waitingUntil' | 'waitingHolderChatId'>,
+): boolean {
+  return stage.status === 'pending' && stage.waitingUntil !== undefined && stage.waitingHolderChatId === undefined
+}
+
+/** 判断账本中是否存在任何处于 0-Token 等待态的阶段（time_gate、INPLACE_LOCKED 或 Pre-Verify 基线退避）。 */
 export function hasWaitingMissionStages(ledger: Pick<MissionLedger, 'stages'>): boolean {
-  return (ledger.stages ?? []).some(s => isStageWaitingTimeGate(s) || isStageWaitingInplaceLock(s))
+  return (ledger.stages ?? []).some(
+    s => isStageWaitingTimeGate(s) || isStageWaitingInplaceLock(s) || isStageWaitingVerifyBaseline(s),
+  )
 }
 
 /** 将 `time_gate` 阶段置为 0-Token 等待态并切换 Mission 为 `waiting_trigger`。 */
@@ -224,6 +233,31 @@ export class MissionWakeupTracker {
     this.setFallbackTimer(key, dueAt, onFallbackFire)
   }
 
+  async armVerifyBaselineBackoff(
+    missionChatId: string,
+    stageId: string,
+    retryAtIso: string,
+    reason: string,
+    onFallbackFire: () => void,
+  ): Promise<void> {
+    const key = stageKey(missionChatId, stageId)
+    this.clearFallbackTimer(key)
+    if (this.deps.scheduleMissionWakeup !== undefined) {
+      await Promise.resolve(
+        this.deps.scheduleMissionWakeup({
+          missionChatId,
+          stageId,
+          kind: 'timer',
+          fireAt: retryAtIso,
+          reason,
+          idempotencyKey: `mission-vbase:${missionChatId}:${stageId}:${retryAtIso}`,
+        }),
+      ).catch(() => undefined)
+      return
+    }
+    this.setFallbackTimer(key, retryAtIso, onFallbackFire)
+  }
+
   async armInplaceBackoff(
     missionChatId: string,
     stageId: string,
@@ -402,7 +436,7 @@ export async function executeMissionStageWakeup(
     )
     return { ledger: updated, shouldDispatch: true }
   }
-  if (isStageWaitingInplaceLock(stage)) {
+  if (isStageWaitingInplaceLock(stage) || isStageWaitingVerifyBaseline(stage)) {
     ctx.wakeups.clearStage(missionChatId, stageId)
     const updated = await ctx.updateLedger(missionChatId, prev =>
       clearInplaceLockedWaiting(prev, stageId, nowIso),
@@ -472,6 +506,24 @@ export async function reconcileMissionWaitingStages(
           waitReason,
           () => {
             ctx.onWakeup(missionChatId, stage.id, '退避定时兜底重试')
+          },
+        )
+      }
+    } else if (isStageWaitingVerifyBaseline(stage) && stage.waitingUntil !== undefined) {
+      if (Date.parse(stage.waitingUntil) <= nowDate.getTime()) {
+        ctx.wakeups.clearStage(missionChatId, stage.id)
+        await ctx.updateLedger(missionChatId, prev =>
+          clearInplaceLockedWaiting(prev, stage.id, nowIso),
+        )
+      } else {
+        const waitReason = current.waitingReason ?? '等待远端基线同步后重试验收'
+        await ctx.wakeups.armVerifyBaselineBackoff(
+          missionChatId,
+          stage.id,
+          stage.waitingUntil,
+          waitReason,
+          () => {
+            ctx.onWakeup(missionChatId, stage.id, '远端基线同步退避重试')
           },
         )
       }
