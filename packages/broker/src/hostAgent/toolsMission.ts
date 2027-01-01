@@ -74,7 +74,7 @@ export function buildMissionControlTools(
     },
     {
       name: 'control_mission',
-      description: 'Control Mission (skip_stage needs stageId).',
+      description: 'Control Mission (skip_stage needs stageId; resume/rerun_verify allow monotonic maxChildTasks 1..64 in user turn).',
       inputSchema: {
         type: 'object',
         required: ['chatId', 'action'],
@@ -84,6 +84,7 @@ export function buildMissionControlTools(
           reason: { type: 'string' },
           stageId: { type: 'string' },
           retryFailedStages: { type: 'boolean' },
+          maxChildTasks: { type: 'number', description: '仅 resume/rerun_verify 可用，单调扩容子任务预算上限（1..64，不可缩容）' },
         },
       },
       resultKind: 'safe_mutation',
@@ -105,15 +106,27 @@ export function buildMissionControlTools(
         if (action === 'skip_stage' && stageId === undefined) {
           return { text: 'action=skip_stage 时必须提供 stageId', isError: true }
         }
+        let maxChildTasks: number | undefined
+        if (input.maxChildTasks !== undefined) {
+          const parsedMax = asNumber(input.maxChildTasks)
+          if (parsedMax === undefined || !Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > 64) {
+            return { text: 'maxChildTasks 必须为 1..64 之间的整数', isError: true }
+          }
+          maxChildTasks = parsedMax
+        }
         const l0Auth = await authorizeEventControlMission({
           ctx,
           turnUsed: turnL0Counter.used,
           chatId,
           action,
+          ...(maxChildTasks !== undefined ? { maxChildTasks } : {}),
           ...(backend.eventAutonomy !== undefined ? { eventAutonomy: backend.eventAutonomy } : {}),
         })
         if (!l0Auth.allowed) {
           return { text: l0Auth.reason, isError: true }
+        }
+        if (maxChildTasks !== undefined && action !== 'resume' && action !== 'rerun_verify') {
+          return { text: `仅允许在 resume 或 rerun_verify 操作时扩容 maxChildTasks（当前 action=${action}）`, isError: true }
         }
         const isL0Auto = l0Auth.autoHandled
         const reason = asString(input.reason)
@@ -125,6 +138,7 @@ export function buildMissionControlTools(
           ...(reason !== undefined ? { reason } : {}),
           ...(stageId !== undefined ? { stageId } : {}),
           ...(retryFailedStages !== undefined ? { retryFailedStages } : {}),
+          ...(maxChildTasks !== undefined ? { maxChildTasks } : {}),
         })
         if (isL0Auto) {
           turnL0Counter.used += 1

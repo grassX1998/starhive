@@ -47,10 +47,20 @@ export function MissionCompletionBanner({
       ? '已完成 · 豁免验收'
       : '已完成 · 待验收'
 
+  const nonBlockingParts = [
+    ...(verifySummary.p2Count > 0 ? [`P2=${verifySummary.p2Count}`] : []),
+    ...(verifySummary.p3Count > 0 ? [`P3=${verifySummary.p3Count}`] : []),
+    ...(verifySummary.infoCount > 0 ? [`info=${verifySummary.infoCount}`] : []),
+  ]
+  const nonBlockingNote =
+    verifySummary.nonBlockingCount === 0
+      ? ''
+      : verifySummary.p3Count === 0 && verifySummary.infoCount === 0
+        ? `（含 ${verifySummary.p2Count} 条 P2 非阻断建议）`
+        : `（含 ${verifySummary.nonBlockingCount} 条非阻断建议：${nonBlockingParts.join(' · ')}）`
+
   const subtitle = isVerifiedPass
-    ? `${verifySummary.summary ?? '自动测试验收已通过'}${
-        verifySummary.p2Count > 0 ? `（含 ${verifySummary.p2Count} 条 P2 非阻断建议）` : ''
-      }`
+    ? `${verifySummary.summary ?? '自动测试验收已通过'}${nonBlockingNote}`
     : isSkippedVerify
       ? `豁免原因：${verifySummary.skipReason ?? '已声明跳过自动验收'}，请人工验收后归档`
       : summary.skippedCount > 0

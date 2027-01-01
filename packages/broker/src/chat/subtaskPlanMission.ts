@@ -316,6 +316,20 @@ export async function handleControlManagedMission(
 
   const reason = asOptionalString(args.reason)
   const stageId = asOptionalString(args.stageId)
+  let maxChildTasks: number | undefined
+  if (args.maxChildTasks !== undefined) {
+    const num = asOptionalNumber(args.maxChildTasks)
+    if (num === undefined || !Number.isInteger(num) || num < 1 || num > 64) {
+      throw new ChatOpError('BAD_REQUEST', 'maxChildTasks 必须为 1..64 之间的整数')
+    }
+    if (action !== 'resume' && action !== 'rerun_verify') {
+      throw new ChatOpError('BAD_REQUEST', `仅允许在 resume 或 rerun_verify 操作时扩容 maxChildTasks（当前 action=${action}）`)
+    }
+    if (reason === undefined) {
+      throw new ChatOpError('BAD_REQUEST', 'Plan Task 扩容 maxChildTasks 时必须提供非空 reason')
+    }
+    maxChildTasks = num
+  }
 
   if (action === 'escalate') {
     const escalateReason = asNonEmptyString(args.reason, 'reason')
@@ -362,11 +376,15 @@ export async function handleControlManagedMission(
         `Mission 已处于终态 (${mission.ledger.phase})，无法执行 rerun_verify`,
       )
     }
-    const res = await missionService.controlMission({
-      chatId: missionChatId,
-      action: 'rerun_verify',
-      ...(reason !== undefined ? { reason } : {}),
-    })
+    const res = await missionService.controlMission(
+      {
+        chatId: missionChatId,
+        action: 'rerun_verify',
+        ...(reason !== undefined ? { reason } : {}),
+        ...(maxChildTasks !== undefined ? { maxChildTasks } : {}),
+      },
+      { budgetExpansionPolicy: 'plan_bounded' },
+    )
     return {
       ok: true,
       action: 'rerun_verify',
@@ -419,12 +437,17 @@ export async function handleControlManagedMission(
   // action === 'resume'
   const retryFailedStages =
     typeof args.retryFailedStages === 'boolean' ? args.retryFailedStages : true
-  const res = await missionService.controlMission({
-    chatId: missionChatId,
-    action: 'resume',
-    retryFailedStages,
-    ...(stageId !== undefined ? { stageId } : {}),
-  })
+  const res = await missionService.controlMission(
+    {
+      chatId: missionChatId,
+      action: 'resume',
+      retryFailedStages,
+      ...(stageId !== undefined ? { stageId } : {}),
+      ...(reason !== undefined ? { reason } : {}),
+      ...(maxChildTasks !== undefined ? { maxChildTasks } : {}),
+    },
+    { budgetExpansionPolicy: 'plan_bounded' },
+  )
   return { ok: true, action: 'resume', missionChatId, phase: res.ledger.phase, progress: res.progress }
 }
 

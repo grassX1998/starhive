@@ -163,6 +163,7 @@ export type TaskRecycleSkipReason =
   | 'has_unconfirmed_plan'
   | 'has_active_subtasks'
   | 'has_active_triggers'
+  | 'mission_stage_active'
   | 'pr_closed_unmerged'
   | 'has_pr_or_delivery'
   | 'archive_blocked'
@@ -188,6 +189,8 @@ export interface TaskAutoRecycleDeps {
   isIgnoredChat?: (chatId: string) => boolean
   /** 若存在绑定该任务的启用态 TaskTrigger，禁止自动回收以防触发链路静默断裂。 */
   hasActiveTriggers?: (chatId: string) => boolean | Promise<boolean>
+  /** 若该任务仍绑定于未完成/纠偏/暂停待查的 Mission 阶段，由 Mission 单一所有权托管，禁止提前自动回收。 */
+  isActiveMissionStageTask?: (chatId: string) => boolean
   isStopped: () => boolean
   isDraining: () => boolean
   isTaskActivelyRunning: (chatId: string) => Promise<boolean>
@@ -334,6 +337,7 @@ export class TaskAutoRecycler {
   schedule(chatId: string, delayOverrideMs?: number): void {
     if (this.deps.isStopped() || this.deps.isDraining()) return
     if (this.deps.isIgnoredChat?.(chatId) === true) return
+    if (this.deps.isActiveMissionStageTask?.(chatId) === true) return
     const gen = this.bumpGeneration(chatId)
     void this.scheduleIfEligible(chatId, gen, delayOverrideMs).catch(() => undefined)
   }
@@ -382,6 +386,7 @@ export class TaskAutoRecycler {
     for (const meta of metas) {
       if (meta.archived === true || meta.closedAt !== undefined) continue
       if (this.deps.isIgnoredChat?.(meta.chatId) === true) continue
+      if (this.deps.isActiveMissionStageTask?.(meta.chatId) === true) continue
       const policy = resolveTaskAutoRecyclePolicy(meta)
       if (policy === null) continue
       if (this.deps.isOwnedTask !== undefined && !this.deps.isOwnedTask(meta)) continue
@@ -444,6 +449,7 @@ export class TaskAutoRecycler {
     delayOverrideMs?: number,
   ): Promise<void> {
     if (this.deps.isStopped() || this.deps.isDraining()) return
+    if (this.deps.isActiveMissionStageTask?.(chatId) === true) return
     const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
     if (meta === null || meta.archived === true || meta.closedAt !== undefined) return
     const policy = resolveTaskAutoRecyclePolicy(meta)
@@ -463,6 +469,7 @@ export class TaskAutoRecycler {
 
   private async maybeScheduleAfterToolSettled(chatId: string): Promise<void> {
     if (this.deps.isStopped() || this.deps.isDraining() || this.timers.has(chatId) || this.inFlight.has(chatId)) return
+    if (this.deps.isActiveMissionStageTask?.(chatId) === true) return
     const startGen = this.generations.get(chatId) ?? 0
     const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
     if (meta === null || meta.archived === true || meta.closedAt !== undefined) return
@@ -509,6 +516,7 @@ export class TaskAutoRecycler {
       if (policy !== 'on_stage_done' && meta.planFiles !== undefined && meta.planFiles.length > 0) return { archived: false, reason: 'has_unconfirmed_plan' }
       if (await this.hasActiveSubtasks(meta)) return { archived: false, reason: 'has_active_subtasks' }
       if (this.deps.hasActiveTriggers !== undefined && (await this.deps.hasActiveTriggers(chatId))) return { archived: false, reason: 'has_active_triggers' }
+      if (this.deps.isActiveMissionStageTask?.(chatId) === true) return { archived: false, reason: 'mission_stage_active' }
 
       const [remote, delivery] = await Promise.all([
         readTaskRemoteStatus(this.deps.brokerRoot, chatId).catch(() => null),

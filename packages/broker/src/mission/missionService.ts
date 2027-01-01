@@ -25,6 +25,7 @@ import {
 import type { Logger } from '../log.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
+import { assertControlMissionBudgetInput, type MissionBudgetExpansionPolicy } from './budgetExpansion.js'
 import { areStageArtifactsEqual, extractStageArtifactsFromDetail } from './contextBuilder.js'
 import { computeMissionProgress } from './ledgerTransitions.js'
 import type { MissionRunner } from './missionRunner.js'
@@ -400,39 +401,34 @@ export class MissionService {
     return { missions: items.slice(0, limit) }
   }
 
-  async controlMission(input: MissionControlBody): Promise<MissionControlResponse> {
+  async controlMission(
+    input: MissionControlBody,
+    options?: { budgetExpansionPolicy?: MissionBudgetExpansionPolicy },
+  ): Promise<MissionControlResponse> {
+    const budgetPolicy = options?.budgetExpansionPolicy ?? 'unbounded'
+    assertControlMissionBudgetInput(input, budgetPolicy)
     let ledger: MissionLedger
     switch (input.action) {
-      case 'start':
-        ledger = await this.deps.runner.startMission(input.chatId)
-        break
-      case 'pause':
-        ledger = await this.deps.runner.pauseMission(input.chatId, input.reason)
-        break
+      case 'start': ledger = await this.deps.runner.startMission(input.chatId); break
+      case 'pause': ledger = await this.deps.runner.pauseMission(input.chatId, input.reason); break
       case 'resume':
         ledger = await this.deps.runner.resumeMission(input.chatId, {
           retryFailedStages: input.retryFailedStages ?? true,
           ...(input.stageId !== undefined ? { stageId: input.stageId } : {}),
+          ...(input.maxChildTasks !== undefined ? { maxChildTasks: input.maxChildTasks, budgetExpansionPolicy: budgetPolicy } : {}),
+          ...(input.reason !== undefined ? { reason: input.reason } : {}),
         })
         break
-      case 'cancel':
-        ledger = await this.deps.runner.cancelMission(input.chatId, input.reason)
-        break
+      case 'cancel': ledger = await this.deps.runner.cancelMission(input.chatId, input.reason); break
       case 'skip_stage':
-        if (input.stageId === undefined || input.stageId.trim().length === 0) {
-          throw new BrokerRequestError('BAD_REQUEST', 'skip_stage 操作必须提供 stageId')
-        }
+        if (input.stageId === undefined || input.stageId.trim().length === 0) throw new BrokerRequestError('BAD_REQUEST', 'skip_stage 操作必须提供 stageId')
         ledger = await this.deps.runner.skipStage(input.chatId, input.stageId, input.reason)
         break
       case 'rerun_verify':
-        ledger = await this.deps.runner.rerunVerify(input.chatId, input.reason)
+        ledger = await this.deps.runner.rerunVerify(input.chatId, input.reason, input.maxChildTasks !== undefined ? { maxChildTasks: input.maxChildTasks, budgetExpansionPolicy: budgetPolicy } : undefined)
         break
     }
-    return {
-      chatId: input.chatId,
-      ledger,
-      progress: computeMissionProgress(ledger),
-    }
+    return { chatId: input.chatId, ledger, progress: computeMissionProgress(ledger) }
   }
 
   async updateMissionStages(

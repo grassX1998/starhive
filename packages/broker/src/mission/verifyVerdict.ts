@@ -1,10 +1,17 @@
 import {
+  isBlockingVerifyFindingSeverity,
   missionVerifyResultSchema,
   type MissionAcceptanceCriterion,
   type MissionStageArtifacts,
   type MissionVerifyCriterionResult,
+  type MissionVerifyFinding,
   type MissionVerifyResult,
 } from '@starhive/protocol'
+
+/** 终态验收阶段同子任务轻量 JSON 格式纠偏最大尝试次数（硬上限 1 轮）。 */
+export const MAX_VERIFY_VERDICT_REPAIR_ATTEMPTS = 1
+
+export type VerifyFailureKind = 'format_error' | 'verdict_fail'
 
 export type VerifyEvaluationResult =
   | {
@@ -14,6 +21,8 @@ export type VerifyEvaluationResult =
     }
   | {
       passed: false
+      failureKind: VerifyFailureKind
+      formatErrorDetail?: string
       reason: string
       verifyResult?: MissionVerifyResult
       summary: string
@@ -35,7 +44,7 @@ export function extractVerifyVerdictJson(text: string): string | null {
 }
 
 function formatBlockingFindings(result: MissionVerifyResult): string {
-  const blocking = result.findings.filter(f => f.severity === 'P0' || f.severity === 'P1')
+  const blocking = result.findings.filter(f => isBlockingVerifyFindingSeverity(f.severity))
   if (blocking.length === 0) return ''
   const preview = blocking
     .slice(0, 5)
@@ -43,6 +52,26 @@ function formatBlockingFindings(result: MissionVerifyResult): string {
     .join('；')
   const more = blocking.length > 5 ? ` 等共 ${blocking.length} 项` : ''
   return `${preview}${more}`
+}
+
+/** 格式化非阻断建议（P2/P3/info）计数摘要，仅 P2 时保持紧凑文案兼容。 */
+export function formatNonBlockingFindingsBreakdown(
+  findings: readonly MissionVerifyFinding[],
+): { total: number; p2: number; p3: number; info: number; detailText: string } {
+  let p2 = 0
+  let p3 = 0
+  let info = 0
+  for (const f of findings) {
+    if (f.severity === 'P2') p2 += 1
+    else if (f.severity === 'P3') p3 += 1
+    else if (f.severity === 'info') info += 1
+  }
+  const total = p2 + p3 + info
+  const parts: string[] = []
+  if (p2 > 0) parts.push(`P2=${p2}`)
+  if (p3 > 0) parts.push(`P3=${p3}`)
+  if (info > 0) parts.push(`info=${info}`)
+  return { total, p2, p3, info, detailText: parts.join('/') }
 }
 
 function formatFailedChecks(result: MissionVerifyResult): string {
@@ -54,6 +83,11 @@ function formatFailedChecks(result: MissionVerifyResult): string {
     .join('、')
   const more = failed.length > 5 ? ` 等共 ${failed.length} 项` : ''
   return `${preview}${more}`
+}
+
+interface RtmGateEvaluation {
+  reasons: string[]
+  isPureFormatOmission: boolean
 }
 
 /**
@@ -68,9 +102,12 @@ function formatFailedChecks(result: MissionVerifyResult): string {
 function evaluateRtmCriteriaGate(
   acceptanceCriteria: readonly MissionAcceptanceCriterion[],
   criteriaResults: readonly MissionVerifyCriterionResult[] | undefined,
-): string[] {
+): RtmGateEvaluation {
   if (criteriaResults === undefined || criteriaResults.length === 0) {
-    return [`未输出 RTM 验收标准逐项判定（criteriaResults 缺失或为空，声明共 ${acceptanceCriteria.length} 项 AC）`]
+    return {
+      reasons: [`未输出 RTM 验收标准逐项判定（criteriaResults 缺失或为空，声明共 ${acceptanceCriteria.length} 项 AC）`],
+      isPureFormatOmission: true,
+    }
   }
 
   const declaredById = new Map<string, MissionAcceptanceCriterion>(
@@ -128,7 +165,13 @@ function evaluateRtmCriteriaGate(
   if (illegalMandatoryWaivedIds.size > 0) {
     reasons.push(`强制必达 AC（mandatory=true）禁止自动豁免放行：${[...illegalMandatoryWaivedIds].join('、')}`)
   }
-  return reasons
+  const isPureFormatOmission =
+    reasons.length > 0 &&
+    unmetIds.size === 0 &&
+    missingWaiveReasonIds.size === 0 &&
+    illegalMandatoryWaivedIds.size === 0 &&
+    (missingIds.length > 0 || duplicateIds.size > 0 || unknownIds.size > 0)
+  return { reasons, isPureFormatOmission }
 }
 
 /**
@@ -137,10 +180,10 @@ function evaluateRtmCriteriaGate(
  *   1. 提取到 `starhive-verify-verdict` 围栏块并合法 JSON.parse；
  *   2. 通过 `missionVerifyResultSchema` Zod 校验；
  *   3. `verdict === 'pass'`；
- *   4. `findings` 中 `P0` 与 `P1` 数量均为 0；
+ *   4. `findings` 中 `P0` 与 `P1` 数量均为 0（`P2` / `P3` / `info` 为非阻断建议）；
  *   5. `checks` 至少包含 1 项 `status === 'pass'` 且不存在任何 `status === 'fail'`；
  *   6. 当 `acceptanceCriteria` 非空时，`criteriaResults` 100% 覆盖声明 AC、零 `unmet`、`waived` 必填非空理由且 `mandatory=true` 禁止自动豁免。
- * - 任一条件不满足一律判 FAIL，绝不推进 Mission 完成与自动归档。
+ * - 任一条件不满足一律判 FAIL，绝不推进 Mission 完成与自动归档；同时结构化区分 `format_error` 与 `verdict_fail`。
  */
 export function evaluateVerifyStageOutcome(input: {
   text: string
@@ -149,8 +192,9 @@ export function evaluateVerifyStageOutcome(input: {
 }): VerifyEvaluationResult {
   const rawBlock = extractVerifyVerdictJson(input.text)
   if (rawBlock === null) {
+    const formatErrorDetail = '未输出合法的 ```starhive-verify-verdict ... ``` 围栏块'
     const reason = `验收阶段「${input.stageTitle}」未输出合法的 starhive-verify-verdict 结构化结论块（Fail-Closed 拒判）`
-    return { passed: false, reason, summary: reason }
+    return { passed: false, failureKind: 'format_error', formatErrorDetail, reason, summary: reason }
   }
 
   let parsedJson: unknown
@@ -158,43 +202,64 @@ export function evaluateVerifyStageOutcome(input: {
     parsedJson = JSON.parse(rawBlock)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    const reason = `验收阶段「${input.stageTitle}」的 starhive-verify-verdict JSON 解析失败：${msg}`
-    return { passed: false, reason: reason.slice(0, 1000), summary: reason.slice(0, 2000) }
+    const formatErrorDetail = `starhive-verify-verdict JSON 解析失败：${msg}`
+    const reason = `验收阶段「${input.stageTitle}」的 ${formatErrorDetail}`
+    return {
+      passed: false,
+      failureKind: 'format_error',
+      formatErrorDetail: formatErrorDetail.slice(0, 600),
+      reason: reason.slice(0, 1000),
+      summary: reason.slice(0, 2000),
+    }
   }
 
   const validated = missionVerifyResultSchema.safeParse(parsedJson)
   if (!validated.success) {
-    const firstIssue = validated.error.issues[0]
-    const issuePath = firstIssue ? `${firstIssue.path.join('.') || 'root'}: ${firstIssue.message}` : validated.error.message
-    const reason = `验收阶段「${input.stageTitle}」的 starhive-verify-verdict Schema 校验失败（${issuePath}）`
-    return { passed: false, reason: reason.slice(0, 1000), summary: reason.slice(0, 2000) }
+    const issuePreview = validated.error.issues
+      .slice(0, 3)
+      .map(i => `${i.path.join('.') || 'root'}: ${i.message}`)
+      .join('；')
+    const issuePath = issuePreview || validated.error.message
+    const formatErrorDetail = `starhive-verify-verdict Schema 校验失败（${issuePath}）`
+    const reason = `验收阶段「${input.stageTitle}」的 ${formatErrorDetail}`
+    return {
+      passed: false,
+      failureKind: 'format_error',
+      formatErrorDetail: formatErrorDetail.slice(0, 600),
+      reason: reason.slice(0, 1000),
+      summary: reason.slice(0, 2000),
+    }
   }
 
   const result = validated.data
   const p0Count = result.findings.filter(f => f.severity === 'P0').length
   const p1Count = result.findings.filter(f => f.severity === 'P1').length
-  const p2Count = result.findings.filter(f => f.severity === 'P2').length
+  const nonBlocking = formatNonBlockingFindingsBreakdown(result.findings)
   const passChecks = result.checks.filter(c => c.status === 'pass').length
   const failChecks = result.checks.filter(c => c.status === 'fail').length
 
-  const failReasons: string[] = []
+  const coreFailReasons: string[] = []
   if (result.verdict !== 'pass') {
-    failReasons.push(`裁决为 fail（${result.summary.slice(0, 300)}）`)
+    coreFailReasons.push(`裁决为 fail（${result.summary.slice(0, 300)}）`)
   }
   if (p0Count > 0 || p1Count > 0) {
-    failReasons.push(`存在阻断性缺陷 P0=${p0Count}/P1=${p1Count}：${formatBlockingFindings(result)}`)
+    coreFailReasons.push(`存在阻断性缺陷 P0=${p0Count}/P1=${p1Count}：${formatBlockingFindings(result)}`)
   }
   if (failChecks > 0) {
-    failReasons.push(`存在 ${failChecks} 项失败检查：${formatFailedChecks(result)}`)
+    coreFailReasons.push(`存在 ${failChecks} 项失败检查：${formatFailedChecks(result)}`)
   }
   if (passChecks === 0) {
-    failReasons.push('未提供至少 1 项通过（pass）的实测检查证据')
-  }
-  if (input.acceptanceCriteria !== undefined && input.acceptanceCriteria.length > 0) {
-    failReasons.push(...evaluateRtmCriteriaGate(input.acceptanceCriteria, result.criteriaResults))
+    coreFailReasons.push('未提供至少 1 项通过（pass）的实测检查证据')
   }
 
+  const rtmEval: RtmGateEvaluation =
+    input.acceptanceCriteria !== undefined && input.acceptanceCriteria.length > 0
+      ? evaluateRtmCriteriaGate(input.acceptanceCriteria, result.criteriaResults)
+      : { reasons: [], isPureFormatOmission: false }
+  const failReasons = [...coreFailReasons, ...rtmEval.reasons]
+
   if (failReasons.length > 0) {
+    const isPureRtmFormatError = coreFailReasons.length === 0 && rtmEval.isPureFormatOmission
     const normalizedResult: MissionVerifyResult = { ...result, verdict: 'fail' }
     const reason = `验收未通过 [${result.tier}]：${failReasons.join('；')}`.slice(0, 1000)
     const summary = `[验收 FAIL · ${result.tier}] ${result.summary}${
@@ -202,14 +267,23 @@ export function evaluateVerifyStageOutcome(input: {
     }`.slice(0, 2000)
     return {
       passed: false,
+      failureKind: isPureRtmFormatError ? 'format_error' : 'verdict_fail',
+      ...(isPureRtmFormatError
+        ? { formatErrorDetail: rtmEval.reasons.join('；').slice(0, 600) }
+        : {}),
       reason,
       verifyResult: normalizedResult,
       summary,
     }
   }
 
-  const p2Suffix = p2Count > 0 ? `（含 ${p2Count} 条 P2 非阻断建议）` : ''
-  const summary = `[验收 PASS · ${result.tier}] ${result.summary}${p2Suffix}`.slice(0, 2000)
+  const nonBlockingSuffix =
+    nonBlocking.total === 0
+      ? ''
+      : nonBlocking.p3 === 0 && nonBlocking.info === 0
+        ? `（含 ${nonBlocking.p2} 条 P2 非阻断建议）`
+        : `（含 ${nonBlocking.total} 条非阻断建议：${nonBlocking.detailText}）`
+  const summary = `[验收 PASS · ${result.tier}] ${result.summary}${nonBlockingSuffix}`.slice(0, 2000)
   return {
     passed: true,
     verifyResult: result,
@@ -246,6 +320,8 @@ export function resolveVerifyStageCompletion(args: {
   acceptanceCriteria?: readonly MissionAcceptanceCriterion[]
 }): {
   passed: boolean
+  failureKind?: VerifyFailureKind
+  formatErrorDetail?: string
   reason?: string
   extracted: { artifacts?: MissionStageArtifacts; summary: string }
 } {
@@ -258,5 +334,13 @@ export function resolveVerifyStageCompletion(args: {
   const extracted = mergeVerifyOutcomeIntoArtifacts(args.existingArtifacts, evaluation)
   return evaluation.passed
     ? { passed: true, extracted }
-    : { passed: false, reason: evaluation.reason, extracted }
+    : {
+        passed: false,
+        failureKind: evaluation.failureKind,
+        ...(evaluation.formatErrorDetail !== undefined
+          ? { formatErrorDetail: evaluation.formatErrorDetail }
+          : {}),
+        reason: evaluation.reason,
+        extracted,
+      }
 }

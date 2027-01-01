@@ -98,6 +98,7 @@ export const missionControlBodySchema = z
     reason: z.string().max(1000).optional(),
     stageId: nonEmptyStringSchema.max(64).optional(),
     retryFailedStages: z.boolean().optional(),
+    maxChildTasks: z.number().int().min(1).max(64).optional(),
   })
   .strict()
 

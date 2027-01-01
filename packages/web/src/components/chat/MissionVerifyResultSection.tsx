@@ -13,6 +13,8 @@ const SEVERITY_ORDER: Record<MissionVerifyFinding['severity'], number> = {
   P0: 0,
   P1: 1,
   P2: 2,
+  P3: 3,
+  info: 4,
 }
 
 type RtmDisplayStatus = MissionVerifyCriterionResult['status'] | 'missing'
@@ -96,13 +98,17 @@ function checkStatusLabel(status: MissionVerifyCheck['status']): string {
 function findingCardClass(severity: MissionVerifyFinding['severity']): string {
   if (severity === 'P0') return `${styles.verifyFindingCard} ${styles.verifyFindingP0}`
   if (severity === 'P1') return `${styles.verifyFindingCard} ${styles.verifyFindingP1}`
-  return `${styles.verifyFindingCard} ${styles.verifyFindingP2}`
+  if (severity === 'P2') return `${styles.verifyFindingCard} ${styles.verifyFindingP2}`
+  if (severity === 'P3') return `${styles.verifyFindingCard} ${styles.verifyFindingP3}`
+  return `${styles.verifyFindingCard} ${styles.verifyFindingInfo}`
 }
 
 function findingSeverityClass(severity: MissionVerifyFinding['severity']): string {
   if (severity === 'P0') return `${styles.verifySeverityTag} ${styles.verifySeverityP0}`
   if (severity === 'P1') return `${styles.verifySeverityTag} ${styles.verifySeverityP1}`
-  return `${styles.verifySeverityTag} ${styles.verifySeverityP2}`
+  if (severity === 'P2') return `${styles.verifySeverityTag} ${styles.verifySeverityP2}`
+  if (severity === 'P3') return `${styles.verifySeverityTag} ${styles.verifySeverityP3}`
+  return `${styles.verifySeverityTag} ${styles.verifySeverityInfo}`
 }
 
 export interface MissionVerifyResultSectionProps {
@@ -111,7 +117,7 @@ export interface MissionVerifyResultSectionProps {
   onSelectStage?: (stageId: string, scrollIntoView: boolean) => void
 }
 
-/** 阶段抽屉中的结构化验收结论区块：验收摘要、需求验收矩阵（RTM）、检查项证据列表与 P0/P1/P2 分级缺陷清单。 */
+/** 阶段抽屉中的结构化验收结论区块：验收摘要、需求验收矩阵（RTM）、检查项证据列表与 P0/P1/P2/P3/info 分级缺陷清单。 */
 export function MissionVerifyResultSection({
   result,
   acceptanceCriteria,
@@ -124,6 +130,11 @@ export function MissionVerifyResultSection({
   const p0Count = sortedFindings.filter(f => f.severity === 'P0').length
   const p1Count = sortedFindings.filter(f => f.severity === 'P1').length
   const p2Count = sortedFindings.filter(f => f.severity === 'P2').length
+  const p3Count = sortedFindings.filter(f => f.severity === 'P3').length
+  const infoCount = sortedFindings.filter(f => f.severity === 'info').length
+  const findingCountParts = [`P0=${p0Count}`, `P1=${p1Count}`, `P2=${p2Count}`]
+  if (p3Count > 0) findingCountParts.push(`P3=${p3Count}`)
+  if (infoCount > 0) findingCountParts.push(`info=${infoCount}`)
 
   const rtmRows = buildRtmDisplayRows(acceptanceCriteria, result.criteriaResults)
   const rtmMetCount = rtmRows.filter(r => r.status === 'met').length
@@ -269,10 +280,8 @@ export function MissionVerifyResultSection({
       <div className={styles.verifySubBlock}>
         <div className={styles.dSectionHead}>
           <span className={styles.dLabel}>缺陷与建议清单</span>
-          <span className={styles.dHint}>
-            {sortedFindings.length === 0
-              ? '0 项'
-              : `P0=${p0Count} · P1=${p1Count} · P2=${p2Count}`}
+          <span className={styles.dHint} data-testid="mission-drawer-verify-findings-counts">
+            {sortedFindings.length === 0 ? '0 项' : findingCountParts.join(' · ')}
           </span>
         </div>
         {sortedFindings.length === 0 ? (

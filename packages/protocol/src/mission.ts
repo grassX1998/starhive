@@ -169,6 +169,8 @@ export const missionStageSchema = z
     waitingHolderChatId: opaqueIdSchema.optional(),
     /** 运行态退避重试次数（用于 Pre-Verify 基线同步与 INPLACE_LOCKED 退避，重启后持久化续接）。 */
     waitingAttempt: z.number().int().min(0).max(10).optional(),
+    /** 终态验收阶段同子任务 JSON 格式纠偏已尝试次数（上限 1，resetStageToPending 时清零）。 */
+    verdictRepairAttempts: z.number().int().min(0).max(3).optional(),
     /** 单阶段交付策略覆盖（优先级高于 Mission 级 deliveryOverride 与项目默认）。 */
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
     baseRef: nonEmptyStringSchema.max(200).optional(),

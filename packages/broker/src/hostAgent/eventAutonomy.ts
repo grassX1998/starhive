@@ -95,6 +95,7 @@ export interface EventTurnL0ControlMissionCheck {
   action: string
   exists: boolean
   isOwnedBySelfBot: boolean
+  hasMaxChildTasks?: boolean
 }
 
 export interface EventTurnL0PauseTaskDeliveryCheck {
@@ -277,6 +278,13 @@ export function evaluateEventTurnL0Action(
 
   if (input.toolName === 'control_mission') {
     const check = input.controlMission
+    if (check?.hasMaxChildTasks === true) {
+      return {
+        allowed: false,
+        code: 'control_mission_budget_expansion_denied',
+        reason: '权限拒绝：后台事件 Turn 严禁扩容 maxChildTasks，请放入「待你拍板」由用户确认',
+      }
+    }
     if (check === undefined || check.action !== 'pause') {
       return {
         allowed: false,
@@ -535,11 +543,12 @@ export async function authorizeEventControlMission(args: {
   turnUsed: number
   chatId: string
   action: string
+  maxChildTasks?: number
 }): Promise<EventTurnL0AuthDecision> {
   if (args.ctx.origin !== 'event') return { allowed: true, autoHandled: false }
   const bridge = args.eventAutonomy
   const inspected =
-    args.action === 'pause' && bridge?.inspectMissionForEventBrake !== undefined
+    args.action === 'pause' && args.maxChildTasks === undefined && bridge?.inspectMissionForEventBrake !== undefined
       ? await bridge.inspectMissionForEventBrake(args.chatId)
       : { exists: false, isOwnedBySelfBot: false }
   return evaluateEventTurnL0Action({
@@ -556,6 +565,7 @@ export async function authorizeEventControlMission(args: {
       action: args.action,
       exists: inspected.exists,
       isOwnedBySelfBot: inspected.isOwnedBySelfBot,
+      ...(args.maxChildTasks !== undefined ? { hasMaxChildTasks: true } : {}),
     },
   })
 }

@@ -316,10 +316,27 @@ export function buildMissionFinalSummary(
     if (prRef !== undefined) {
       deliverables.push(`${s.title}: ${prRef}`.slice(0, 512))
     } else if (verifyRes !== undefined) {
-      const p2Count = verifyRes.findings.filter(f => f.severity === 'P2').length
-      const p2Tag = p2Count > 0 ? `，P2 建议 ${p2Count} 条` : ''
+      let p2Count = 0
+      let p3Count = 0
+      let infoCount = 0
+      for (const f of verifyRes.findings) {
+        if (f.severity === 'P2') p2Count += 1
+        else if (f.severity === 'P3') p3Count += 1
+        else if (f.severity === 'info') infoCount += 1
+      }
+      const nonBlockingTotal = p2Count + p3Count + infoCount
+      const nonBlockingTag =
+        nonBlockingTotal === 0
+          ? ''
+          : p3Count === 0 && infoCount === 0
+            ? `，P2 建议 ${p2Count} 条`
+            : `，非阻断建议 ${nonBlockingTotal} 条（${[
+                ...(p2Count > 0 ? [`P2=${p2Count}`] : []),
+                ...(p3Count > 0 ? [`P3=${p3Count}`] : []),
+                ...(infoCount > 0 ? [`info=${infoCount}`] : []),
+              ].join('/')}）`
       deliverables.push(
-        `${s.title}: [${verifyRes.tier} ${verifyRes.verdict.toUpperCase()}${p2Tag}] ${verifyRes.summary}`.slice(
+        `${s.title}: [${verifyRes.tier} ${verifyRes.verdict.toUpperCase()}${nonBlockingTag}] ${verifyRes.summary}`.slice(
           0,
           512,
         ),
