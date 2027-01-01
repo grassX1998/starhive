@@ -37,7 +37,7 @@ describe('Phase 1 broker local stores & control socket', () => {
     return dir
   }
 
-  it('persists local projects idempotently and merges migrated projects', () => {
+  it('persists local projects idempotently and supports add/remove reload', () => {
     const root = makeDir()
     expect(normalizeLocalProjectPath('/home/user/repo///')).toBe('/home/user/repo')
     expect(normalizeLocalProjectPath('/')).toBe('/')
@@ -50,22 +50,15 @@ describe('Phase 1 broker local stores & control socket', () => {
     expect(added.changed).toBe(true)
     expect(added.project.path).toBe('/home/user/app')
     expect(store.add('/home/user/app', '2026-11-25T11:00:00.000Z').changed).toBe(false)
+    expect(store.add('/home/user/other', '2026-11-21T00:00:00.000Z').changed).toBe(true)
 
     // Reload from disk
     const reloaded = new LocalProjectsStore(root)
-    expect(reloaded.list()).toEqual([{ path: '/home/user/app', addedAt: '2026-11-25T10:00:00.000Z' }])
-
-    expect(
-      reloaded.mergeFromRemote([
-        { path: '/home/user/app', addedAt: '2026-11-20T00:00:00.000Z' },
-        { path: '/home/user/other', addedAt: '2026-11-21T00:00:00.000Z' },
-      ]),
-    ).toBe(true)
     expect(reloaded.list().map(p => p.path)).toEqual(['/home/user/other', '/home/user/app'])
 
     expect(reloaded.remove('/home/user/other')).toBe(true)
     expect(reloaded.list().map(p => p.path)).toEqual(['/home/user/app'])
-    expect(changes).toEqual([1])
+    expect(changes).toEqual([1, 2])
   })
 
   it('rejects hidden device-workspace registration and prunes legacy dirty entries on load', () => {
@@ -87,9 +80,6 @@ describe('Phase 1 broker local stores & control socket', () => {
     expect(store.list().map(p => p.path)).toEqual(['/home/user/real-repo'])
     expect(() => store.add(hiddenPath)).toThrow(/隐藏系统工作区/)
     expect(() => store.add(join(hiddenPath, 'sub'))).toThrow(/隐藏系统工作区/)
-    expect(
-      store.mergeFromRemote([{ path: hiddenPath, addedAt: '2026-11-19T00:00:00.000Z' }]),
-    ).toBe(false)
     expect(store.list().map(p => p.path)).toEqual(['/home/user/real-repo'])
   })
 

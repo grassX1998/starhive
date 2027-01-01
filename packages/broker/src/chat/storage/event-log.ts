@@ -332,8 +332,6 @@ export interface ReadChatLogOptions {
    * 避免 Broker 并发只读路径在写入窗口内截断正在追加的事件。
    */
   repair?: boolean
-  /** `repair` 的兼容别名（与 `repair` 等价）。 */
-  repairTail?: boolean
   /** 可选结构化告警日志器（检测到非递增/撞号 seq 时输出告警）。 */
   logger?: Logger
 }
@@ -341,7 +339,7 @@ export interface ReadChatLogOptions {
 /**
  * 读取 jsonl，容忍未来格式；默认严格只读（绝不修改磁盘文件）。
  *
- * 仅当 `options.repair === true` 或 `options.repairTail === true` 且存在尾部坏行时，
+ * 仅当 `options.repair === true` 且存在尾部坏行时，
  * 先备份原始字节为 `events.jsonl.corrupt-<时间戳>`，再通过 `temp -> fsync -> rename` 原子替换。
  */
 export async function readChatLog(
@@ -399,7 +397,7 @@ export async function readChatLog(
     lastAccepted = index
   }
   const truncated = lastBad > lastAccepted
-  if (truncated && (options.repair === true || options.repairTail === true)) {
+  if (truncated && options.repair === true) {
     // 先备份原始字节（含中间坏行），再通过 temp -> fsync -> rename 原子替换为合法前缀。
     await writeFile(corruptBackupPath(paths.eventsPath), buffer, { mode: 0o600 })
     const repaired = keptLines.length > 0 ? `${keptLines.join('\n')}\n` : ''

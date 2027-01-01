@@ -14,9 +14,7 @@ const ALT = isMac() ? '⌥' : 'Alt+'
 
 export interface StatusBarProps {
   connection: ConnectionPhase
-  gatewayUpdating: boolean
   gatewayVersion: string | undefined
-  gatewayUpdateAvailable: string | undefined
   deviceId: string | undefined
   projectPath: string | undefined
   devices: DeviceSummary[]
@@ -34,9 +32,7 @@ export function StatusBar(props: StatusBarProps): ReactNode {
   const statusText =
     props.connection !== 'open' ? '状态待确认' : device?.status === 'online' ? '在线' : '离线'
   const versionText =
-    props.gatewayVersion === undefined
-      ? 'starhive'
-      : `starhive ${props.gatewayVersion}${props.gatewayUpdateAvailable === undefined ? '' : ' · 可更新'}`
+    props.gatewayVersion === undefined ? 'starhive' : `starhive ${props.gatewayVersion}`
   const desktopUpdate =
     props.desktopUpdate !== undefined
       ? filterDesktopUpdateState(props.desktopUpdate, props.desktopVersion)
@@ -47,12 +43,7 @@ export function StatusBar(props: StatusBarProps): ReactNode {
       : ''
   return (
     <footer className="status" aria-label="状态栏">
-      {props.gatewayUpdating ? (
-        <span className="sb warn" role="status">
-          <span className="spin" aria-hidden="true" />
-          starhive 正在更新…
-        </span>
-      ) : props.connection === 'open' ? (
+      {props.connection === 'open' ? (
         <span className="sb" title="与 starhive 服务的连接正常">
           <span className="dot" aria-hidden="true" />
           已连接

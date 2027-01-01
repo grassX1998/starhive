@@ -33,7 +33,6 @@ export interface DeviceInfoDialogProps {
   updates: UpdateRecord[]
   ackedUpdates: string[]
   availableVersion: string | undefined
-  gatewayUpdating: boolean
   now: number
   api?: ApiClient
   canWrite?: boolean
@@ -222,7 +221,7 @@ export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
             <button
               type="button"
               className="btn sm"
-              disabled={!online || props.gatewayUpdating}
+              disabled={!online}
               onClick={() => props.onUpdate(update.to)}
             >
               重试更新
@@ -276,7 +275,7 @@ export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
         <button
           type="button"
           className="btn pri sm"
-          disabled={!online || props.gatewayUpdating}
+          disabled={!online}
           onClick={() => {
             if (props.availableVersion !== undefined) props.onUpdate(props.availableVersion)
           }}

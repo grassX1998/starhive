@@ -204,7 +204,6 @@ export class HostSendAndControlOps {
               id: messageId,
               nativeSession,
               generation,
-              ...(preAnchor.opencode !== undefined ? { opencode: preAnchor.opencode } : {}),
             }
             this.ctx.events.setAnchor(messageId, recordedAnchor)
             const actions = computeMessageActions(baseMessage, recordedAnchor, {

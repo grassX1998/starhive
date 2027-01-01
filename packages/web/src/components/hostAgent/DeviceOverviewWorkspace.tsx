@@ -259,7 +259,7 @@ export function DeviceOverviewWorkspace(props: DeviceOverviewWorkspaceProps): Re
                       <button
                         type="button"
                         className={`${hostStyles.btn} ${hostStyles.btnXs} ${hostStyles.btnPri}`}
-                        disabled={!canWrite || ops.gatewayUpdating === true}
+                        disabled={!canWrite}
                         onClick={() => ops.onDeviceUpdate?.(ops.availableVersion!)}
                       >
                         <Icon name="up" />

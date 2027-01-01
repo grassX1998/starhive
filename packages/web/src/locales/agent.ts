@@ -586,13 +586,6 @@ export const AGENT_UI = {
     toolsLimitHint: 'Codex 无法限制工具。选「仅限所选」后，需要确认它在 Codex 里怎么处理。',
     prompt: '指令',
     promptPlaceholder: '它的角色、做事方式和边界',
-    omoSection: 'OpenCode（oh-my-opencode-slim）扩展',
-    omoSkills: '允许的 Skills',
-    omoSkillsHint: '逗号分隔，留空表示不额外授权（例如 simplify）',
-    omoMcps: '允许的 MCP',
-    omoMcpsHint: '逗号分隔，留空表示不额外授权（例如 context7, gh_grep）',
-    omoEditDeny: '禁止编辑文件（只读诊断）',
-    omoEditDenyHint: '为该角色写入 permission.edit = deny（适合 debugger）',
   },
 
   tools: {
@@ -618,12 +611,9 @@ export const AGENT_UI = {
     codexConfirmChosen: 'Codex 里仅指令生效：工具与权限限制无法带过去',
     codexOffChosen: '已选择在 Codex 中停用',
     reasons: {
-      'codex.agent.tool-restriction':
-        'Codex 无法限制这个 Subagent 能用的工具。限制失效可能让它做超出预期的修改，确认前暂不在 Codex 中提供。',
       'codex.mcp.sse-unsupported': 'Codex 不支持旧式 SSE 连接，这个服务在 Codex 对话里不可用',
       'dsh.mcp.sse-unsupported': 'DeepSeek Harness 不支持旧式 SSE 连接，这个服务在 DeepSeek Harness 对话里不可用',
       'agy.mcp.sse-unsupported': 'Antigravity 不支持旧式 SSE 连接，这个服务在 Antigravity 对话里不可用',
-      'agy.unsupported': 'Antigravity 对话暂不使用这一项',
     } as Record<string, string>,
   },
 

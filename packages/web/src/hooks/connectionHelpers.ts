@@ -67,14 +67,6 @@ export function updateNotifyKey(
   return `${update.updateId}\u0000${update.status}`
 }
 
-export function hasActiveGatewayUpdate(updates: readonly UpdateRecord[]): boolean {
-  return updates.some(
-    update =>
-      update.target === 'gateway' &&
-      (update.status === 'pending' || update.status === 'running'),
-  )
-}
-
 /** 同步 gatewayInfo 中的 workspaceId 至 IDB；若切换了工作区则同步清空内存缓存。 */
 export function syncCacheWorkspaceFromGateway(info: GatewayInfoResponse | undefined): void {
   const workspaceId = info?.workspace?.workspaceId

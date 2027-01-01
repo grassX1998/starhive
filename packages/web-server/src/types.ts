@@ -117,7 +117,7 @@ export interface WebAuthProvider {
   login(token: string): Promise<WebSessionResult | undefined> | WebSessionResult | undefined
   loginWithTicket?(ticket: string): WebSessionResult | undefined
   verifyDesktopSecret?(secret: string): AuthPrincipal | undefined
-  verifySessionPrincipal?(cookieValue: string): AuthPrincipal | undefined
+  verifySessionPrincipal(cookieValue: string): AuthPrincipal | undefined
   issueDeviceLoginChallenge?(deviceId: string): DeviceLoginChallengeResponse | undefined
   verifyDeviceLoginChallenge?(input: {
     challengeId: string

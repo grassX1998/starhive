@@ -172,7 +172,7 @@ async function main() {
       '  pr update [--title <t>] [--body <b> | --body-file <path|->] [--auto-merge on|off] [--merge-method ...] [--auto-fix-ci on|off] [--auto-resolve-conflict on|off]',
       '  ci-logs [--failed]                   获取失败 CI 脱敏日志',
       '  pause [--reason <text>]              暂停当前 Task 自动托管',
-      '  review [--engine <codex|opencode|agy|dsh|omo>] [--base <ref>] [--focus <text>] [--latest]  按需执行跨引擎异构对抗评审或查看最近结果',
+      '  review [--engine <codex|agy|dsh>] [--base <ref>] [--focus <text>] [--latest]  按需执行跨引擎异构对抗评审或查看最近结果',
     ].join('\\n'))
     return
   }

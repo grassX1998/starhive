@@ -30,7 +30,6 @@ import {
   RECONNECT_AUTH_PROBE_MIN_INTERVAL_MS,
   buildNextBootstrapRetryState,
   clearAllClientCaches,
-  hasActiveGatewayUpdate,
   hydrateBootstrapMetaFromCache,
   isManagedShell,
   isTerminalUpdateStatus,
@@ -175,7 +174,6 @@ export function useAppConnection(params: UseAppConnectionParams) {
       }
       updatesBootstrappedRef.current = true
       dispatch({ type: 'updates', updates: result.updates })
-      dispatch({ type: 'gateway-updating', value: hasActiveGatewayUpdate(result.updates) })
     }).catch(() => undefined)
     void api.listArtifacts().then(result => dispatch({ type: 'artifacts', artifacts: result.artifacts })).catch(() => undefined)
   }, [api, dispatch])
@@ -342,34 +340,19 @@ export function useAppConnection(params: UseAppConnectionParams) {
   }, [api, clearMenu, connectionRef, dispatch])
 
   const applyUpdateSideEffects = useCallback(
-    (update: UpdateRecord, options?: { syncGatewayUpdating?: boolean }): void => {
-      if (options?.syncGatewayUpdating !== false && update.target === 'gateway') {
-        dispatch({
-          type: 'gateway-updating',
-          value: update.status === 'pending' || update.status === 'running',
-        })
-      }
+    (update: UpdateRecord): void => {
       if (!isTerminalUpdateStatus(update.status)) {
         return
       }
       const key = updateNotifyKey(update)
       if (notifiedRef.current.has(key)) return
-      if (update.target === 'gateway') {
-        notifiedRef.current.add(key)
-        if (update.status === 'succeeded') {
-          showToast(`starhive 已更新到 ${update.to}`, '刷新页面', () => window.location.reload())
-        } else {
-          showToast(updateHeadline(update))
-        }
-        return
-      }
       const device = wsRef.current.devices.find(item => item.deviceId === update.target)
       if (device !== undefined && isUpdateStaleForDevice(update, device.version)) return
       if (update.status !== 'succeeded' && device?.status === 'offline') return
       notifiedRef.current.add(key)
       showToast(updateHeadline(update, device?.hostname))
     },
-    [dispatch, showToast, wsRef],
+    [showToast, wsRef],
   )
 
   const applyDeviceRemoved = useCallback(
@@ -451,7 +434,6 @@ export function useAppConnection(params: UseAppConnectionParams) {
           const bootstrapped = updatesBootstrappedRef.current
           updatesBootstrappedRef.current = true
           dispatch({ type: 'updates', updates: event.updates })
-          dispatch({ type: 'gateway-updating', value: hasActiveGatewayUpdate(event.updates) })
           for (const update of event.updates) {
             if (
               !bootstrapped &&
@@ -461,7 +443,7 @@ export function useAppConnection(params: UseAppConnectionParams) {
               notifiedRef.current.add(updateNotifyKey(update))
               continue
             }
-            applyUpdateSideEffects(update, { syncGatewayUpdating: false })
+            applyUpdateSideEffects(update)
           }
           // 重连后刷新服务元信息，让状态栏版本号与可更新标记同步到最新状态。
           void api

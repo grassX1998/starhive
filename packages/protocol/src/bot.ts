@@ -5,10 +5,8 @@ import { engineNameSchema } from './engines.js'
 import {
   botMemoryBundleV2Schema,
   botMemorySnapshotSchema,
-  botMemorySnapshotV1Schema,
   type BotMemoryBundleV2,
   type BotMemorySnapshot,
-  type BotMemorySnapshotV1,
 } from './memory.js'
 
 /**
@@ -135,10 +133,8 @@ export type BotRegistryRecord = z.infer<typeof botRegistryRecordSchema>
 export {
   botMemoryBundleV2Schema,
   botMemorySnapshotSchema,
-  botMemorySnapshotV1Schema,
   type BotMemoryBundleV2,
   type BotMemorySnapshot,
-  type BotMemorySnapshotV1,
 }
 
 /** 创建集群初始化时的创世总控 `Starhive Bot`（固定宿主于 Root 节点）。 */

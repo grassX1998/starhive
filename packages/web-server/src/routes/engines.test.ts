@@ -370,12 +370,9 @@ describe('MeshWebServer engine management routes', () => {
     }
   })
 
-  it('handles unknown engine/device, offline, unsupported platform, invalid body and preserves probe-auth/login routes', async () => {
+  it('handles unknown engine/device, invalid body, unavailable controller (501) and preserves probe-auth/login routes', async () => {
     const linux = makeDevice({ deviceId: 'dev-linux', status: 'online' })
-    const offline = makeDevice({ deviceId: 'dev-offline', status: 'offline' })
-    const win = makeDevice({ deviceId: 'dev-win', os: 'win32', arch: 'x64', status: 'online' })
-
-    const router = makeRouter([linux, offline, win])
+    const router = makeRouter([linux])
     const sampleSession = {
       sessionId: 'sess-1',
       engine: 'agy',
@@ -395,7 +392,7 @@ describe('MeshWebServer engine management routes', () => {
       return {} as never
     })
 
-    // Without zeroHubControl: fallback paths for GET /engines, POST /ensure, POST /update
+    // Without zeroHubControl: GET /engines reads router summary, POST /ensure & /update return 501
     const { origin, cookie } = await startTestServer({ router })
     const headers = { origin, cookie, 'content-type': 'application/json' }
 
@@ -410,19 +407,6 @@ describe('MeshWebServer engine management routes', () => {
       (await fetch(`${origin}/api/devices/dev-linux/engines/bogus/ensure`, { method: 'POST', headers, body: '{}' })).status,
     ).toBe(404)
 
-    // Offline -> 409
-    expect(
-      (await fetch(`${origin}/api/devices/dev-offline/engines/agy/ensure`, { method: 'POST', headers, body: '{}' })).status,
-    ).toBe(409)
-
-    // Supported win32/x64 for agy -> 200; unsupported win32/x64 for codex -> 400
-    expect(
-      (await fetch(`${origin}/api/devices/dev-win/engines/agy/ensure`, { method: 'POST', headers, body: '{}' })).status,
-    ).toBe(200)
-    expect(
-      (await fetch(`${origin}/api/devices/dev-win/engines/codex/ensure`, { method: 'POST', headers, body: '{}' })).status,
-    ).toBe(400)
-
     // Invalid body -> 400
     expect(
       (await fetch(`${origin}/api/devices/dev-linux/engines/agy/ensure`, {
@@ -432,17 +416,13 @@ describe('MeshWebServer engine management routes', () => {
       })).status,
     ).toBe(400)
 
-    // Valid fallback ensure -> 200 and dispatches engines.ensure RPC
-    const okEnsure = await fetch(`${origin}/api/devices/dev-linux/engines/agy/ensure`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({}),
-    })
-    expect(okEnsure.status).toBe(200)
-    expect(router.request).toHaveBeenCalledWith('dev-linux', 'engines.ensure', {
-      engine: 'agy',
-      version: ENGINE_LOCK.agy['linux-x64'].version,
-    })
+    // Without zeroHubControl controller -> 501 UNSUPPORTED_BY_DEVICE
+    expect(
+      (await fetch(`${origin}/api/devices/dev-linux/engines/agy/ensure`, { method: 'POST', headers, body: '{}' })).status,
+    ).toBe(501)
+    expect(
+      (await fetch(`${origin}/api/devices/dev-linux/engines/agy/update`, { method: 'POST', headers, body: '{}' })).status,
+    ).toBe(501)
 
     // Existing probe-auth and login/start routes still work unchanged
     const probeRes = await fetch(`${origin}/api/devices/dev-linux/engines/probe-auth`, {

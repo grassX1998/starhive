@@ -11,7 +11,6 @@ export interface ChatAnchorEntry {
   id: string
   nativeSession: string
   generation: number
-  opencode?: { messageId: string }
   codex?: { turnId: string }
 }
 
@@ -71,16 +70,6 @@ function parseAnchorLine(line: string): ChatAnchorEntry | null {
     id: record.id,
     nativeSession: record.nativeSession,
     generation: record.generation,
-  }
-  if (
-    typeof record.opencode === 'object' &&
-    record.opencode !== null &&
-    !Array.isArray(record.opencode)
-  ) {
-    const opencode = record.opencode as Record<string, unknown>
-    if (typeof opencode.messageId === 'string' && opencode.messageId.length > 0) {
-      entry.opencode = { messageId: opencode.messageId }
-    }
   }
   if (
     typeof record.codex === 'object' &&

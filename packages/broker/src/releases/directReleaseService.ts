@@ -111,7 +111,7 @@ export class BrokerDirectReleaseService {
   private readonly guard: AutoUpdateGuardStore
   private readonly tracker: DirectUpdateTracker
   private localSource: StoredReleaseSource
-  private localAutoUpdate: AutoUpdatePolicyState = { gateway: false, devices: {} }
+  private localAutoUpdate: AutoUpdatePolicyState = { devices: {} }
   private cache: CachedReleasesFile
   private lastSourceFingerprint: string
   private lastEnabled: boolean
@@ -358,12 +358,10 @@ export class BrokerDirectReleaseService {
     )
     if (fromNs2 !== undefined) {
       return {
-        gateway: false,
         devices: fromNs2.devices !== undefined ? { ...fromNs2.devices } : {},
       }
     }
     return {
-      gateway: this.localAutoUpdate.gateway,
       devices: { ...this.localAutoUpdate.devices },
     }
   }
@@ -400,13 +398,15 @@ export class BrokerDirectReleaseService {
 
   async setAutoUpdate(target: string, enabled: boolean): Promise<AutoUpdatePolicyState> {
     this.assertCanWrite()
+    if (target === 'gateway') {
+      throw new BrokerRequestError(
+        'BAD_REQUEST',
+        'Zero-Hub 模式下不存在中心 Gateway，请针对具体设备节点配置自动更新',
+      )
+    }
     const current = this.getAutoUpdateState()
     const next: AutoUpdatePolicyState = {
-      gateway: target === 'gateway' ? enabled : current.gateway,
-      devices:
-        target === 'gateway'
-          ? { ...current.devices }
-          : { ...current.devices, [target]: enabled },
+      devices: { ...current.devices, [target]: enabled },
     }
     this.localAutoUpdate = next
     if (this.workspace !== null && this.workspace.canWrite) {

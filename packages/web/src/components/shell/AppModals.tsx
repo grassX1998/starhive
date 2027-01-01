@@ -53,7 +53,6 @@ export interface AppModalsProps {
   ws: WorkspaceV2State
   config: ConfigResponse | undefined
   gatewayInfo: GatewayInfoResponse | undefined
-  gatewayUpdating: boolean
   updates: UpdateRecord[]
   artifacts: ArtifactInfo[]
   ackedUpdates: string[]
@@ -83,10 +82,8 @@ export interface AppModalsProps {
   onRemoveDevice: (deviceId: string) => void
   onRenameDevice?: (deviceId: string, name: string | null) => Promise<unknown>
   onDeviceUpdate: (deviceId: string, version: string) => void
-  onGatewayUpdate: (version: string) => void
   onApplyConfig?: (params: BrokerConfigParams) => Promise<void>
   onReloadConfig?: () => Promise<void>
-  onUploadArtifact?: (files: { tgz: File; manifest: File; signature: File }) => Promise<void>
   onLogout: () => void
   onOpenAgentConfig: () => void
   onOpenNetworkPolicy?: (deviceId?: string) => void
@@ -228,7 +225,6 @@ export function AppModals(props: AppModalsProps): ReactNode {
           updates={props.updates}
           ackedUpdates={props.ackedUpdates}
           availableVersion={props.availableVersionFor(device)}
-          gatewayUpdating={props.gatewayUpdating}
           now={props.clock}
           api={props.api}
           canWrite={props.canWrite}
@@ -368,7 +364,6 @@ export function AppModals(props: AppModalsProps): ReactNode {
           devices={ws.devices}
           config={props.config}
           gatewayInfo={props.gatewayInfo}
-          gatewayUpdating={props.gatewayUpdating}
           updates={props.updates}
           artifacts={props.artifacts}
           connection={props.connectionPhase}
@@ -381,9 +376,7 @@ export function AppModals(props: AppModalsProps): ReactNode {
           onPane={pane => dispatch({ type: 'modal', modal: { type: 'prefs', pane } })}
           {...(props.onApplyConfig !== undefined ? { onApplyConfig: props.onApplyConfig } : {})}
           {...(props.onReloadConfig !== undefined ? { onReloadConfig: props.onReloadConfig } : {})}
-          onGatewayUpdate={props.onGatewayUpdate}
           onDeviceUpdate={props.onDeviceUpdate}
-          {...(props.onUploadArtifact !== undefined ? { onUpload: props.onUploadArtifact } : {})}
           onArtifactsSynced={() => {
             void props.api
               .getGatewayInfo()

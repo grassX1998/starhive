@@ -250,25 +250,15 @@ export class WorkspaceBotRegistryService {
 
   async writeMemorySnapshot(
     botId: string,
-    input: BotMemoryBundleV2 | string,
-  ): Promise<BotMemorySnapshot> {
+    input: BotMemoryBundleV2,
+  ): Promise<BotMemoryBundleV2> {
     this.assertCanWrite()
-    if (typeof input !== 'string') {
-      const bundle = botMemoryBundleV2Schema.parse({
-        ...input,
-        botId,
-        updatedAt: this.now(),
-      })
-      await this.workspace.putConfig(botMemoryNs2Key(botId), bundle)
-      return bundle
-    }
-    const snapshot: BotMemorySnapshot = {
-      version: 1,
+    const bundle = botMemoryBundleV2Schema.parse({
+      ...input,
       botId,
-      memory: input.slice(0, 4096),
       updatedAt: this.now(),
-    }
-    await this.workspace.putConfig(botMemoryNs2Key(botId), snapshot)
-    return snapshot
+    })
+    await this.workspace.putConfig(botMemoryNs2Key(botId), bundle)
+    return bundle
   }
 }

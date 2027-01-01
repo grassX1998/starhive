@@ -177,11 +177,8 @@ export class HostSessionOps {
       if (parsed.data.messageId === undefined) {
         throw new ChatOpError('BAD_REQUEST', 'revert stage 需要指定 messageId')
       }
-      const { anchor } = this.requireValidUserAnchor(parsed.data.messageId)
-      if (anchor.opencode?.messageId === undefined || anchor.opencode.messageId.length === 0) {
-        throw new ChatOpError('CONFLICT', '该消息缺少 OpenCode 原生锚点')
-      }
-      nativeMessageId = anchor.opencode.messageId
+      this.requireValidUserAnchor(parsed.data.messageId)
+      nativeMessageId = parsed.data.messageId
     } else {
       if (currentRevert?.staged !== true) {
         throw new ChatOpError('CONFLICT', '当前没有暂存回退')
@@ -349,34 +346,9 @@ export class HostSessionOps {
 
     const adapter = this.ctx.getAdapter()
     if (adapter?.diff !== undefined) {
-      const anchor =
-        parsed.data.messageId !== undefined
-          ? this.ctx.events.getAnchor(parsed.data.messageId)
-          : undefined
-      let nextMessageId: string | undefined
-      if (parsed.data.scope === 'turn' && parsed.data.messageId !== undefined) {
-        const idx = state.messages.findIndex(item => item.id === parsed.data.messageId)
-        if (idx >= 0) {
-          for (let cursor = idx + 1; cursor < state.messages.length; cursor += 1) {
-            const candidate = state.messages[cursor]
-            if (candidate?.role === 'user' && candidate.id !== undefined) {
-              nextMessageId = this.ctx.events.getAnchor(candidate.id)?.opencode?.messageId
-              break
-            }
-          }
-        }
-      }
       const res = await adapter.diff({
         scope: parsed.data.scope,
         ...(parsed.data.messageId !== undefined ? { messageId: parsed.data.messageId } : {}),
-        ...(anchor?.opencode !== undefined
-          ? {
-              opencode: {
-                messageId: anchor.opencode.messageId,
-                ...(nextMessageId !== undefined ? { nextMessageId } : {}),
-              },
-            }
-          : {}),
       })
       const truncated = res.truncated === true || res.patch.length > MAX_CHAT_TEXT_CHARS
       return {

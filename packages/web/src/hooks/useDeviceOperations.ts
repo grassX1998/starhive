@@ -317,10 +317,6 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
         showToast('正在重新连接，稍候…')
         return
       }
-      if (stateRef.current.gatewayUpdating) {
-        showToast('starhive 服务正在更新，稍后再试')
-        return
-      }
       const device = wsRef.current.devices.find(item => item.deviceId === deviceId)
       if (device === undefined || device.status !== 'online') {
         showToast('设备离线，恢复后再试。')
@@ -334,33 +330,7 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
         })
         .catch((error: unknown) => showToast(humanError(error)))
     },
-    [api, applyUpdateSideEffects, canWrite, dispatch, showToast, stateRef, wsRef],
-  )
-
-  const gatewayUpdate = useCallback(
-    (version: string): void => {
-      if (!canWrite) {
-        showToast('正在重新连接，稍候…')
-        return
-      }
-      const busyDevice = stateRef.current.updates.some(
-        update =>
-          update.target !== 'gateway' &&
-          (update.status === 'pending' || update.status === 'running'),
-      )
-      if (busyDevice) {
-        showToast('有设备正在更新，完成后再更新 starhive')
-        return
-      }
-      void api
-        .createUpdate('gateway', version)
-        .then(result => {
-          dispatch({ type: 'update', update: result.update })
-          dispatch({ type: 'gateway-updating', value: true })
-        })
-        .catch((error: unknown) => showToast(humanError(error)))
-    },
-    [api, canWrite, dispatch, showToast, stateRef],
+    [api, applyUpdateSideEffects, canWrite, dispatch, showToast, wsRef],
   )
 
   const runExec = useCallback(
@@ -537,7 +507,6 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
     quickCreate,
     endSession,
     deviceUpdate,
-    gatewayUpdate,
     runExec,
     killExec,
     addProject,

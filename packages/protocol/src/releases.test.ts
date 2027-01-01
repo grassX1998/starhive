@@ -88,7 +88,7 @@ describe('releases protocol schemas', () => {
           prerelease: false,
           assets: [
             {
-              kind: 'gateway',
+              kind: 'broker',
               platform: 'linux-x64',
               version: '0.2.0',
               sizeBytes: 1024,
@@ -98,7 +98,6 @@ describe('releases protocol schemas', () => {
         },
       ],
       autoUpdate: {
-        gateway: true,
         devices: { 'dev-1': true, 'dev-2': false },
       },
     })

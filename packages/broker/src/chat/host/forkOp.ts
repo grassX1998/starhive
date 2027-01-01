@@ -116,13 +116,12 @@ export async function executeHostForkOp(
         const seq = idx + 1
         const id = `m${seq}`
         const entry: ChatAnchorEntry | undefined =
-          item.opencode !== undefined || item.codex !== undefined
+          item.codex !== undefined
             ? {
                 id,
                 nativeSession: forkResult.resumeId,
                 generation: 0,
-                ...(item.opencode !== undefined ? { opencode: item.opencode } : {}),
-                ...(item.codex !== undefined ? { codex: item.codex } : {}),
+                codex: item.codex,
               }
             : undefined
         if (entry !== undefined) childAnchors.push(entry)
