@@ -77,9 +77,12 @@ export const agentConfigPutResponseSchema = z.object({
 
 export type AgentConfigPutResponse = z.infer<typeof agentConfigPutResponseSchema>
 
-/** PUT 版本冲突（HTTP 409）。 */
+/** PUT 版本冲突（HTTP 409，符合 apiErrorResponseSchema 并附带服务端最新 rev）。 */
 export const agentConfigConflictResponseSchema = z.object({
-  error: z.literal('CONFLICT'),
+  error: z.object({
+    code: z.literal('CONFLICT'),
+    message: z.string(),
+  }),
   rev: z.number().int().nonnegative(),
 })
 

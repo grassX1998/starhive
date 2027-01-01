@@ -1251,4 +1251,74 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     expect(orchestratorDuringEnsureHost).toEqual(orchestrator)
     expect(orchestratorDuringInitialSend).toEqual(orchestrator)
   })
+
+  it('cleans up inFlightCreates on pre-stage sync/async errors so retrying with the same opId succeeds', async () => {
+    const brokerRoot = await newDir('starhive-task-inflight-leak-')
+    const repo = await createRepo()
+    const wtPath = join(brokerRoot, 'wt-retry-ok')
+    await mkdir(wtPath, { recursive: true })
+
+    let cwdAttempt = 0
+    let inspectAttempt = 0
+    const ctx = {
+      root: brokerRoot,
+      logger: silentLogger,
+      now: () => new Date('2027-01-01T00:00:00.000Z'),
+      notifyChatsChanged: vi.fn(),
+      listSummaryCache: new Map(),
+      resolveChatCwd: (p: string) => {
+        cwdAttempt += 1
+        if (cwdAttempt === 1) {
+          // 模拟首次前置校验同步抛错（在任何 await 之前）
+          throw new Error('sync cwd error')
+        }
+        return Promise.resolve(p)
+      },
+      allocateChatId: async () => 'chat-retry-ok',
+      ensureHost: async () => ({}) as never,
+      runtimeFor: () => ({}) as never,
+      requestHost: async () => ({ ok: true }),
+      runtimes: new Map(),
+      launcher: { stop: vi.fn(async () => undefined) },
+      closeServer: vi.fn(async () => undefined),
+      sink: { sendEvent: () => true, sendTaskSetupProgress: () => true },
+      setupScriptTimeoutMs: 5_000,
+      env: process.env,
+      git: {
+        inspectDirectory: async () => {
+          inspectAttempt += 1
+          if (inspectAttempt === 1) {
+            // 模拟第二次前置异步探测返回非 Git 目录触发工作区模式校验失败
+            return { vcsKind: 'non-git' as const }
+          }
+          return { vcsKind: 'git-remote' as const, defaultBranch: 'main' }
+        },
+        worktreeCreate: async () => ({ path: wtPath, branch: 'feat/retry-ok', baseBranch: 'main' }),
+        worktreeRemove: vi.fn(async () => undefined),
+        branchDelete: vi.fn(async () => undefined),
+      },
+    } as unknown as ChatManagerOpsContext
+
+    const handlers = createTaskOpHandlers(ctx, async () => {
+      throw new Error('unexpected archive')
+    })
+
+    const req = {
+      opId: 'retryable-op-1',
+      projectPath: repo,
+      engine: 'dsh',
+      workspaceMode: 'worktree',
+      branch: 'feat/retry-ok',
+    }
+
+    // 第 1 次：resolveChatCwd 同步抛错，不得泄漏到 inFlightCreates
+    await expect(handlers.handleTaskCreate(req)).rejects.toThrow('sync cwd error')
+    // 第 2 次（复用同一 opId）：前置异步探测后因非 Git 目录拒绝 worktree 模式，也不得毒化 opId
+    await expect(handlers.handleTaskCreate(req)).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+    // 第 3 次（复用同一 opId）：恢复正常后必须成功创建，不再命中残留失败 Promise
+    const res = await handlers.handleTaskCreate(req)
+    expect(res.chatId).toBe('chat-retry-ok')
+    expect(cwdAttempt).toBe(3)
+    expect(inspectAttempt).toBe(2)
+  })
 })

@@ -15,18 +15,22 @@ export class ApiError extends Error {
   readonly code: string | undefined
   /** 服务端在 JSON 错误体中返回的原始可读消息（无或非 JSON 时为 undefined）。 */
   readonly serverMessage: string | undefined
+  /** 乐观并发冲突（HTTP 409）时服务端附带的最新版本号（如 PUT /api/agent-config）。 */
+  readonly rev: number | undefined
 
   constructor(
     status: number,
     code: string | undefined,
     message: string,
     serverMessage?: string,
+    rev?: number,
   ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
     this.serverMessage = serverMessage
+    this.rev = rev
   }
 }
 
@@ -104,8 +108,19 @@ export class ApiTransport {
     if (!response.ok) {
       let code: string | undefined
       let serverMessage: string | undefined
+      let rev: number | undefined
       try {
         const raw: unknown = await response.json()
+        if (
+          raw !== null &&
+          typeof raw === 'object' &&
+          'rev' in raw &&
+          typeof raw.rev === 'number' &&
+          Number.isInteger(raw.rev) &&
+          raw.rev >= 0
+        ) {
+          rev = raw.rev
+        }
         const parsed = apiErrorResponseSchema.safeParse(raw)
         if (parsed.success) {
           code = parsed.data.error.code
@@ -136,6 +151,7 @@ export class ApiTransport {
         code,
         serverMessage ?? `request failed: ${method} ${path}`,
         serverMessage,
+        rev,
       )
     }
 

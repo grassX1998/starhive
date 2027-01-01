@@ -761,5 +761,60 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
       }),
     )
     await vi.waitFor(() => expect(notifySpy).toHaveBeenCalledTimes(2), { timeout: 2_000 })
+
+    // 4. 远端节点发来 agentConfig.applied（成功与失败）-> 桥接至 uiHub.agentConfigDeviceStatus
+    const uiHub = (svc as unknown as { uiHub: { agentConfigDeviceStatus: (body: unknown) => void } }).uiHub
+    const deviceStatusSpy = vi.spyOn(uiHub, 'agentConfigDeviceStatus')
+
+    remoteWs!.send(
+      JSON.stringify({
+        t: 'evt',
+        op: 'agentConfig.applied',
+        body: { deliveryId: 'd-ok-1', rev: 7, ok: true },
+      }),
+    )
+    await vi.waitFor(
+      () =>
+        expect(deviceStatusSpy).toHaveBeenCalledWith({
+          deviceId: peerIdentity.deviceId,
+          appliedRev: 7,
+        }),
+      { timeout: 2_000 },
+    )
+
+    remoteWs!.send(
+      JSON.stringify({
+        t: 'evt',
+        op: 'agentConfig.applied',
+        body: {
+          deliveryId: 'd-fail-1',
+          rev: 8,
+          ok: false,
+          error: { kind: 'engine', message: 'disk full' },
+        },
+      }),
+    )
+    await vi.waitFor(
+      () =>
+        expect(deviceStatusSpy).toHaveBeenCalledWith({
+          deviceId: peerIdentity.deviceId,
+          pendingRev: 8,
+          error: { kind: 'engine', message: 'disk full' },
+        }),
+      { timeout: 2_000 },
+    )
+
+    // 5. 本机 LocalPeerSession 触发 agentConfig.applied -> 同样桥接至 uiHub.agentConfigDeviceStatus
+    const localSession = (
+      svc.peerRouter as unknown as {
+        localSession: { sendEvent?: (op: string, body: unknown) => void }
+        handleLocalEvent: (op: string, body: unknown) => void
+      }
+    )
+    localSession.handleLocalEvent('agentConfig.applied', { deliveryId: 'd-local', rev: 9, ok: true })
+    expect(deviceStatusSpy).toHaveBeenCalledWith({
+      deviceId: ws.deviceId,
+      appliedRev: 9,
+    })
   })
 })

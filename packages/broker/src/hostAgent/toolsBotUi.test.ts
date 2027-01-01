@@ -252,6 +252,90 @@ describe('toolsBotUi — 9 tools full lifecycle (starhive & scenario)', () => {
     expect(JSON.parse(afterDelList.text).pages).toEqual([])
   })
 
+  it('preserves and passes through kind and proxyTargets across bot_ui_write_page and bot_ui_manage_tabs', async () => {
+    const { tool } = makeToolsHarness('bot:starhive')
+    const ctx = makeCtx()
+
+    // 1. bot_ui_write_page 写入携带 kind 与 proxyTargets 的页面
+    const created = await tool('bot_ui_write_page').execute(
+      {
+        pageId: 'proxy-dash',
+        title: 'DSH 面板',
+        kind: 'proxy-embed',
+        proxyTargets: ['dsh-local', 'grafana'],
+        order: 2,
+        files: { 'index.html': '<!doctype html><html><body>stub</body></html>' },
+      },
+      ctx,
+    )
+    expect(created.isError).toBeUndefined()
+    expect(JSON.parse(created.text).page).toMatchObject({
+      id: 'proxy-dash',
+      kind: 'proxy-embed',
+      proxyTargets: ['dsh-local', 'grafana'],
+    })
+
+    // 2. 再次 bot_ui_write_page 仅更新文件/标题时，不得抹除既有 kind 与 proxyTargets
+    const updatedFiles = await tool('bot_ui_write_page').execute(
+      {
+        pageId: 'proxy-dash',
+        title: 'DSH 实时面板',
+        files: { 'index.html': '<!doctype html><html><body>v2</body></html>' },
+      },
+      ctx,
+    )
+    expect(updatedFiles.isError).toBeUndefined()
+    expect(JSON.parse(updatedFiles.text).page).toMatchObject({
+      id: 'proxy-dash',
+      title: 'DSH 实时面板',
+      kind: 'proxy-embed',
+      proxyTargets: ['dsh-local', 'grafana'],
+    })
+
+    // 3. bot_ui_manage_tabs (pages 模式) 重排/改标题且未显式传 kind/proxyTargets 时保留原值
+    const reordered = await tool('bot_ui_manage_tabs').execute(
+      {
+        pages: [{ id: 'proxy-dash', title: 'DSH 置顶', entry: 'index.html', order: 0, pinned: true }],
+      },
+      ctx,
+    )
+    expect(reordered.isError).toBeUndefined()
+    expect(JSON.parse(reordered.text).pages[0]).toMatchObject({
+      id: 'proxy-dash',
+      title: 'DSH 置顶',
+      order: 0,
+      pinned: true,
+      kind: 'proxy-embed',
+      proxyTargets: ['dsh-local', 'grafana'],
+    })
+
+    // 4. bot_ui_manage_tabs (updates 模式) 支持局部更新与显式清除 proxyTargets/kind
+    const patched = await tool('bot_ui_manage_tabs').execute(
+      {
+        updates: [{ id: 'proxy-dash', title: 'DSH 精简', proxyTargets: ['dsh-local'] }],
+      },
+      ctx,
+    )
+    expect(patched.isError).toBeUndefined()
+    expect(JSON.parse(patched.text).pages[0]).toMatchObject({
+      id: 'proxy-dash',
+      title: 'DSH 精简',
+      kind: 'proxy-embed',
+      proxyTargets: ['dsh-local'],
+    })
+
+    const cleared = await tool('bot_ui_manage_tabs').execute(
+      {
+        updates: [{ id: 'proxy-dash', kind: null, proxyTargets: null }],
+      },
+      ctx,
+    )
+    expect(cleared.isError).toBeUndefined()
+    const clearedPage = JSON.parse(cleared.text).pages[0] as Record<string, unknown>
+    expect(clearedPage.kind).toBeUndefined()
+    expect(clearedPage.proxyTargets).toBeUndefined()
+  })
+
   it('enforces validation boundaries: overview forbidden, read 256 KiB, data whitelist & 1 MiB, history max 30', async () => {
     const { botUi, tool } = makeToolsHarness('bot:starhive')
     const ctx = makeCtx()

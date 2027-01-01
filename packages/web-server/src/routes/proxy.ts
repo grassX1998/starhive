@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import {
+  ERROR_CODES,
   webProxyBatchHealthResponseSchema,
   webProxyConfigTargetsResponseSchema,
   webProxyTargetDeleteResponseSchema,
@@ -17,6 +18,7 @@ import {
   readJsonBody,
   requireSameOrigin,
   sendJson,
+  statusForCode,
 } from '../http/helpers.js'
 import type { ProxyAuthCache } from '../proxy/proxyAuthCache.js'
 import {
@@ -67,16 +69,14 @@ function mapProxyConfigError(error: unknown): never {
   ) {
     throw new WebHttpError(403, 'UNAUTHORIZED', message)
   }
-  if (code === 'NOT_FOUND') {
-    throw new WebHttpError(404, 'NOT_FOUND', message)
-  }
-  if (code === 'BAD_REQUEST') {
-    throw new WebHttpError(400, 'BAD_REQUEST', message)
-  }
-  if (code === 'CONFLICT') {
+  if (code === 'DEVICE_REVOKED') {
     throw new WebHttpError(409, 'CONFLICT', message)
   }
-  throw new WebHttpError(500, (code as ErrorCode | undefined) ?? 'INTERNAL', message)
+  const normalizedCode: ErrorCode =
+    code !== undefined && (ERROR_CODES as readonly string[]).includes(code)
+      ? (code as ErrorCode)
+      : 'INTERNAL'
+  throw new WebHttpError(statusForCode(normalizedCode), normalizedCode, message)
 }
 
 export async function handleProxyApiRoutes(ctx: ProxyApiRouteContext): Promise<boolean> {

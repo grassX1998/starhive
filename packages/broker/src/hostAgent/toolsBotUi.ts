@@ -2,6 +2,7 @@ import {
   DEFAULT_ENGINE,
   ENGINE_NAMES,
   type BotUiPageDefinition,
+  type BotUiPageKind,
   type EngineName,
 } from '@starhive/protocol'
 
@@ -168,6 +169,8 @@ export function buildBotUiTools(backend: {
           pageId: { type: 'string' },
           title: { type: 'string' },
           icon: { type: 'string' },
+          kind: { type: 'string', enum: ['sandbox', 'proxy-embed'] },
+          proxyTargets: { type: 'array', items: { type: 'string' } },
           entry: { type: 'string' },
           order: { type: 'number' },
           pinned: { type: 'boolean' },
@@ -198,12 +201,21 @@ export function buildBotUiTools(backend: {
         const dataSubscriptions = Array.isArray(input.dataSubscriptions)
           ? input.dataSubscriptions.filter((x): x is string => typeof x === 'string')
           : undefined
+        const proxyTargets = Array.isArray(input.proxyTargets)
+          ? input.proxyTargets.filter((x): x is string => typeof x === 'string')
+          : undefined
+        const rawKind = asString(input.kind)
+        if (rawKind !== undefined && rawKind !== 'sandbox' && rawKind !== 'proxy-embed') {
+          return { text: '参数无效：kind 仅支持 sandbox 或 proxy-embed', isError: true }
+        }
         try {
           const res = await bridge.writePage({
             pageId,
             files,
             ...(asString(input.title) !== undefined ? { title: asString(input.title)! } : {}),
             ...(asString(input.icon) !== undefined ? { icon: asString(input.icon)! } : {}),
+            ...(rawKind !== undefined ? { kind: rawKind as BotUiPageKind } : {}),
+            ...(proxyTargets !== undefined ? { proxyTargets } : {}),
             ...(asString(input.entry) !== undefined ? { entry: asString(input.entry)! } : {}),
             ...(asNumber(input.order) !== undefined ? { order: Math.floor(asNumber(input.order)!) } : {}),
             ...(typeof input.pinned === 'boolean' ? { pinned: input.pinned } : {}),
@@ -233,6 +245,8 @@ export function buildBotUiTools(backend: {
                 id: { type: 'string' },
                 title: { type: 'string' },
                 icon: { type: ['string', 'null'] },
+                kind: { type: ['string', 'null'] },
+                proxyTargets: { type: ['array', 'null'], items: { type: 'string' } },
                 order: { type: 'number' },
                 pinned: { type: 'boolean' },
                 badgeDataKey: { type: ['string', 'null'] },

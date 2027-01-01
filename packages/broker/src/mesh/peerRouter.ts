@@ -480,6 +480,12 @@ export class MeshPeerRouter implements PeerRouter {
       case 'engines.status':
         this.callbacks.onEnginesStatus(this.selfDeviceId, body as BrokerEvtBody<'engines.status'>)
         return
+      case 'agentConfig.applied':
+        this.callbacks.onAgentConfigApplied?.(
+          this.selfDeviceId,
+          body as BrokerEvtBody<'agentConfig.applied'>,
+        )
+        return
       case 'projects.changed':
         this.callbacks.onProjectsChanged(this.selfDeviceId, body as BrokerEvtBody<'projects.changed'>)
         return

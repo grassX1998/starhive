@@ -372,9 +372,24 @@ describe('Agent 配置中心 REST DTO', () => {
       agentConfigPutResponseSchema.safeParse({ rev: 5, updatedAt: createdAt }).success,
     ).toBe(true)
     expect(
-      agentConfigConflictResponseSchema.safeParse({ error: 'CONFLICT', rev: 4 }).success,
+      agentConfigConflictResponseSchema.safeParse({
+        error: { code: 'CONFLICT', message: 'rev mismatch' },
+        rev: 4,
+      }).success,
     ).toBe(true)
-    expect(agentConfigConflictResponseSchema.safeParse({ error: 'OTHER', rev: 4 }).success).toBe(
+    expect(
+      apiErrorResponseSchema.safeParse({
+        error: { code: 'CONFLICT', message: 'rev mismatch' },
+        rev: 4,
+      }).success,
+    ).toBe(true)
+    expect(
+      agentConfigConflictResponseSchema.safeParse({
+        error: { code: 'OTHER', message: 'x' },
+        rev: 4,
+      }).success,
+    ).toBe(false)
+    expect(agentConfigConflictResponseSchema.safeParse({ error: 'CONFLICT', rev: 4 }).success).toBe(
       false,
     )
   })
