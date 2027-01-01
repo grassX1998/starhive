@@ -493,13 +493,12 @@ describe('HostAgent state board: subagents/bg tasks, autoMerge/prDraft, no-PR CI
       getScm: () => mockScm,
       onTriggerTaskMonitorRepo: repo => triggeredRepos.push(repo),
       listManagedProjects: () => [proj],
-      countEnabledCrons: () => 0,
     })
 
     // 1) 纯本地阶段：状态板展示纯本地Git
     const localBoard = await bridge.buildStateBoard({ kind: 'device' })
     expect(localBoard.projectOverviews?.[0]?.vcsKind).toBe('git-local')
-    expect(renderLayer2LiveStateBoard({ board: localBoard, crons: [] })).toContain('纯本地Git')
+    expect(renderLayer2LiveStateBoard({ board: localBoard })).toContain('纯本地Git')
 
     // 2) 运行期添加 GitHub remote 并绑定 SCM：失效 VCS 缓存后状态板立即刷新，既有 git-local 任务自动升级并唤醒 monitor
     hasRemote = true
@@ -515,7 +514,7 @@ describe('HostAgent state board: subagents/bg tasks, autoMerge/prDraft, no-PR CI
 
     expect(remoteBoard.activeTasks[0]?.vcsKind).toBe('git-remote')
     expect(remoteBoard.activeTasks[0]?.autoMergeLocal).toBeUndefined()
-    const rendered = renderLayer2LiveStateBoard({ board: remoteBoard, crons: [] })
+    const rendered = renderLayer2LiveStateBoard({ board: remoteBoard })
     expect(rendered).toContain('Git远端(github:org/switch, PR/CI自动合并可用)')
 
     await vi.waitFor(

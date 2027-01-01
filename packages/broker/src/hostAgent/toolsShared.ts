@@ -4,8 +4,6 @@ import {
   type AgentConfigSkillSourceSyncResponse,
   type BotKind,
   type ChatAttachment,
-  type CronJob,
-  type CronRunRecord,
   type EngineName,
   type EventTurnAutonomyMode,
   type HostAgentDeviceOverview,
@@ -338,7 +336,6 @@ export interface HostToolsBackend {
     input: BotDelegationInput,
     signal: AbortSignal,
   ): Promise<BotDelegationResult>
-  listCrons(scope: HostAgentScope, projectPath?: string): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
   canManageCrossBotFlows?(): boolean
   executeFlowTool?(
     toolName: BotFlowToolName,

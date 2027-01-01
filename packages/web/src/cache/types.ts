@@ -3,8 +3,6 @@ import type {
   ChatEngine,
   ChatSummary,
   ChatTurnState,
-  CronJob,
-  CronRunRecord,
   DeviceSummary,
   HostAgentModelOption,
   HostAgentStateBoard,
@@ -77,8 +75,6 @@ export interface PersistedHostAgentSnapshot {
   ownerBotId?: string
   summary: HostAgentSummary | null
   board: HostAgentStateBoard | null
-  crons?: CronJob[]
-  recentRuns?: CronRunRecord[]
   models: HostAgentModelOption[]
   entries: HostAgentTranscriptEntry[]
   lastSeq: number
@@ -93,8 +89,6 @@ export interface HostAgentSnapshotInput {
   ownerBotId?: string
   summary: HostAgentSummary | null
   board: HostAgentStateBoard | null
-  crons?: readonly CronJob[]
-  recentRuns?: readonly CronRunRecord[]
   models: readonly HostAgentModelOption[]
   entries: readonly HostAgentTranscriptEntry[]
   hasMore: boolean

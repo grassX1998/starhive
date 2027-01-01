@@ -107,15 +107,9 @@ describe('TaskTrigger 工作区与对话流挂载', () => {
       projects: [],
       hostOffline: false,
       subtasks: { tasks: [], decisions: [], confirmations: [] },
-      crons: [],
-      recentRuns: [],
       onCompressNow: vi.fn().mockResolvedValue(undefined),
       onFocusDecision: vi.fn(),
       onEnterTask: vi.fn(),
-      onUpsertCron: vi.fn().mockResolvedValue(true),
-      onToggleCron: vi.fn().mockResolvedValue(true),
-      onDeleteCron: vi.fn().mockResolvedValue(true),
-      onRunCronNow: vi.fn().mockResolvedValue(true),
       busyAction: false,
     }
 

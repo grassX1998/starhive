@@ -186,7 +186,6 @@ describe('MeshUiHub / UiSubscriptionManager: bot.event 分级订阅过滤', () =
       { type: 'turn_retrying', attempt: 1, maxRetries: 3, delayMs: 1000, message: 'retry', discardChars: 0 },
       { type: 'error', message: 'boom' },
       { type: 'queue', items: [] },
-      { type: 'crons_changed', jobs: [] },
       { type: 'flows_changed', flows: [] },
       { type: 'triggers_changed', triggers: [] },
       { type: 'ui_pages_changed', rev: 'r1' },

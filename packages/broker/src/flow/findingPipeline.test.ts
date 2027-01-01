@@ -296,7 +296,7 @@ describe('PR 2 · Finding protocol, legacy Flow migration, Plan Task reuse & Tel
       pendingTaskConfirmations: confs,
       enabledCronsCount: 0,
     }
-    const rendered = renderLayer2LiveStateBoard({ board, crons: [] })
+    const rendered = renderLayer2LiveStateBoard({ board })
     expect(rendered).toContain('plan-high')
     expect(rendered).not.toContain('plan-low')
     expect(rendered).toContain('另有 1 条低/中危巡检 Plan Task 待审')

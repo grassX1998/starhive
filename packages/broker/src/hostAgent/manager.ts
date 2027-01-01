@@ -47,8 +47,6 @@ import { createTriggerEngineForManager, createTriggerToolsBridge, notifyTriggerA
 import { cancelScopedTriggers, countActiveTriggers, listScopedTriggers } from './triggerRpc.js'; import type { TaskTriggerEngine } from './triggerEngine.js'; import { isActiveTriggerStatus, triggerInvolvesChatId } from './triggerStore.js'
 import type { DelegatedCreatedTask, DelegatedTurnContext, HostAgentRpcCallerContext, HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
 
-/** 仅作 barrel 兼容占位（避免跨并行 PR 触碰 `hostAgent/index.ts`），后续统一清理。 */
-export type HostCronBridge = never
 export type { HostAgentDrainOptions, HostIdleCompressionOptions, HostRemoteBridgeOptions }
 
 export interface HostAgentManagerOptions {
@@ -370,7 +368,6 @@ export class HostAgentManager {
       taskBridge: this.taskBridge, remote: this.remote,
       buildStateBoard: (s, filter) => this.remote.buildEnrichedBoard(s, filter),
       ensureMeta: () => this.ensureDeviceMeta(), listManagedProjects: this.options.listManagedProjects,
-      listCrons: () => [],
       resolveLlmRoute: sel => this.options.resolveLlmRoute(sel), ...(this.options.resolveDreamLlmRoute !== undefined ? { resolveDreamLlmRoute: sel => this.options.resolveDreamLlmRoute!(sel) } : {}), getTurnState: id => this.turnStates.get(id),
       now: this.now, emit: (id, scope, ev) => this.emit(id, scope, ev),
       buildSummary: (m, b, f) => this.buildSummary(m, b, f), broadcastDeviceState: () => this.broadcastDeviceState(),

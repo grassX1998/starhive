@@ -808,7 +808,6 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       getGit: () => h.gitMgr,
       getScm: () => h.scmMgr,
       listManagedProjects: () => [repo],
-      countEnabledCrons: () => 0,
     })
 
     try {

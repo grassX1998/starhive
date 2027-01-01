@@ -39,7 +39,6 @@ const BOT_EVENT_DELIVERY_TIER: Readonly<Record<HostAgentStreamEvent['type'], 'br
   turn_retrying: 'subscribed',
   error: 'subscribed',
   queue: 'subscribed',
-  crons_changed: 'subscribed',
   flows_changed: 'subscribed',
   triggers_changed: 'subscribed',
   ui_pages_changed: 'subscribed',

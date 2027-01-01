@@ -591,7 +591,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         return { hostId: 'device:self', acceptedSeq: 2 }
       }),
       listProposals: vi.fn(async () => ({ proposals: [] })),
-      listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
       listFlows: vi.fn(async () => ({ flows: [], recentRuns: [] })),
     }
 
@@ -785,7 +784,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         unsubscribe: vi.fn(async () => ({})),
         history: vi.fn(async () => ({ hostId: 'bot:scn_proxy', entries: [], hasMore: false })),
         listProposals: vi.fn(async () => ({ proposals: [] })),
-        listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
         listFlows: vi.fn(async () => ({ flows: [], recentRuns: [] })),
       },
       subscribe: (fn: (ev: ConnectionEvent) => void) => {

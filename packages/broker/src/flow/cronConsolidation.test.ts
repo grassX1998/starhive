@@ -1,11 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import {
-  STARHIVE_BOT_ID,
-  type CronJob,
-} from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { buildFlowControlTools } from '../hostAgent/toolsFlow.js'
@@ -13,7 +9,6 @@ import type { HostToolsBackend } from '../hostAgent/toolsShared.js'
 import { silentLogger } from '../log.js'
 import { startBrokerBackgroundServices } from '../rpc/clientLifecycle.js'
 import type { BrokerServices } from '../rpc/clientServices.js'
-import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { executeBotFlowTool } from './botFlowTools.js'
 import { ScenarioFlowEngine } from './engine.js'
 import { ScenarioFlowStore } from './store.js'
@@ -30,23 +25,6 @@ afterEach(() => {
     rmSync(tempRoots.pop()!, { recursive: true, force: true })
   }
 })
-
-function makeLegacyCronJob(overrides: Partial<CronJob> = {}): CronJob {
-  return {
-    id: 'job_daily_review',
-    scope: { kind: 'project', projectPath: '/srv/starhive' },
-    name: '每日 Code Review 巡检',
-    enabled: true,
-    trigger: { kind: 'schedule', expr: '0 9 * * *', timezone: 'Asia/Shanghai' },
-    gate: { requireGitChangesSinceLastRun: true },
-    action: { mode: 'plan', engine: 'agy', promptTemplate: '检查近 24 小时提交风险' },
-    guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 900_000 },
-    createdAt: '2026-12-01T00:00:00.000Z',
-    updatedAt: '2026-12-01T00:00:00.000Z',
-    consecutiveFailures: 0,
-    ...overrides,
-  }
-}
 
 describe('PR 2: Legacy Cron consolidation & CronScheduler retirement', () => {
   it('starts DeviceRuntimeServices & BotManager without legacy CronScheduler', () => {

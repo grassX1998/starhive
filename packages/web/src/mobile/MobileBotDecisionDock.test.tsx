@@ -347,7 +347,6 @@ describe('MobileBotDecisionDock & MobileBotWorkspace 决策确认闭环 (AC-2 / 
         unsubscribe: vi.fn(async () => undefined),
         history: vi.fn(async () => ({ hostId: 'bot-long', entries: [], hasMore: false })),
         send: vi.fn(async () => ({ hostId: 'bot-long', seq: 2 })),
-        listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
         listTriggers: vi.fn(async () => ({ triggers: [], recentRuns: [] })),
         listFlows: vi.fn(async () => ({ flows: [], recentRuns: [] })),
       },

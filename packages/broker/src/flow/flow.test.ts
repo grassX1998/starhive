@@ -6,7 +6,6 @@ import {
   STARHIVE_BOT_ID,
   createGenesisStarhiveBot,
   type BotDefinition,
-  type CronJob,
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 

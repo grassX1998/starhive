@@ -4,7 +4,6 @@ import {
   BROKER_FEATURES,
   CHAT_ATTACHMENT_DIR,
   CHAT_ATTACHMENT_KINDS,
-  HANDSHAKE_ONLY_FEATURES,
   MAX_CHAT_ATTACHMENTS_PER_MESSAGE,
   MAX_CHAT_ATTACHMENTS_TOTAL_BYTES,
   MAX_CHAT_ATTACHMENT_BYTES,
@@ -18,7 +17,6 @@ import {
   hostAgentSendBodySchema,
   isGenericAttachment,
   taskInitialInputSchema,
-  toAnnouncedFeatures,
   uiChatSendBodySchema,
 } from './index.js'
 
@@ -44,7 +42,7 @@ const pngImage = {
 }
 
 describe('通用文件附件协议（chat.attachments.v1）', () => {
-  it('导出预期常量与握手专用特性标记', () => {
+  it('导出预期常量与特性标记', () => {
     expect(MAX_CHAT_ATTACHMENT_BYTES).toBe(25 * 1024 * 1024)
     expect(MAX_CHAT_ATTACHMENTS_TOTAL_BYTES).toBe(50 * 1024 * 1024)
     expect(MAX_CHAT_ATTACHMENTS_PER_MESSAGE).toBe(8)
@@ -52,8 +50,6 @@ describe('通用文件附件协议（chat.attachments.v1）', () => {
     expect(CHAT_ATTACHMENT_DIR).toBe('.cache/starhive/chat-attachments')
     expect(CHAT_ATTACHMENT_KINDS).toContain('attachment')
     expect(BROKER_FEATURES).toContain('chat.attachments.v1')
-    expect(HANDSHAKE_ONLY_FEATURES).toContain('chat.attachments.v1')
-    expect(toAnnouncedFeatures([...BROKER_FEATURES])).not.toContain('chat.attachments.v1')
   })
 
   it('校验 chatAttachmentSchema 的 kind=attachment 与 kind=image 隔离契约', () => {

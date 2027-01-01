@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 
 import {
   STARHIVE_BOT_ID, WORKSPACE_BOTS_REGISTRY_KEY, botRegistryRecordSchema,
-  buildDeviceLoginSigningPayload, createGenesisStarhiveBot, normalizeWorkspaceRole, toAnnouncedFeatures,
+  buildDeviceLoginSigningPayload, createGenesisStarhiveBot, normalizeWorkspaceRole,
   type AdminAuthVerifier, type BotRegistryRecord, type DeviceKind,
   type PeerDirectoryDocument, type PeerDirectoryEntry, type PeerPresenceData,
   type SignedJoinRequest, type SyncDigests, type WorkspaceDelta,
@@ -95,7 +95,6 @@ class DelegatingSyncTransport implements SyncTransport {
   listOnlinePeers(): string[] { return this.inner?.listOnlinePeers() ?? [] }
   send(peerId: string, message: WorkspaceSyncMessage): void | Promise<void> { return this.inner?.send(peerId, message) }
   disconnectPeer(peerId: string, reason: string): void { this.inner?.disconnectPeer(peerId, reason) }
-  getPeerFeatures(peerId: string): ReadonlySet<string> | undefined { return this.inner?.getPeerFeatures?.(peerId) }
 }
 
 /**
@@ -447,7 +446,7 @@ export class WorkspaceRuntime {
         webEnabled: presence?.webEnabled ?? false,
         ...(presence?.webBind !== undefined ? { webBind: presence.webBind } : {}),
         ...(presence?.webPort !== undefined ? { webPort: presence.webPort } : {}),
-        features: toAnnouncedFeatures(presence?.features ?? ['mesh.v1', 'workspace.v1']),
+        features: [...(presence?.features ?? ['mesh.v1', 'workspace.v1'])],
         caps: presence?.caps ?? ['fs', 'git'],
         lastSeenAt:
           presence !== undefined && presence.hlc.pt > 0

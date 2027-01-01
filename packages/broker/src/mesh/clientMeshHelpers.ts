@@ -349,9 +349,6 @@ export function attachWorkspacePeerTransport(input: {
       input.getPeerServer()?.kickDevice(peerId)
       input.getPeerPool()?.disconnectPeer(peerId)
     },
-    getPeerFeatures: peerId =>
-      input.getPeerPool()?.getPeerFeatures(peerId) ??
-      input.getPeerServer()?.getPeerFeatures(peerId),
   })
 }
 

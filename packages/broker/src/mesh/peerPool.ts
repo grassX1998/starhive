@@ -246,13 +246,6 @@ export class MtlsPeerPool {
     return link !== undefined && link.connected && link.features.has(feature)
   }
 
-  /** 返回指定已建连远端节点协商出的特性集合（用于跨版本 workspace.sync 兼容判断）。 */
-  getPeerFeatures(deviceId: string): ReadonlySet<BrokerFeature> | undefined {
-    const link = this.links.get(deviceId)
-    if (link === undefined || !link.connected || link.features.size === 0) return undefined
-    return link.features
-  }
-
   currentGen(deviceId: string): number | undefined {
     const link = this.links.get(deviceId)
     return link !== undefined && link.connected ? link.gen : undefined

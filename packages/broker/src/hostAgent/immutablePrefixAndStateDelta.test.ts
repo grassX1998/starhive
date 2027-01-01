@@ -316,10 +316,10 @@ describe('HostAgent immutable prefix, Layer 0 static topology & state delta', ()
           failNextCall = false
           throw new Error('simulated upstream network drop')
         }
-        // Turn 2: 2-step tool call (get_state_snapshot crons + overview)
+        // Turn 2: 2-step tool call (get_state_snapshot overview + tasks)
         if (streamCall === 2) {
           return {
-            text: '先查一下概览和定时任务。',
+            text: '先查一下概览和活跃任务。',
             toolCalls: [
               {
                 callId: 'call-ov',
@@ -328,10 +328,10 @@ describe('HostAgent immutable prefix, Layer 0 static topology & state delta', ()
                 rawInputJson: '{"section":"overview"}',
               },
               {
-                callId: 'call-cron',
+                callId: 'call-tasks',
                 name: 'get_state_snapshot',
-                input: { section: 'crons' },
-                rawInputJson: '{"section":"crons"}',
+                input: { section: 'tasks' },
+                rawInputJson: '{"section":"tasks"}',
               },
             ],
             stopReason: 'tool_use',
@@ -357,20 +357,20 @@ describe('HostAgent immutable prefix, Layer 0 static topology & state delta', ()
         { role: 'assistant', text: '回复第 1 次调用', toolCalls: [] },
       ]
 
-      // Turn 2: 多步 tool_use / tool_result（同时验证 crons & overview 按需 Pull）
-      const t2 = await manager.sendUserMessageAndWait({ kind: 'device' }, '帮我查一下概览和定时任务')
+      // Turn 2: 多步 tool_use / tool_result（同时验证 overview & tasks 按需 Pull）
+      const t2 = await manager.sendUserMessageAndWait({ kind: 'device' }, '帮我查一下概览和活跃任务')
       expect(t2.ok).toBe(true)
       const req2Step1 = capturedReqs[1]!
       const req2Step2 = capturedReqs[2]!
       // Turn 2 前缀与 Turn 1 结束时 100% 字节级一致（0-rebase）
       expect(req2Step1.systemPrefix).toBe(req1.systemPrefix)
       expect(req2Step1.messages.slice(0, afterTurn1.length)).toEqual(afterTurn1)
-      // 校验 tool_result 包含 overview 与 crons 结果
+      // 校验 tool_result 包含 overview 与 tasks 结果
       const toolResultMsg = req2Step2.messages.find(m => m.role === 'user_tool_results')
-      expect(toolResultMsg?.role).toBe('user_tool_results')
+      expect(toolResultMsg?.role === 'user_tool_results').toBe(true)
       if (toolResultMsg?.role === 'user_tool_results') {
         expect(toolResultMsg.results.find(r => r.callId === 'call-ov')?.content).toContain('activeTasksCount')
-        expect(toolResultMsg.results.find(r => r.callId === 'call-cron')?.content).toContain('"jobs"')
+        expect(toolResultMsg.results.find(r => r.callId === 'call-tasks')?.content).toContain('[')
       }
       const afterTurn2: LlmMessage[] = [
         ...req2Step2.messages,
@@ -544,7 +544,6 @@ describe('HostAgent immutable prefix, Layer 0 static topology & state delta', ()
       const stubBackend = {
         getStateBoard: async () => makeBoard(),
         listManagedProjects: () => ['/repo/alpha'],
-        listCrons: () => ({ jobs: [], recentRuns: [] }),
         compressHistory: () => ({ spans: 0 }),
       } as unknown as HostToolsBackend
       const meta = manager.store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-30T10:10:00.000Z')
@@ -566,7 +565,6 @@ describe('HostAgent immutable prefix, Layer 0 static topology & state delta', ()
           isStopped: () => false,
           ensureMeta: () => meta,
           resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
-          listCrons: () => [],
           buildToolsBackend: () => stubBackend,
           buildSummary: async () => ({ ...(await noopAsync()) }) as never,
           emit: () => {},

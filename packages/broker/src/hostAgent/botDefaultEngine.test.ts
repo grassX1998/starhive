@@ -205,7 +205,6 @@ describe('Bot defaultEngine full-chain', () => {
       brokerRoot: root,
       getChat: () => ({ dispatch }) as unknown as ChatManager,
       listManagedProjects: () => [root],
-      countEnabledCrons: () => 0,
       getDefaultEngine: () => ALT_ENGINE,
       getSelfDeviceSummary: () => readySummary,
     })
@@ -220,7 +219,6 @@ describe('Bot defaultEngine full-chain', () => {
       brokerRoot: root,
       getChat: () => ({ dispatch }) as unknown as ChatManager,
       listManagedProjects: () => [root],
-      countEnabledCrons: () => 0,
       getDefaultEngine: () => ALT_ENGINE,
       getSelfDeviceSummary: () => missingSummary,
     })

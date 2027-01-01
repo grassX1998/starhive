@@ -222,7 +222,6 @@ describe('StateBoard cache, VCS dedup, broadcast coalesce & non-admin probe guar
         getGit: () => git,
         getScm: () => null,
         listManagedProjects: () => [proj],
-        countEnabledCrons: () => 0,
         sharedBoardCache: sharedCache,
         ...(botId !== undefined
           ? { botOwnership: { botId, botKind: 'scenario' as const, botName: botId, selfDeviceId: 'dev-1' } }
@@ -281,7 +280,6 @@ describe('StateBoard cache, VCS dedup, broadcast coalesce & non-admin probe guar
       getChat: () => null,
       listManagedProjects: () => [proj],
       confirmations,
-      countEnabledCrons: () => 0,
     })
     const buildSpy = vi.spyOn(taskBridge, 'buildStateBoard')
 

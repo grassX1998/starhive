@@ -83,7 +83,6 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
 
     const layer2 = renderLayer2LiveStateBoard({
       board: makeBoard(),
-      crons: [],
       archiveDigests: afterDigests,
     })
     expect(layer2).toContain('### 已归档里程碑 (最近 3 条')
@@ -517,7 +516,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       },
     ]
 
-    const text = renderLayer2LiveStateBoard({ board, crons: [] })
+    const text = renderLayer2LiveStateBoard({ board })
     const lines = text.split('\n')
     const lineOf = (id: string) => lines.find(l => l.includes(id)) ?? ''
 
@@ -576,7 +575,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       },
     ]
 
-    const text = renderLayer2LiveStateBoard({ board, crons: [] })
+    const text = renderLayer2LiveStateBoard({ board })
     const lines = text.split('\n')
     const driftedLine = lines.find(l => l.includes('t-drifted')) ?? ''
     const healthyLine = lines.find(l => l.includes('t-healthy')) ?? ''
@@ -596,7 +595,6 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     // 未传 lastCompressedAt：最多保留最近 8 条
     const capped = renderLayer2LiveStateBoard({
       board: makeBoard(),
-      crons: [],
       archiveDigests: manyDigests,
     })
     expect(capped).toContain('### 已归档里程碑 (最近 8 条')
@@ -611,7 +609,6 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     ]
     const incremental = renderLayer2LiveStateBoard({
       board: makeBoard(),
-      crons: [],
       archiveDigests: orderedDigests,
       lastCompressedAt: '2026-12-20T12:00:00.000Z',
     })
@@ -622,7 +619,6 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     // 所有归档均早于 lastCompressedAt 时完全省略区块（0 uncached tokens）
     const emptyTail = renderLayer2LiveStateBoard({
       board: makeBoard(),
-      crons: [],
       archiveDigests: orderedDigests,
       lastCompressedAt: '2026-12-25T00:00:00.000Z',
     })

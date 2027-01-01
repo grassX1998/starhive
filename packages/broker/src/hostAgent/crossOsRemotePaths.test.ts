@@ -329,7 +329,6 @@ describe('cross-OS remote projectPath handling', () => {
 
     const rendered = renderLayer2LiveStateBoard({
       board,
-      crons: [],
     })
     expect(rendered).toContain('[远端:win-vm1|win-vm1-id] [qmt-diag]')
     expect(rendered).not.toContain('[C:\\Users\\alice\\qmt-diag]')

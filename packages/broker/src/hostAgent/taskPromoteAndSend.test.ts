@@ -68,7 +68,6 @@ async function makeBridgeFixture(metaPatch: Partial<ChatMeta> = {}) {
     brokerRoot: root,
     getChat: () => chat,
     listManagedProjects: () => [projectPath],
-    countEnabledCrons: () => 0,
     now: () => new Date('2026-12-16T01:00:00.000Z'),
   })
 

@@ -96,7 +96,6 @@ describe('TaskTrigger context, archived signal and delayed projection regression
       getGit: () => ({ diffBranch }) as unknown as GitManager,
       listManagedProjects: () => [projectPath],
       confirmations: new TaskConfirmationStore(join(brokerRoot, 'confirmations')),
-      countEnabledCrons: () => 0,
     })
 
     const detail = await bridge.getTaskDetail(chatId, DEVICE_HOST_SCOPE)
@@ -177,7 +176,6 @@ describe('TaskTrigger context, archived signal and delayed projection regression
         pendingTaskConfirmations: [],
         enabledCronsCount: 0,
       },
-      crons: [],
       pendingTriggers: activeList,
     })
     expect(boardText).toContain('延迟 60 秒推进')
@@ -226,7 +224,6 @@ describe('TaskTrigger context, archived signal and delayed projection regression
       getChat: () => null,
       listManagedProjects: () => [projectPath],
       confirmations: new TaskConfirmationStore(join(brokerRoot, 'confirmations')),
-      countEnabledCrons: () => 0,
     })
 
     // 1) 空白尾消息回退 + 5,500 字 <= 6,000 完整返回；运行态读取 draftText

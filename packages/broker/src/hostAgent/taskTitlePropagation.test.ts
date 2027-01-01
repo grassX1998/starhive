@@ -37,7 +37,6 @@ describe('dsh title propagation and fallback projection', () => {
       brokerRoot: root,
       getChat: () => ({ dispatch }) as unknown as ChatManager,
       listManagedProjects: () => ['/repo/demo'],
-      countEnabledCrons: () => 0,
     })
 
     await bridge.createTask({
@@ -91,7 +90,6 @@ describe('dsh title propagation and fallback projection', () => {
       brokerRoot: root,
       getChat: () => null,
       listManagedProjects: () => [projectPath],
-      countEnabledCrons: () => 0,
     })
 
     const ref = await bridge.resolveTaskRef(chatId)

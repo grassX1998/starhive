@@ -509,7 +509,6 @@ describe('PR 2 · Plan Task 提议与绑定 Mission（双向绑定 / Draft-First
       brokerRoot: root,
       getChat: () => fakeChat,
       listManagedProjects: () => ['/repo/starhive'],
-      countEnabledCrons: () => 0,
       now: clock,
     })
     const scopedTools = new Map(

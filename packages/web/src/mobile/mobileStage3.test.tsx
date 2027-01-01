@@ -223,7 +223,6 @@ function makeMockConnection(): UiConnection {
       getBoard: vi.fn(async () => ({
         pendingTaskConfirmations: [],
       })),
-      listCrons: vi.fn(async () => ({ crons: [] })),
       send: vi.fn(async () => ({ seq: 1 })),
       abort: vi.fn(async () => undefined),
     },
@@ -444,7 +443,6 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
         bot: BOT_ALPHA,
         summary: botSummary,
         board: botBoard,
-        crons: [],
         triggers: [],
         triggerRecentRuns: [],
         queue: [],
@@ -455,7 +453,6 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
         hostId: 'bot-alpha',
         summary: botSummary,
         board: botBoard,
-        crons: [],
         triggers: [],
         triggerRecentRuns: [],
         queue: [],
@@ -464,7 +461,6 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
       })),
       unsubscribe: vi.fn(async () => ({ ok: true })),
       history: vi.fn(async () => ({ entries: botEntries, hasMore: false })),
-      listCrons: vi.fn(async () => ({ crons: [] })),
       listTriggers: vi.fn(async () => ({ triggers: [], recentRuns: [] })),
       listFlows: vi.fn(async () => ({ flows: [], recentRuns: [] })),
     }

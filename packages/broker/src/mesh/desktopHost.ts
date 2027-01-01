@@ -237,7 +237,6 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
       disconnectPeer: peerId => {
         nextPool.disconnectPeer(peerId)
       },
-      getPeerFeatures: peerId => nextPool.getPeerFeatures(peerId),
     })
     const botRegistry = new WorkspaceBotRegistryService(rt)
     rt.addListeners({

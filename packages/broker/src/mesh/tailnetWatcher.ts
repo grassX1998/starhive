@@ -1,7 +1,6 @@
 import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 
 import {
-  toAnnouncedFeatures,
   type BrokerFeature,
   type DeviceSummary,
   type TailnetInfo,
@@ -237,7 +236,7 @@ export async function publishBrokerSelfPresence(input: {
     webEnabled: web?.enabled ?? false,
     ...(web?.bind !== undefined ? { webBind: web.bind } : {}),
     ...(web !== undefined && web.port > 0 ? { webPort: web.port } : {}),
-    features: toAnnouncedFeatures(input.requestedFeatures()),
+    features: input.requestedFeatures(),
     caps: summary.caps ?? ['fs', 'git'],
   })
 }

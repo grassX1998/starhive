@@ -230,7 +230,6 @@ function createMockConnection(options?: {
       send: sendBot,
       retry: retryBot,
       abort: vi.fn(async () => undefined),
-      listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
       listTriggers: vi.fn(async (botId: string) => ({
         triggers: options?.triggersByBot?.[botId] ?? [],
         recentRuns: [],

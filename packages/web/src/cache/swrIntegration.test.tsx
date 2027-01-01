@@ -98,7 +98,6 @@ function makeMockBotConnection(opts: {
         memory: '',
         projectMemories: {},
       })),
-      listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
       listTriggers: vi.fn(async () => ({ triggers: [], recentRuns: [], taskMeta: {} })),
       listSummaries: vi.fn(async () => ({ summaries: {}, offlineBotIds: [] })),
       ideas: { list: vi.fn(async () => ({ ideas: [] })) },
@@ -175,8 +174,6 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
       ownerBotId: 'bot:starhive',
       summary: makeSummary('bot:starhive', 2, 0),
       board: null,
-      crons: [],
-      recentRuns: [],
       models: [],
       entries: [makeEntry(1, 'cached-1'), makeEntry(2, 'cached-2')],
       hasMore: true,
@@ -346,8 +343,6 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
     await store.writeHostAgentSnapshot('bot:bot:beta', {
       summary: makeSummary('bot:alpha', 10),
       board: null,
-      crons: [],
-      recentRuns: [],
       models: [],
       entries: [makeEntry(10, 'stale-alpha-10')],
       hasMore: false,
@@ -641,7 +636,6 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
         subscribe: subscribeSpy,
         unsubscribe: unsubscribeSpy,
         get: vi.fn(async (botId: string) => ({ summary: makeSummary(botId, 1), board: emptyBoard, models: [], memory: '' })),
-        listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
         listTriggers: vi.fn(async () => ({ triggers: [], recentRuns: [], taskMeta: {} })),
       },
     } as unknown as UiConnection

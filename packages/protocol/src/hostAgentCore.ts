@@ -11,7 +11,6 @@ import {
 } from './chatSchemas/primitives.js'
 import { filePathSchema, nonEmptyStringSchema, opaqueIdSchema, timestampSchema } from './common.js'
 import { MAX_CHAT_IMAGES_PER_MESSAGE } from './constants.js'
-import { cronJobSchema } from './cron.js'
 import { engineNameSchema } from './engines.js'
 import { scenarioFlowSchema } from './flow.js'
 import { hostAgentReplyContextSchema, hostAgentTaskConfirmationSchema, hostAgentTaskRefSchema } from './hostAgentConfirmations.js'
@@ -512,12 +511,6 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
     .object({
       type: z.literal('summary_updated'),
       summary: hostAgentSummarySchema,
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('crons_changed'),
-      jobs: z.array(cronJobSchema).max(200),
     })
     .strict(),
   z

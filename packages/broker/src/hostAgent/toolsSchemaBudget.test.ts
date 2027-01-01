@@ -25,7 +25,6 @@ function createFullMockBackend(overrides: Partial<HostToolsBackend> = {}): HostT
     rollbackTaskChanges: noop as unknown as HostToolsBackend['rollbackTaskChanges'],
     answerDecision: noop as unknown as HostToolsBackend['answerDecision'],
     setTaskConfirmationState: noop as unknown as HostToolsBackend['setTaskConfirmationState'],
-    listCrons: () => ({ jobs: [], recentRuns: [] }),
     compressHistory: () => ({ spans: 0 }),
     listDevices: noop as unknown as HostToolsBackend['listDevices'],
     reopenTask: noop as unknown as HostToolsBackend['reopenTask'],

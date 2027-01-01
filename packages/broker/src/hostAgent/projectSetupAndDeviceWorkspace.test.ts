@@ -257,7 +257,6 @@ describe('HostAgent project creation, whitelist exposure & hidden device workspa
       getChat: () => null,
       listManagedProjects: () => [],
       confirmations: new TaskConfirmationStore(brokerRoot),
-      countEnabledCrons: () => 0,
     })
 
     const board = await bridge.buildStateBoard({ kind: 'device' })

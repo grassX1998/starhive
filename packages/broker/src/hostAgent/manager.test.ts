@@ -224,7 +224,6 @@ describe('HostAgentManager integration (Round 3)', () => {
       brokerRoot: root,
       getChat: () => null,
       listManagedProjects: () => ['/workspace/app-a'],
-      countEnabledCrons: () => 0,
     })
 
     // 1. question_req 正常产出 task.decision_needed，紧随其后的 turn_state: idle 被抑制

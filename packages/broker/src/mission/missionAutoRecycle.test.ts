@@ -359,7 +359,6 @@ describe('MissionAutoRecycler & event archive gate', () => {
       brokerRoot: root,
       getChat: () => ({ dispatch } as never),
       listManagedProjects: () => [proj],
-      countEnabledCrons: () => 0,
     })
 
     // 1. 普通 [主目录] 非 Worktree 任务：origin='event' 严格拦截

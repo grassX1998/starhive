@@ -225,7 +225,6 @@ describe('MobileBotWorkspace 运行中插话/排队与队列管理条', () => {
         send: sendBot,
         queueEdit: queueEditBot,
         abort: abortBot,
-        listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
         listTriggers: vi.fn(async () => ({ triggers: [], recentRuns: [] })),
         listFlows: vi.fn(async () => ({ flows: [], recentRuns: [] })),
       },

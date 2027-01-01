@@ -193,7 +193,6 @@ function createIntegrationConnection(options: {
       projectMemories: {},
       models: [],
     })),
-    listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
     listTriggers: vi.fn(async () => ({ triggers: [], recentRuns: [], taskMeta: {} })),
     listFlows: vi.fn(async () => ({
       flows:
@@ -247,33 +246,6 @@ function createIntegrationConnection(options: {
       memory: '设备记忆摘要',
       projectMemories: {},
       models: [],
-    })),
-    listCrons: vi.fn(async () => ({
-      jobs:
-        options.cronId !== undefined
-          ? [
-              {
-                id: options.cronId,
-                name: '设备健康巡检',
-                scope: { kind: 'device' as const },
-                prompt: 'check health',
-                enabled: true,
-                trigger: { kind: 'cron' as const, expr: '0 * * * *' },
-                consecutiveFailures: 0,
-                createdAt: '2026-12-16T00:00:00.000Z',
-                updatedAt: '2026-12-16T00:00:00.000Z',
-              },
-            ]
-          : [],
-      recentRuns: [],
-    })),
-    runCronNow: vi.fn(async (_d: string, jobId: string) => ({
-      run: {
-        runId: 'cron-run-1',
-        jobId,
-        status: 'running' as const,
-        startedAt: '2026-12-16T10:00:00.000Z',
-      },
     })),
     listTriggers: vi.fn(async () => ({ triggers: [], recentRuns: [], taskMeta: {} })),
     queueList: vi.fn(async () => ({ queue: [] })),
