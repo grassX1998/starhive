@@ -247,7 +247,7 @@ export class TaskConfirmationStore {
       activeDecisionChats.add(dec.chatId)
       const existing = byChat.get(dec.chatId)
       const nextSummary = safeSliceChars(
-        `${dec.kind === 'approval' ? '待审批' : '待回答'}：${dec.summary}`,
+        `${dec.kind === 'approval' ? '待审批' : dec.kind === 'promotion' ? '待晋升工作区' : '待回答'}：${dec.summary}`,
         400,
       )
       if (

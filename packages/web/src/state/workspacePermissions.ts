@@ -1,41 +1,60 @@
-import type { WorkspaceRole } from '@starhive/protocol'
+import type { WorkspaceStatusResponse } from '@starhive/protocol'
 
-import type { GatewayInfoResponse } from '../api/types'
+import type { GatewayWorkspaceInfo } from '../api/types'
+
+export const ROOT_ONLY_APPROVE_HINT = '仅集群根（Root）节点可批准新设备入域'
+export const ROOT_ONLY_REVOKE_HINT = '仅集群根（Root）节点可吊销工作区成员'
+export const ROOT_ONLY_REMOVE_DEVICE_HINT = '仅集群根（Root）节点可移除设备'
+export const ROOT_ONLY_SSH_ONBOARD_HINT =
+  'SSH 一键纳管需由集群根（Root）节点签发 Member Bundle，请前往 Root 节点操作或改用配对码 / 离线接入'
 
 export interface WorkspacePermissions {
-  /** `/api/gateway` 是否已返回合法的工作区上下文。 */
   hasWorkspace: boolean
-  /** 当前会话是否具备工作区写权限（fail-closed：初始化未就绪或缺少 workspace 一律 false）。 */
   canWriteWorkspace: boolean
-  /** 当前节点是否具备 Root 治理写权限（fail-closed：需同时可写且 role === 'root'）。 */
   isRoot: boolean
-  /** 当前工作区角色（缺失 workspace 上下文时为 undefined）。 */
-  role: WorkspaceRole | undefined
+  canApproveJoin: boolean
+  canRejectJoin: boolean
+  canRevokeMember: boolean
+  canRemoveDevice: boolean
+  canSshOnboard: boolean
 }
 
 /**
- * 统一解析前端工作区权限（严格 fail-closed）：
- * 当初始化尚未就绪或 `/api/gateway` 降级缺 `workspace` 字段时，
- * 一律返回 `canWriteWorkspace: false`、`isRoot: false`，杜绝历史 Hub 模式 fail-open 兜底。
+ * Zero-Hub 工作区前端单一真相源权限派生（严格 fail-closed）：
+ * - 与服务端 `workspace.ts` / `onboarding.ts` 严格对齐：
+ *   approve join / revoke member / remove device / SSH onboarding 均仅 Root 可执行；
+ *   invite / reject join / rename device 活跃成员（canWrite）可执行；
+ * - 当初始化尚未就绪或 `/api/gateway` 降级缺 `workspace` 字段（既无 workspaceStatus 也无 gatewayWorkspace）时，
+ *   一律按 fail-closed 返回 `canWriteWorkspace: false`、`isRoot: false`。
  */
-export function resolveWorkspacePermissions(
-  gatewayInfo: GatewayInfoResponse | undefined,
-  connectionCanWrite: boolean,
-): WorkspacePermissions {
-  const workspace = gatewayInfo?.workspace
-  if (workspace === undefined) {
-    return {
-      hasWorkspace: false,
-      canWriteWorkspace: false,
-      isRoot: false,
-      role: undefined,
-    }
-  }
-  const canWriteWorkspace = connectionCanWrite && workspace.canWrite === true
+export function resolveWorkspacePermissions(params: {
+  connectionCanWrite: boolean
+  gatewayWorkspace?: GatewayWorkspaceInfo | undefined
+  workspaceStatus?: Pick<WorkspaceStatusResponse, 'canWrite' | 'isRoot'> | null | undefined
+}): WorkspacePermissions {
+  const { connectionCanWrite, gatewayWorkspace, workspaceStatus } = params
+  const hasWorkspace = workspaceStatus != null || gatewayWorkspace !== undefined
+  const canWriteWorkspace =
+    connectionCanWrite &&
+    (workspaceStatus != null
+      ? workspaceStatus.canWrite === true
+      : gatewayWorkspace !== undefined
+        ? gatewayWorkspace.canWrite === true
+        : false)
+  const isRoot =
+    canWriteWorkspace &&
+    (workspaceStatus != null
+      ? workspaceStatus.isRoot === true
+      : gatewayWorkspace?.role === 'root')
+
   return {
-    hasWorkspace: true,
+    hasWorkspace,
     canWriteWorkspace,
-    isRoot: canWriteWorkspace && workspace.role === 'root',
-    role: workspace.role,
+    isRoot,
+    canApproveJoin: isRoot,
+    canRejectJoin: canWriteWorkspace,
+    canRevokeMember: isRoot,
+    canRemoveDevice: isRoot,
+    canSshOnboard: isRoot,
   }
 }

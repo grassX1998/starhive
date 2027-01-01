@@ -20,10 +20,8 @@ export const DEFAULT_ROOT = resolveDefaultRoot()
 
 export interface CliCommand {
   name:
-    | 'enroll'
     | 'run'
     | 'trust'
-    | 'set-gateway'
     | 'agent-host'
     | 'pty-host'
     | 'task-mcp'
@@ -31,8 +29,6 @@ export interface CliCommand {
     | 'workspace'
     | 'help'
   root: string
-  gatewayUrl?: string
-  token?: string
   /** agent-host 子命令的对话 id。 */
   chatId?: string
   /** web 子命令动作：enable | disable | status | open。 */
@@ -41,7 +37,7 @@ export interface CliCommand {
   webPort?: number
   peerPort?: number
   webDir?: string
-  /** Zero-Hub 模式标志（run --zero-hub）。 */
+  /** Zero-Hub 模式兼容标志（run --zero-hub，当前默认为纯 Zero-Hub）。 */
   zeroHub?: boolean
   /** workspace 子命令动作：init | status | invite | members | revoke | apply-bundle | export-member。 */
   workspaceAction?:
@@ -56,17 +52,13 @@ export interface CliCommand {
   workspacePassphrase?: string
   workspaceTargetDeviceId?: string
   workspaceBundleFile?: string
-  workspaceRole?: 'member' | 'trusted' | 'untrusted'
+  workspaceRole?: 'member'
   workspaceForce?: boolean
   workspaceEnableWeb?: boolean
-  /** 从 stdin 读取 join token（优先于 --token，避免出现在进程参数里）。 */
-  tokenStdin?: boolean
-  /** 钉扎 gateway CA 的 PEM 文件路径。 */
-  caFile?: string
   tmuxSocket?: string
   /** 托管模式：tmux 命令加 -N，server 由 systemd 管理。 */
   tmuxManaged?: boolean
-  /** 受信发布者公钥 PEM 文件（enroll --trust / trust add <file>）。 */
+  /** 受信发布者公钥 PEM 文件（trust add <file>）。 */
   trustKeyFile?: string
   /** drain 阶段等待进行中 exec 的上限。 */
   drainTimeoutMs?: number
@@ -80,13 +72,9 @@ export interface CliIo {
 }
 
 const VALUE_OPTIONS = new Set([
-  'gateway',
-  'token',
   'root',
   'tmux-socket',
-  'trust',
   'drain-ms',
-  'ca',
   'bind',
   'port',
   'peer-port',
@@ -96,7 +84,7 @@ const VALUE_OPTIONS = new Set([
   'out',
   'role',
 ])
-const FLAG_OPTIONS = new Set(['token-stdin', 'tmux-managed', 'zero-hub', 'force', 'enable-web'])
+const FLAG_OPTIONS = new Set(['tmux-managed', 'zero-hub', 'force', 'enable-web'])
 
 function parsePositiveInt(name: string, raw: string): number {
   if (!/^\d+$/.test(raw)) throw new Error(`${name} must be a positive integer`)
@@ -113,7 +101,7 @@ function rootFromEnv(): string {
 }
 
 /**
- * 极简参数解析：`enroll|run|trust add [--key value|--key=value]`。
+ * 极简参数解析：`run|workspace|web|trust add [--key value|--key=value]`。
  * 未知命令/选项直接抛错，由 main 打 usage。
  */
 export function parseCliArgs(argv: string[]): CliCommand {
@@ -155,10 +143,8 @@ export function parseCliArgs(argv: string[]): CliCommand {
 
   const name = positionals[0] ?? 'help'
   if (
-    name !== 'enroll' &&
     name !== 'run' &&
     name !== 'trust' &&
-    name !== 'set-gateway' &&
     name !== 'agent-host' &&
     name !== 'pty-host' &&
     name !== 'task-mcp' &&
@@ -169,8 +155,7 @@ export function parseCliArgs(argv: string[]): CliCommand {
     throw new Error(`unknown command: ${name}`)
   }
 
-  let trustKeyFile: string | undefined = values.get('trust')
-  let gatewayUrl: string | undefined = values.get('gateway')
+  let trustKeyFile: string | undefined
   let chatId: string | undefined
   let webAction: 'enable' | 'disable' | 'status' | 'open' | undefined
   let workspaceAction:
@@ -184,7 +169,7 @@ export function parseCliArgs(argv: string[]): CliCommand {
     | undefined
   let workspaceTargetDeviceId: string | undefined
   let workspaceBundleFile: string | undefined
-  let workspaceRole: 'member' | 'trusted' | 'untrusted' | undefined
+  let workspaceRole: 'member' | undefined
 
   if (name === 'trust') {
     if (positionals[1] !== 'add') throw new Error('usage: trust add <pubkey.pem> [--root <dir>]')
@@ -193,12 +178,6 @@ export function parseCliArgs(argv: string[]): CliCommand {
       throw new Error('trust add requires a public key PEM file')
     }
     if (positionals.length > 3) throw new Error(`unexpected argument: ${positionals[3] ?? ''}`)
-  } else if (name === 'set-gateway') {
-    gatewayUrl = positionals[1] ?? gatewayUrl
-    if (gatewayUrl === undefined || gatewayUrl.length === 0) {
-      throw new Error('usage: set-gateway <url> [--root <dir>]')
-    }
-    if (positionals.length > 2) throw new Error(`unexpected argument: ${positionals[2] ?? ''}`)
   } else if (name === 'agent-host') {
     chatId = positionals[1]
     if (chatId === undefined || chatId.length === 0) {
@@ -253,12 +232,12 @@ export function parseCliArgs(argv: string[]): CliCommand {
         workspaceBundleFile === undefined
       ) {
         throw new Error(
-          'usage: workspace export-member <deviceId> --out <bundle.json> [--role trusted|untrusted] [--label <name>] [--force] [--root <dir>]',
+          'usage: workspace export-member <deviceId> --out <bundle.json> [--role member] [--label <name>] [--force] [--root <dir>]',
         )
       }
       const roleRaw = values.get('role')
-      if (roleRaw !== undefined && roleRaw !== 'member' && roleRaw !== 'trusted' && roleRaw !== 'untrusted') {
-        throw new Error('--role must be member (legacy trusted/untrusted also accepted)')
+      if (roleRaw !== undefined && roleRaw !== 'member') {
+        throw new Error('--role must be member')
       }
       workspaceRole = 'member'
       if (positionals.length > 3) throw new Error(`unexpected argument: ${positionals[3] ?? ''}`)
@@ -302,10 +281,6 @@ export function parseCliArgs(argv: string[]): CliCommand {
     ...(workspaceRole !== undefined ? { workspaceRole } : {}),
     ...(flags.has('force') ? { workspaceForce: true } : {}),
     ...(flags.has('enable-web') ? { workspaceEnableWeb: true } : {}),
-    ...(gatewayUrl !== undefined ? { gatewayUrl } : {}),
-    ...(values.get('token') !== undefined ? { token: values.get('token') } : {}),
-    ...(flags.has('token-stdin') ? { tokenStdin: true } : {}),
-    ...(values.get('ca') !== undefined ? { caFile: values.get('ca') } : {}),
     ...(values.get('tmux-socket') !== undefined
       ? { tmuxSocket: values.get('tmux-socket') }
       : {}),
@@ -319,19 +294,16 @@ export function printUsage(): void {
   process.stdout.write(
     [
       'usage:',
-      '  starhive-broker enroll --gateway <url> (--token-stdin | --token <join-token>) [--ca <ca.pem>] [--root <dir>] [--trust <pubkey.pem>]',
       '  starhive-broker run [--root <dir>] [--tmux-socket <name>] [--tmux-managed] [--drain-ms <ms>] [--peer-port <port>] [--web-dir <dir>]',
+      '  starhive-broker workspace init|status|invite|members|revoke|apply-bundle|export-member [...] [--root <dir>]',
       '  starhive-broker web enable|disable|status|open [--bind loopback|tailnet] [--port <port>] [--root <dir>]',
       '  starhive-broker sudo status|nodes|exec|audit|setup|uninstall [options]',
       '  starhive-broker sudod [--socket <path>] [--uid <n>] [--gid <n>]',
       '  starhive-broker trust add <pubkey.pem> [--root <dir>]',
-      '  starhive-broker set-gateway <url> [--root <dir>]',
       '  starhive-broker agent-host <chatId> --root <dir>   (由 broker 内部拉起)',
       '  starhive-broker pty-host [--root <dir>]            (Windows ConPTY 独立保活宿主)',
       '',
       'notes:',
-      '  https gateway requires --ca; http gateway is for local development only',
-      '  --token-stdin reads the join token from stdin and never puts it in argv',
       '  --tmux-managed never starts a tmux server (systemd owns it) and probes with backoff',
       '',
       'environment:',

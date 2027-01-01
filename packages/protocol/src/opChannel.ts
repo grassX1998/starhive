@@ -33,6 +33,10 @@ export function markStrictResponseSchema<T extends z.ZodTypeAny>(schema: T): T {
  * - 其余字段类型、必填约束、min/max、refine/superRefine 等校验规则完整保留；
  * - 仅用于响应（res）与事件（evt）接收侧，不修改原 schema 定义（req 入参保持 strict）。
  */
+export function toForwardCompatibleSchema<T extends z.ZodTypeAny>(schema: T): T
+export function toForwardCompatibleSchema<
+  T extends { safeParse: (value: unknown) => unknown },
+>(schema: T): T
 export function toForwardCompatibleSchema(schema: z.ZodTypeAny): z.ZodTypeAny {
   if (strictPreservedSchemas.has(schema)) return schema
   const cached = forwardCompatibleCache.get(schema)
@@ -160,7 +164,7 @@ export function toForwardCompatibleSchema(schema: z.ZodTypeAny): z.ZodTypeAny {
 /** 通道共享的文本帧解析器（broker 与 ui 共用）。 */
 export function parseChannelFrame<TFrame>(
   channelName: string,
-  ops: Record<string, ChannelOpDef>,
+  ops: Readonly<Record<string, ChannelOpDef>>,
   text: string,
 ): ParseResult<TFrame> {
   const raw = parseJson(text)

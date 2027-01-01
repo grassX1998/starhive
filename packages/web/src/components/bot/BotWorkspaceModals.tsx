@@ -16,6 +16,7 @@ import {
 } from '../hostAgent/HostAgentFilePreviewModal'
 import { isMissionTask, type MissionStageTarget } from '../hostAgent/HostCanvasMissionPreview'
 import {
+  resolveBotModalDefaultFace,
   resolveBotPlanMissionPair,
   type BotModalPlanMissionFace,
 } from './BotSubtaskDualTabs'
@@ -68,7 +69,10 @@ export function BotWorkspaceModals(props: BotWorkspaceModalsProps): ReactNode {
   } = props
 
   const [drilldownStageRef, setDrilldownStageRef] = useState<BotInspectedTaskRef | null>(null)
-  const [modalFace, setModalFace] = useState<BotModalPlanMissionFace>('mission')
+  const [manualFace, setManualFace] = useState<{
+    chatId: string
+    face: BotModalPlanMissionFace
+  } | null>(null)
   const [modalOwnerPlanId, setModalOwnerPlanId] = useState<string | undefined>(undefined)
 
   useEffect(() => {
@@ -89,9 +93,6 @@ export function BotWorkspaceModals(props: BotWorkspaceModalsProps): ReactNode {
       : null
   const baseIsMission =
     baseResolved !== null && isMissionTask(baseResolved.task, baseResolved.liveSummary)
-  useEffect(() => {
-    setModalFace(baseIsMission ? 'mission' : 'plan')
-  }, [inspectedTaskRef?.chatId, baseIsMission])
 
   const modalPair =
     baseResolved !== null
@@ -106,6 +107,21 @@ export function BotWorkspaceModals(props: BotWorkspaceModalsProps): ReactNode {
           devices: props.devices,
         })
       : { paired: false }
+
+  const smartDefaultFace = resolveBotModalDefaultFace(modalPair, baseIsMission)
+  const modalFace: BotModalPlanMissionFace =
+    manualFace !== null && inspectedTaskRef !== null && manualFace.chatId === inspectedTaskRef.chatId
+      ? manualFace.face
+      : smartDefaultFace
+
+  const handleManualFaceChange = useCallback(
+    (nextFace: BotModalPlanMissionFace) => {
+      if (inspectedTaskRef !== null) {
+        setManualFace({ chatId: inspectedTaskRef.chatId, face: nextFace })
+      }
+    },
+    [inspectedTaskRef],
+  )
 
   const activeTaskRef = drilldownStageRef ?? inspectedTaskRef
   const resolved =
@@ -174,15 +190,17 @@ export function BotWorkspaceModals(props: BotWorkspaceModalsProps): ReactNode {
             ? {
                 onBackToMission: () => {
                   setDrilldownStageRef(null)
-                  setModalFace('mission')
+                  handleManualFaceChange('mission')
                 },
               }
             : modalPair.paired
               ? {
                   dualFaceControl: {
                     activeFace: modalFace,
-                    onChangeFace: setModalFace,
-                    planAttention: modalPair.planTask?.blockedKind !== undefined,
+                    onChangeFace: handleManualFaceChange,
+                    planAttention:
+                      modalPair.planTask?.blockedKind !== undefined ||
+                      (modalPair.planLiveSummary?.pendingApprovals ?? 0) > 0,
                   },
                 }
               : {})}

@@ -1,72 +1,118 @@
 import { describe, expect, it } from 'vitest'
 
-import type { GatewayInfoResponse } from '../api/types'
+import type { GatewayWorkspaceInfo } from '../api/types'
 import { resolveWorkspacePermissions, type WorkspacePermissions } from './workspacePermissions'
 
-const BASE_GATEWAY: GatewayInfoResponse = {
-  version: '0.157.3',
-  protocol: 1,
-  startedAt: '2027-01-01T00:00:00.000Z',
+const CLOSED: WorkspacePermissions = {
+  hasWorkspace: false,
+  canWriteWorkspace: false,
+  isRoot: false,
+  canApproveJoin: false,
+  canRejectJoin: false,
+  canRevokeMember: false,
+  canRemoveDevice: false,
+  canSshOnboard: false,
 }
 
 const CASES: Array<{
   label: string
-  gatewayInfo: GatewayInfoResponse | undefined
-  connectionCanWrite: boolean
+  params: {
+    connectionCanWrite: boolean
+    gatewayWorkspace?: GatewayWorkspaceInfo | undefined
+    workspaceStatus?: { canWrite: boolean; isRoot: boolean } | null | undefined
+  }
   expected: WorkspacePermissions
 }> = [
   {
-    label: '初始化未就绪（gatewayInfo 为 undefined）',
-    gatewayInfo: undefined,
-    connectionCanWrite: true,
-    expected: { hasWorkspace: false, canWriteWorkspace: false, isRoot: false, role: undefined },
+    label: '初始化未就绪或 /api/gateway 缺 workspace 字段时严格 fail-closed',
+    params: { connectionCanWrite: true },
+    expected: CLOSED,
   },
   {
-    label: '/api/gateway 降级缺失 workspace 字段',
-    gatewayInfo: BASE_GATEWAY,
-    connectionCanWrite: true,
-    expected: { hasWorkspace: false, canWriteWorkspace: false, isRoot: false, role: undefined },
+    label: 'gatewayWorkspace 与 workspaceStatus 均为 null/undefined 时严格 fail-closed',
+    params: { connectionCanWrite: true, gatewayWorkspace: undefined, workspaceStatus: null },
+    expected: CLOSED,
   },
   {
-    label: 'workspace 显式只读（canWrite: false）',
-    gatewayInfo: {
-      ...BASE_GATEWAY,
-      workspace: { workspaceId: 'ws-1', deviceId: 'dev-1', role: 'root', canWrite: false },
+    label: 'workspace 显式只读（canWrite: false）时拒绝写入且 isRoot=false',
+    params: {
+      connectionCanWrite: true,
+      gatewayWorkspace: { workspaceId: 'ws_1', deviceId: 'dev-1', role: 'root', canWrite: false },
     },
-    connectionCanWrite: true,
-    expected: { hasWorkspace: true, canWriteWorkspace: false, isRoot: false, role: 'root' },
+    expected: { ...CLOSED, hasWorkspace: true },
   },
   {
-    label: 'WS 连接断开（connectionCanWrite: false）即使 workspace.canWrite 为 true 也拒绝写入',
-    gatewayInfo: {
-      ...BASE_GATEWAY,
-      workspace: { workspaceId: 'ws-1', deviceId: 'dev-1', role: 'root', canWrite: true },
+    label: 'workspaceStatus 显式只读（canWrite: false, isRoot: true）时拒绝写入且 isRoot=false',
+    params: {
+      connectionCanWrite: true,
+      workspaceStatus: { canWrite: false, isRoot: true },
     },
-    connectionCanWrite: false,
-    expected: { hasWorkspace: true, canWriteWorkspace: false, isRoot: false, role: 'root' },
+    expected: { ...CLOSED, hasWorkspace: true },
   },
   {
-    label: '合法 Zero-Hub member 节点可写但非 root',
-    gatewayInfo: {
-      ...BASE_GATEWAY,
-      workspace: { workspaceId: 'ws-1', deviceId: 'dev-2', role: 'member', canWrite: true },
+    label: 'WS 连接断开（connectionCanWrite: false）即使 root 可写也拒绝全部写操作',
+    params: {
+      connectionCanWrite: false,
+      gatewayWorkspace: { workspaceId: 'ws_1', deviceId: 'dev-1', role: 'root', canWrite: true },
     },
-    connectionCanWrite: true,
-    expected: { hasWorkspace: true, canWriteWorkspace: true, isRoot: false, role: 'member' },
+    expected: { ...CLOSED, hasWorkspace: true },
   },
   {
-    label: '合法 Zero-Hub root 节点同时具备写权限与 isRoot',
-    gatewayInfo: {
-      ...BASE_GATEWAY,
-      workspace: { workspaceId: 'ws-1', deviceId: 'dev-1', role: 'root', canWrite: true },
+    label: '合法 Zero-Hub member 节点可写工作区并拒绝入域申请，但不具 Root 治理权限',
+    params: {
+      connectionCanWrite: true,
+      gatewayWorkspace: { workspaceId: 'ws_1', deviceId: 'dev-2', role: 'member', canWrite: true },
     },
-    connectionCanWrite: true,
-    expected: { hasWorkspace: true, canWriteWorkspace: true, isRoot: true, role: 'root' },
+    expected: {
+      hasWorkspace: true,
+      canWriteWorkspace: true,
+      isRoot: false,
+      canApproveJoin: false,
+      canRejectJoin: true,
+      canRevokeMember: false,
+      canRemoveDevice: false,
+      canSshOnboard: false,
+    },
+  },
+  {
+    label: '合法 Zero-Hub root 节点开放全部工作区与 Root 治理权限',
+    params: {
+      connectionCanWrite: true,
+      gatewayWorkspace: { workspaceId: 'ws_1', deviceId: 'dev-1', role: 'root', canWrite: true },
+    },
+    expected: {
+      hasWorkspace: true,
+      canWriteWorkspace: true,
+      isRoot: true,
+      canApproveJoin: true,
+      canRejectJoin: true,
+      canRevokeMember: true,
+      canRemoveDevice: true,
+      canSshOnboard: true,
+    },
+  },
+  {
+    label: 'workspaceStatus 优先于 gatewayWorkspace 判定有效权限',
+    params: {
+      connectionCanWrite: true,
+      gatewayWorkspace: { workspaceId: 'ws_1', deviceId: 'dev-1', role: 'member', canWrite: true },
+      workspaceStatus: { canWrite: true, isRoot: true },
+    },
+    expected: {
+      hasWorkspace: true,
+      canWriteWorkspace: true,
+      isRoot: true,
+      canApproveJoin: true,
+      canRejectJoin: true,
+      canRevokeMember: true,
+      canRemoveDevice: true,
+      canSshOnboard: true,
+    },
   },
 ]
 
 describe('resolveWorkspacePermissions (fail-closed)', () => {
-  it.each(CASES)('$label', ({ gatewayInfo, connectionCanWrite, expected }) => {
-    expect(resolveWorkspacePermissions(gatewayInfo, connectionCanWrite)).toEqual(expected)
+  it.each(CASES)('$label', ({ params, expected }) => {
+    expect(resolveWorkspacePermissions(params)).toEqual(expected)
   })
 })

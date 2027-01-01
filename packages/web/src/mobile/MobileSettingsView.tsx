@@ -3,19 +3,13 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import type { ApiClient } from '../api/client'
 import type { GatewayInfoResponse } from '../api/types'
 import { SettingsWorkspacePane } from '../components/settings/SettingsWorkspacePane'
-import {
-  getClientBridge,
-  type DesktopUpdateState,
-  type TailnetProbeInfo,
-} from '../lib/clientBridge'
-import {
-  DEFAULT_DARK_THEME_ID,
-  DEFAULT_LIGHT_THEME_ID,
-  applyThemeToDocument,
-  resolveActiveTheme,
-  selectTheme,
-} from '../theme'
+import { useResolvedScheme } from '../hooks/useScheme'
+import { getClientBridge, type TailnetProbeInfo } from '../lib/clientBridge'
+import { setSchemePref } from '../state/appearance'
 import { Button, StatusDot } from '../ui'
+import { MobileAppUpdateCard } from './MobileAppUpdateCard'
+import { usePullUpToSendPref } from './mobileGesturePrefs'
+import { MobileNotificationSettingsCard } from './MobileNotificationSettingsCard'
 
 export interface MobileSettingsViewProps {
   api: ApiClient
@@ -30,13 +24,10 @@ export interface MobileSettingsViewProps {
 /** 移动端全屏设置页（主题引擎同步 + Tailnet 连接诊断 + 工作区审批与扫码 + 客户端更新）。 */
 export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
   const bridge = useMemo(() => getClientBridge(), [])
-  const [updateState, setUpdateState] = useState<DesktopUpdateState>({ status: 'idle' })
   const [tailnetProbe, setTailnetProbe] = useState<TailnetProbeInfo | null>(null)
   const [probingTailnet, setProbingTailnet] = useState(false)
-  const [appearance, setAppearance] = useState<'dark' | 'light'>(() => {
-    const scheme = document.documentElement.dataset['scheme']
-    return scheme === 'light' ? 'light' : 'dark'
-  })
+  const [pullUpToSend, setPullUpToSend] = usePullUpToSendPref()
+  const appearance = useResolvedScheme()
 
   const runTailnetProbe = useCallback(async (): Promise<void> => {
     setProbingTailnet(true)
@@ -59,10 +50,7 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
   }, [runTailnetProbe])
 
   const handleTheme = (next: 'dark' | 'light'): void => {
-    setAppearance(next)
-    selectTheme(next, next === 'dark' ? DEFAULT_DARK_THEME_ID : DEFAULT_LIGHT_THEME_ID)
-    applyThemeToDocument(resolveActiveTheme(next))
-    bridge.syncStatusBarTheme(next)
+    setSchemePref(next)
     props.onToast(`已切换为${next === 'dark' ? '深色' : '浅色'}主题`)
   }
 
@@ -74,26 +62,16 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
     }
   }
 
-  const handleUpdateAction = async (): Promise<void> => {
-    try {
-      if (updateState.status === 'downloaded' || updateState.status === 'available') {
-        const prevStatus = updateState.status
-        setUpdateState({ ...updateState, status: 'downloading' })
-        await bridge.installUpdate()
-        setUpdateState({ ...updateState, status: prevStatus })
-        return
-      }
-      setUpdateState({ status: 'checking' })
-      const res = await bridge.checkForUpdates()
-      setUpdateState(res)
-      if (res.status === 'idle') props.onToast('当前已是最新版本')
-      if (res.status === 'error') props.onToast(res.error ?? '检查更新失败')
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
-      setUpdateState({ status: 'error', error: msg })
-      props.onToast(msg)
-    }
-  }
+  const connectionModeLabel =
+    tailnetProbe?.mode === 'lan'
+      ? '局域网直连'
+      : tailnetProbe?.mode === 'embedded'
+        ? '内嵌安全网络'
+        : tailnetProbe?.mode === 'external'
+          ? '外部 Tailnet'
+          : tailnetProbe?.mode === 'none'
+            ? '未连接'
+            : null
 
   const tailnetTone =
     tailnetProbe === null || !tailnetProbe.checked
@@ -101,16 +79,33 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
       : tailnetProbe.reachable
         ? 'ok'
         : 'warn'
+
   const tailnetStatusLabel =
     probingTailnet
-      ? '正在检测 Tailnet 状态…'
+      ? '正在检测网络连接…'
       : tailnetProbe === null
         ? '等待检测'
         : !tailnetProbe.checked
-          ? '当前环境无原生 Tailnet 探测'
-          : tailnetProbe.reachable
-            ? '已连通 Tailnet'
-            : '未检测到 Tailnet 连通'
+          ? '当前环境无原生网络探测'
+          : tailnetProbe.mode === 'lan' && tailnetProbe.reachable
+            ? '已通过局域网直连'
+            : tailnetProbe.mode === 'embedded'
+              ? tailnetProbe.reachable
+                ? '已连通内嵌安全网络'
+                : '内嵌安全网络连接中'
+              : tailnetProbe.mode === 'external'
+                ? tailnetProbe.reachable
+                  ? '已连通外部 Tailnet'
+                  : '外部 Tailnet 暂不可达'
+                : tailnetProbe.reachable
+                  ? '已连通 Tailnet'
+                  : '未检测到安全网络连通'
+
+  const showOpenTailscaleBtn =
+    tailnetProbe !== null &&
+    tailnetProbe.mode !== 'lan' &&
+    tailnetProbe.mode !== 'embedded' &&
+    !(tailnetProbe.mode === 'none' && tailnetProbe.embeddedAvailable === true)
 
   return (
     <div
@@ -136,16 +131,29 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
       </header>
 
       <div className="m-scroll">
+        <MobileAppUpdateCard onToast={props.onToast} />
+
         <section style={{ marginBottom: 18 }}>
-          <h4 style={{ margin: '0 0 8px' }}>Tailnet 连接诊断</h4>
+          <h4 style={{ margin: '0 0 8px' }}>网络连接诊断</h4>
           <div className="m-card" style={{ cursor: 'default' }} data-testid="mobile-tailnet-card">
             <div className="m-card-row">
               <StatusDot tone={tailnetTone} />
               <span className="m-card-title" data-testid="mobile-tailnet-status">
                 {tailnetStatusLabel}
               </span>
+              {connectionModeLabel !== null ? (
+                <span
+                  className="pill"
+                  data-testid="mobile-connection-mode"
+                  style={{ fontSize: 11, padding: '2px 7px' }}
+                >
+                  {connectionModeLabel}
+                </span>
+              ) : null}
               {tailnetProbe?.latencyMs !== undefined ? (
-                <span className="muted small">{tailnetProbe.latencyMs}ms</span>
+                <span className="muted small" data-testid="mobile-tailnet-latency">
+                  {tailnetProbe.latencyMs}ms
+                </span>
               ) : null}
             </div>
             <div className="m-card-meta">
@@ -167,13 +175,46 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
               >
                 重新检测
               </Button>
-              <Button
-                size="sm"
-                data-testid="mobile-open-tailscale-btn"
-                onClick={() => void handleOpenTailscale()}
+              {showOpenTailscaleBtn ? (
+                <Button
+                  size="sm"
+                  data-testid="mobile-open-tailscale-btn"
+                  onClick={() => void handleOpenTailscale()}
+                >
+                  打开 Tailscale
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        </section>
+
+        <MobileNotificationSettingsCard bridge={bridge} onToast={props.onToast} />
+
+        <section style={{ marginBottom: 18 }}>
+          <h4 style={{ margin: '0 0 8px' }}>交互手势</h4>
+          <div className="m-card" style={{ cursor: 'default' }} data-testid="mobile-gesture-settings-card">
+            <div className="m-card-row" style={{ justifyContent: 'space-between', gap: 12 }}>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="m-card-title">上拉输入框发送</div>
+                <div className="muted small" style={{ marginTop: 2 }}>
+                  按住底部输入框向上拉并松手直接发送消息，便于左手单手操作
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={pullUpToSend}
+                aria-label="上拉输入框发送"
+                data-testid="mobile-pull-up-send-toggle"
+                className={`m-switch${pullUpToSend ? ' is-on' : ''}`}
+                onClick={() => {
+                  const next = !pullUpToSend
+                  setPullUpToSend(next)
+                  props.onToast(next ? '已开启上拉输入框发送' : '已关闭上拉输入框发送')
+                }}
               >
-                打开 Tailscale
-              </Button>
+                <span className="m-switch-thumb" />
+              </button>
             </div>
           </div>
         </section>
@@ -203,24 +244,12 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
             api={props.api}
             canWrite={props.canWrite}
             now={props.now}
+            compact
             onToast={props.onToast}
           />
         </section>
 
         <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {bridge.supportsNativeUpdates ? (
-            <Button style={{ minHeight: 44 }} onClick={() => void handleUpdateAction()}>
-              {updateState.status === 'checking'
-                ? '正在检查更新…'
-                : updateState.status === 'downloading'
-                  ? '正在下载并校验更新…'
-                  : updateState.status === 'available'
-                    ? `下载并安装 v${updateState.version ?? ''}`
-                    : updateState.status === 'downloaded'
-                      ? `安装新版本 v${updateState.version ?? ''}`
-                      : '检查客户端更新'}
-            </Button>
-          ) : null}
           {props.gatewayInfo?.principal?.authMethod !== 'desktop-ipc' ? (
             <Button style={{ minHeight: 44 }} onClick={props.onLogout}>
               退出当前会话

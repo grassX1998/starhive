@@ -13,6 +13,7 @@ import type {
   NodeDeliveryDefaults,
   ProjectDeliveryDefaults,
   SubtaskNodeOp,
+  TaskIntent,
   TaskOrchestratorRef,
   TaskRecyclePolicy,
   TaskRemoteStatus,
@@ -76,6 +77,7 @@ export interface StallWatchdogOptions {
 
 export interface RemoteMergeStatus {
   merged: boolean
+  mergedHeadSha?: string
   prState?: 'open' | 'merged' | 'closed'
   prUrl?: string
   ciState?: 'none' | 'pending' | 'running' | 'passed' | 'failed' | 'cancelled'
@@ -92,6 +94,10 @@ export interface ChatManagerSink {
 export interface ChatManagerOptions {
   root: string
   home: string
+  /** 额外受保护的敏感根目录（除默认系统敏感目录与 `<root>/state` 外）。 */
+  deniedRoots?: readonly string[]
+  /** 显式豁免的受控子目录白名单（除 `<root>/state/device-workspace` 外）。 */
+  allowedRoots?: readonly string[]
   runtimeProvider: AgentRuntimeProvider
   launcher: AgentHostLauncher
   sink: ChatManagerSink
@@ -110,20 +116,11 @@ export interface ChatManagerOptions {
   /** 环境变量（供 setup-script 登录 shell 使用）。 */
   env?: NodeJS.ProcessEnv
   now?: () => Date
-  /**
-   * 当前 gateway 连接是否协商了 engines.v2（A4）。为 false 时：chat.list 过滤系统引擎（agy）
-   * 对话，agy 的 chat.subscribe 在登记订阅前、chat.create 一律回 PROTOCOL_UNSUPPORTED。
-   * 缺省 false（按未协商处理）。
-   */
-  systemEnginesAllowed?: () => boolean
-  /**
-   * 当前对端是否支持 chat.lazy.v1（回放/历史分页启用按需 blob 压缩）；默认 true。
-   */
-  lazyEventsAllowed?: () => boolean
-  /** 当前对端是否协商 tasks.v1。 */
-  tasksAllowed?: () => boolean
   /** 可选远端合并校验回调（Phase 3 接入）；若未配置则仅检查本地合并状态。 */
-  checkRemoteMerged?: (meta: ChatMeta) => Promise<RemoteMergeStatus | null>
+  checkRemoteMerged?: (
+    meta: ChatMeta,
+    opts?: { localHeadSha?: string },
+  ) => Promise<RemoteMergeStatus | null>
   /** scm.v1 / tasks.v2：读取项目级默认 worktreeCopy / setupCommand / defaultTaskMode。 */
   getProjectTaskDefaults?: (
     projectPath: string,
@@ -178,6 +175,8 @@ export interface ChatManagerOptions {
   onChatClosed?: (chatId: string) => void
   /** 对话/任务归档完成回调（用于驱动 archived 触发器与 MissionRunner）。 */
   onChatArchived?: (chatId: string) => void
+  /** 任务意图热切换或晋升完成回调（用于实时通知 starhive-tasks MCP 刷新可见工具集）。 */
+  onTaskIntentChanged?: (chatId: string, taskIntent: TaskIntent) => void
   /** 任务自动回收策略变更回调（用于实时取消或重新挂起 TaskAutoRecycler 定时器）。 */
   onTaskRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
   /** 任务工作区晋升完成回调（用于注册 TaskMonitor 远端 PR/CI 监控）。 */
@@ -298,10 +297,13 @@ export interface CachedListSummary {
   fallbackTitle?: string
   remoteStatus?: TaskRemoteStatus
   missionProgress?: MissionProgress
+  ownerPlanChatId?: string
 }
 
 export interface ChatManagerOpsContext {
   root: string
+  home?: string
+  deniedRoots?: readonly string[]
   logger: Logger
   now: () => Date
   sink: ChatManagerSink
@@ -312,12 +314,12 @@ export interface ChatManagerOpsContext {
   setupScriptTimeoutMs: number
   archiveRemoteCheckTimeoutMs: number
   isStopping: () => boolean
-  systemEnginesAllowed: () => boolean
-  lazyEventsAllowed: () => boolean
-  tasksAllowed: () => boolean
   selfNodeId?: string
   callClusterNode?: (targetNodeId: string, op: SubtaskNodeOp, body: unknown) => Promise<unknown>
-  checkRemoteMerged?: (meta: ChatMeta) => Promise<RemoteMergeStatus | null>
+  checkRemoteMerged?: (
+    meta: ChatMeta,
+    opts?: { localHeadSha?: string },
+  ) => Promise<RemoteMergeStatus | null>
   getProjectTaskDefaults?: (
     projectPath: string,
   ) => Promise<{
@@ -336,6 +338,7 @@ export interface ChatManagerOpsContext {
   onUserChatSend?: (chatId: string) => void
   onChatClosed?: (chatId: string) => void
   onChatArchived?: (chatId: string) => void
+  onTaskIntentChanged?: (chatId: string, taskIntent: TaskIntent) => void
   onTaskRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
   onTaskWorkspacePromoted?: (chatId: string) => void
   onTaskCopyApplied?: (chatId: string) => void
@@ -347,18 +350,22 @@ export interface ChatManagerOpsContext {
   notifyChatsChanged: () => void
   runtimes: Map<string, ChatRuntime>
   listSummaryCache: Map<string, CachedListSummary>
+  withChatLifecycleLock?: <T>(chatId: string, action: () => Promise<T>) => Promise<T>
+  inFlightTaskMutations?: Set<string>
   withCwdLock: <T>(cwd: string, action: () => Promise<T>) => Promise<T>
   runtimeFor: (chatId: string) => ChatRuntime
   resolveChatCwd: (cwd: string) => Promise<string>
   allocateChatId: () => Promise<string>
   requireMeta: (chatId: string) => Promise<ChatMeta>
   closeServer: (runtime: ChatRuntime, removeFile: boolean) => Promise<void>
+  disposeRuntime?: (chatId: string, removeFile?: boolean) => Promise<void>
   ensureServer: (runtime: ChatRuntime) => Promise<void>
   waitForConnection: (runtime: ChatRuntime) => Promise<void>
   waitForAttach: (runtime: ChatRuntime, meta: ChatMeta) => Promise<void>
   recoverAfterHostDeath: (runtime: ChatRuntime) => Promise<void>
   ensureHost: (chatId: string) => Promise<ChatMeta>
   recycleIfStale: (runtime: ChatRuntime) => Promise<void>
+  appendAndEmitEvent?: (chatId: string, event: ChatStreamEvent) => Promise<number>
   requestHost: (
     runtime: ChatRuntime,
     op: ChatHostOp,

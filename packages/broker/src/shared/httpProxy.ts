@@ -78,6 +78,18 @@ export function normalizeHttpHeaders(raw: http.IncomingHttpHeaders): Record<stri
   return out
 }
 
+export function proxyAuthorizationHeader(proxy: URL): string | undefined {
+  if (proxy.username === '' && proxy.password === '') return undefined
+  const raw = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`
+  return `Basic ${Buffer.from(raw).toString('base64')}`
+}
+
+function abortErr(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : Object.assign(new Error('proxy connection aborted'), { name: 'AbortError' })
+}
+
 function isLocalhostHost(hostname: string): boolean {
   return hostname.toLowerCase() === 'localhost'
 }
@@ -89,22 +101,17 @@ function connectViaHttpProxyHost(
   targetHost: string,
   targetPort: number,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<Duplex> {
+  if (signal?.aborted) return Promise.reject(abortErr(signal))
   const mod = proxy.protocol === 'https:' ? https : http
   return new Promise((resolvePromise, rejectPromise) => {
+    const proxyAuth = proxyAuthorizationHeader(proxy)
     const headers: Record<string, string> = {
       Host: `${targetHost}:${targetPort}`,
+      ...(proxyAuth !== undefined ? { 'Proxy-Authorization': proxyAuth } : {}),
     }
-    if (proxy.username !== '' || proxy.password !== '') {
-      const auth = Buffer.from(
-        `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`,
-      ).toString('base64')
-      headers['Proxy-Authorization'] = `Basic ${auth}`
-    }
-    const reqOptions: http.RequestOptions & {
-      autoSelectFamily?: boolean
-      autoSelectFamilyAttemptTimeout?: number
-    } = {
+    const req = mod.request({
       hostname: proxyHostname,
       port,
       method: 'CONNECT',
@@ -113,12 +120,21 @@ function connectViaHttpProxyHost(
       timeout: timeoutMs,
       autoSelectFamily: true,
       autoSelectFamilyAttemptTimeout: 300,
-    }
-    const req = mod.request(reqOptions)
+    } as http.RequestOptions)
     let settled = false
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      const err = abortErr(signal!)
+      req.destroy(err)
+      rejectPromise(err)
+    }
+    const unbind = (): void => signal?.removeEventListener('abort', onAbort)
+    signal?.addEventListener('abort', onAbort, { once: true })
     const finishError = (err: Error): void => {
       if (settled) return
       settled = true
+      unbind()
       rejectPromise(
         err instanceof ProxyTransportError
           ? err
@@ -135,11 +151,13 @@ function connectViaHttpProxyHost(
       }
     })
     req.on('connect', (res, socket) => {
-      if (settled) {
+      if (settled || signal?.aborted) {
         socket.destroy()
+        if (!settled) onAbort()
         return
       }
       settled = true
+      unbind()
       if (res.statusCode !== undefined && res.statusCode >= 200 && res.statusCode < 300) {
         resolvePromise(socket)
         return
@@ -158,7 +176,9 @@ export async function connectViaHttpProxy(
   targetHost: string,
   targetPort: number,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<Duplex> {
+  if (signal?.aborted) throw abortErr(signal)
   let proxy: URL
   try {
     proxy = new URL(proxyUrl)
@@ -172,10 +192,10 @@ export async function connectViaHttpProxy(
   }
   const port = proxy.port !== '' ? Number(proxy.port) : proxy.protocol === 'https:' ? 443 : 80
   try {
-    return await connectViaHttpProxyHost(proxy, proxy.hostname, port, targetHost, targetPort, timeoutMs)
+    return await connectViaHttpProxyHost(proxy, proxy.hostname, port, targetHost, targetPort, timeoutMs, signal)
   } catch (error) {
-    if (isLocalhostHost(proxy.hostname)) {
-      return await connectViaHttpProxyHost(proxy, '127.0.0.1', port, targetHost, targetPort, timeoutMs)
+    if (!signal?.aborted && isLocalhostHost(proxy.hostname)) {
+      return await connectViaHttpProxyHost(proxy, '127.0.0.1', port, targetHost, targetPort, timeoutMs, signal)
     }
     throw error
   }
@@ -243,7 +263,9 @@ function connectViaSocks5Host(
   targetHost: string,
   targetPort: number,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<Duplex> {
+  if (signal?.aborted) return Promise.reject(abortErr(signal))
   const hasAuth = proxy.username !== '' || proxy.password !== ''
   const username = hasAuth ? decodeURIComponent(proxy.username) : ''
   const password = hasAuth ? decodeURIComponent(proxy.password) : ''
@@ -253,21 +275,27 @@ function connectViaSocks5Host(
     let settled = false
     let stage: 'greeting' | 'auth' | 'connect' = 'greeting'
     let buffer: Buffer = Buffer.alloc(0)
-
     const socket = net.connect({
       host: proxyHostname,
       port: proxyPort,
       autoSelectFamily: true,
       autoSelectFamilyAttemptTimeout: 300,
     })
-
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      cleanupListeners()
+      if (!socket.destroyed) socket.destroy()
+      rejectPromise(abortErr(signal!))
+    }
     const cleanupListeners = (): void => {
+      signal?.removeEventListener('abort', onAbort)
       socket.off('data', onData)
       socket.off('error', onError)
       socket.off('close', onClose)
       socket.off('connect', onConnect)
     }
-
     const fail = (err: Error): void => {
       if (settled) return
       settled = true
@@ -278,22 +306,23 @@ function connectViaSocks5Host(
         err instanceof ProxyTransportError ? err : new ProxyTransportError(`SOCKS5 error: ${err.message}`),
       )
     }
-
     const succeed = (leftover: Buffer): void => {
-      if (settled) return
+      if (settled || signal?.aborted) {
+        if (!settled) onAbort()
+        else if (!socket.destroyed) socket.destroy()
+        return
+      }
       settled = true
       clearTimeout(timer)
       cleanupListeners()
-      if (leftover.byteLength > 0) {
-        socket.unshift(leftover)
-      }
+      if (leftover.byteLength > 0) socket.unshift(leftover)
       resolvePromise(socket)
     }
-
     const timer = setTimeout(() => {
       fail(new ProxyTransportError(`SOCKS5 proxy handshake timeout after ${timeoutMs}ms`))
     }, Math.max(1, timeoutMs))
     timer.unref?.()
+    signal?.addEventListener('abort', onAbort, { once: true })
 
     const sendConnectRequest = (): void => {
       stage = 'connect'
@@ -407,7 +436,9 @@ export async function connectViaSocks5Proxy(
   targetHost: string,
   targetPort: number,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<Duplex> {
+  if (signal?.aborted) throw abortErr(signal)
   let proxy: URL
   try {
     proxy = new URL(proxyUrl)
@@ -421,10 +452,10 @@ export async function connectViaSocks5Proxy(
   }
   const port = proxy.port !== '' ? Number(proxy.port) : 1080
   try {
-    return await connectViaSocks5Host(proxy, proxy.hostname, port, targetHost, targetPort, timeoutMs)
+    return await connectViaSocks5Host(proxy, proxy.hostname, port, targetHost, targetPort, timeoutMs, signal)
   } catch (error) {
-    if (isLocalhostHost(proxy.hostname)) {
-      return await connectViaSocks5Host(proxy, '127.0.0.1', port, targetHost, targetPort, timeoutMs)
+    if (!signal?.aborted && isLocalhostHost(proxy.hostname)) {
+      return await connectViaSocks5Host(proxy, '127.0.0.1', port, targetHost, targetPort, timeoutMs, signal)
     }
     throw error
   }
@@ -436,7 +467,9 @@ export async function connectViaProxy(
   targetHost: string,
   targetPort: number,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<Duplex> {
+  if (signal?.aborted) throw abortErr(signal)
   let parsed: URL
   try {
     parsed = new URL(proxyUrl)
@@ -448,8 +481,7 @@ export async function connectViaProxy(
       `unsupported proxy protocol (${formatProxyLabelForDisplay(proxyUrl)})`,
     )
   }
-  if (isSocks5ProxyUrl(proxyUrl)) {
-    return connectViaSocks5Proxy(proxyUrl, targetHost, targetPort, timeoutMs)
-  }
-  return connectViaHttpProxy(proxyUrl, targetHost, targetPort, timeoutMs)
+  return isSocks5ProxyUrl(proxyUrl)
+    ? connectViaSocks5Proxy(proxyUrl, targetHost, targetPort, timeoutMs, signal)
+    : connectViaHttpProxy(proxyUrl, targetHost, targetPort, timeoutMs, signal)
 }

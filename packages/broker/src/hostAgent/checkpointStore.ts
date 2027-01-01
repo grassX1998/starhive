@@ -2,8 +2,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } 
 import { join } from 'node:path'
 
 import {
+  MAX_CHAT_ATTACHMENTS_PER_MESSAGE,
+  chatAttachmentSchema,
   hostAgentScopeSchema,
   hostAgentToolCallInfoSchema,
+  type ChatAttachment,
   type HostAgentScope,
   type HostAgentToolCallInfo,
 } from '@starhive/protocol'
@@ -22,6 +25,7 @@ export interface HostTurnCheckpoint {
   origin: HostTurnOrigin
   currentSeq: number
   payloadText: string
+  attachments?: ChatAttachment[]
   startedAt: string
   interruptedAt: string
   reason: HostTurnInterruptReason
@@ -38,6 +42,7 @@ export interface HostPendingTurnRecord {
   origin: HostTurnOrigin
   currentSeq: number
   payloadText: string
+  attachments?: ChatAttachment[]
   enqueuedAt: string
 }
 
@@ -54,7 +59,7 @@ export interface HostRecoveryState {
 const RECOVERY_FILENAME = 'recovery.json'
 const MAX_PAYLOAD_CHARS = 32_000
 const MAX_PARTIAL_TEXT_CHARS = 64_000
-const MAX_TOOL_CALLS = 64
+const MAX_TOOL_CALLS = 128
 const MAX_PENDING_TURNS = 64
 const MAX_PENDING_EVENTS = 64
 
@@ -77,6 +82,16 @@ const VALID_INTERRUPT_REASONS = new Set<HostTurnInterruptReason>([
   'broker_restarting',
   'unexpected_exit',
 ])
+
+function parseAttachmentsList(raw: unknown): ChatAttachment[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const out: ChatAttachment[] = []
+  for (const item of raw.slice(0, MAX_CHAT_ATTACHMENTS_PER_MESSAGE)) {
+    const parsed = chatAttachmentSchema.safeParse(item)
+    if (parsed.success) out.push(parsed.data)
+  }
+  return out.length > 0 ? out : undefined
+}
 
 function sanitizeToolCalls(raw: readonly HostAgentToolCallInfo[]): HostAgentToolCallInfo[] {
   return raw.slice(0, MAX_TOOL_CALLS).map(tc => ({
@@ -170,12 +185,14 @@ function parseTurnCheckpoint(value: unknown): HostTurnCheckpoint | null {
       if (parsed.success) toolCalls.push(parsed.data)
     }
   }
+  const attachments = parseAttachmentsList(value.attachments)
   return {
     hostId: value.hostId,
     scope: scope.data,
     origin: value.origin,
     currentSeq: value.currentSeq,
     payloadText: safeSliceChars(value.payloadText, MAX_PAYLOAD_CHARS),
+    ...(attachments !== undefined ? { attachments } : {}),
     startedAt: value.startedAt,
     interruptedAt: value.interruptedAt,
     reason: value.reason as HostTurnInterruptReason,
@@ -204,12 +221,14 @@ function parsePendingTurn(value: unknown): HostPendingTurnRecord | null {
   ) {
     return null
   }
+  const attachments = parseAttachmentsList(value.attachments)
   return {
     hostId: value.hostId,
     scope: scope.data,
     origin: value.origin,
     currentSeq: value.currentSeq,
     payloadText: safeSliceChars(value.payloadText, MAX_PAYLOAD_CHARS),
+    ...(attachments !== undefined ? { attachments } : {}),
     enqueuedAt: value.enqueuedAt,
   }
 }

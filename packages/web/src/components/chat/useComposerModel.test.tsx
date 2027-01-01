@@ -1,8 +1,12 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
-import type { ChatCatalogFeature, ChatCatalogResponse } from '@starhive/protocol'
+import {
+  type ChatCatalogFeature,
+  type ChatCatalogResponse,
+} from '@starhive/protocol'
 import { describe, expect, it, vi } from 'vitest'
 
-import { groupModelCatalog, resolveGroupedModelId } from './composerUtils'
+import { CHAT_UI } from '../../copy'
+import { groupModelCatalog, isOrchestratorModelId, resolveGroupedModelId } from './composerUtils'
 import { useComposerModel } from './useComposerModel'
 
 const FEATURES = new Set<ChatCatalogFeature>(['setModel'])
@@ -24,7 +28,6 @@ function makeCatalog(): ChatCatalogResponse {
         id: 'claude-sonnet',
         label: 'Claude Sonnet',
         thinking: true,
-        variants: ['fast', 'deep'],
       },
     ],
   }
@@ -78,34 +81,19 @@ describe('useComposerModel', () => {
     })
     await waitFor(() => expect(result.current.activeEffortValue).toBe('medium'))
 
-    // 切到 Claude 模型并打开 Thinking -> 成功保持
+    // 切到 Claude 模型 -> 成功保持
     const claudeGroup = result.current.modelGroups.find(group => group.key === 'claude-sonnet')!
     act(() => {
       result.current.pickModelGroup(claudeGroup)
     })
     expect(onSetModel).toHaveBeenLastCalledWith({
       model: 'claude-sonnet',
-      variant: 'fast',
-      thinking: false,
     })
     await act(async () => {
       resolveSetModel(true)
       await Promise.resolve()
     })
-
-    act(() => {
-      result.current.toggleThinking()
-    })
-    expect(onSetModel).toHaveBeenLastCalledWith({
-      model: 'claude-sonnet',
-      variant: 'fast',
-      thinking: true,
-    })
-    await act(async () => {
-      resolveSetModel(true)
-      await Promise.resolve()
-    })
-    expect(result.current.activeThinking).toBe(true)
+    expect(result.current.activeGroupKey).toBe('claude-sonnet')
 
     // 外部服务端模型变化时清理本地临时选择
     rerender({ model: { model: 'gpt-5-low' } })
@@ -165,5 +153,81 @@ describe('useComposerModel', () => {
       result.current.pickModelGroup(custom)
     })
     expect(onSetModel).toHaveBeenLastCalledWith({ model: 'custom-4tier', effort: 'medium' })
+  })
+
+  it('Orchestrator 模型自动标记分组与说明并隐藏 Effort，切回普通模型恢复 Effort 且保持默认模型不变 (AC-8)', () => {
+    const initialModel = 'gemini-4-neon-medium'
+    expect(isOrchestratorModelId('gemini-pro-orchestrator-neon')).toBe(true)
+    expect(isOrchestratorModelId('gemini-pro-orchestrator-carbon')).toBe(true)
+    expect(isOrchestratorModelId(initialModel)).toBe(false)
+
+    const catalog: ChatCatalogResponse = {
+      configRev: 1,
+      features: ['setModel'],
+      commands: [],
+      skills: [],
+      agents: [],
+      mcp: [],
+      current: { model: initialModel },
+      models: [
+        { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
+        { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)', default: true },
+        { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+        {
+          id: 'gemini-pro-orchestrator-neon',
+          label: 'Orchestrator (Neon)',
+          efforts: ['low', 'medium', 'high'],
+        },
+        {
+          id: 'gemini-pro-orchestrator-carbon',
+          label: 'Orchestrator (Carbon)',
+          note: '自定义编排说明',
+        },
+      ],
+    }
+
+    const { groups } = groupModelCatalog(catalog.models!)
+    const orchNeon = groups.find(g => g.key === 'gemini-pro-orchestrator-neon')!
+    const orchCarbon = groups.find(g => g.key === 'gemini-pro-orchestrator-carbon')!
+    expect(orchNeon.category).toBe('orchestrator')
+    expect(orchNeon.note).toBe(CHAT_UI.modelOrchestratorNote)
+    expect(orchNeon.efforts).toBeUndefined()
+    expect(orchNeon.groupedEfforts).toBeUndefined()
+    expect(orchCarbon.category).toBe('orchestrator')
+    expect(orchCarbon.note).toBe('自定义编排说明')
+
+    const onSetModel = vi.fn(async () => true)
+    const { result } = renderHook(() =>
+      useComposerModel({
+        features: FEATURES,
+        catalog,
+        model: { model: initialModel },
+        modelLabel: undefined,
+        busy: false,
+        onSetModel,
+      }),
+    )
+
+    // 默认选中 Gemini 4 Neon (Medium)，展示 Effort
+    expect(result.current.modelTitle).toBe('Gemini 4 Neon')
+    expect(result.current.effortOptions.map(o => o.value)).toEqual(['low', 'medium', 'high'])
+    expect(result.current.activeEffortValue).toBe('medium')
+
+    // 切换到 Orchestrator (Neon)：不传 effort 且 effortOptions 为空
+    act(() => {
+      result.current.pickModelGroup(orchNeon)
+    })
+    expect(onSetModel).toHaveBeenLastCalledWith({ model: 'gemini-pro-orchestrator-neon' })
+    expect(result.current.modelTitle).toBe('Orchestrator (Neon)')
+    expect(result.current.effortOptions).toEqual([])
+
+    // 切回 Gemini 4 Neon：恢复 Effort 且默认回落 medium
+    const neonGroup = result.current.modelGroups.find(g => g.label === 'Gemini 4 Neon')!
+    act(() => {
+      result.current.pickModelGroup(neonGroup)
+    })
+    expect(onSetModel).toHaveBeenLastCalledWith({ model: 'gemini-4-neon-medium' })
+    expect(result.current.effortOptions.map(o => o.value)).toEqual(['low', 'medium', 'high'])
+    expect(result.current.activeEffortValue).toBe('medium')
   })
 })

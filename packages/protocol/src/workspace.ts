@@ -87,10 +87,18 @@ export const workspaceRoleSchema = z.enum(['root', 'member'])
 export type WorkspaceRole = z.infer<typeof workspaceRoleSchema>
 
 /**
- * NS1 已签名 `member.data.role` 兼容 schema（3 天滚动窗口内兼容历史 `'trusted' | 'untrusted'` 验签；
- * 运行时由 `resolveEffectiveRole()` / `normalizeWorkspaceRole()` 统一归一化为 `'root' | 'member'`）。
+ * NS1 已签名 `member.data.role` 前向兼容校验 schema：
+ * - 存量历史已签名 NS1 成员记录可能存有 `'trusted' | 'untrusted'`，未来版本亦可能引入新角色标识；
+ *   放宽为受限标识符可避免旧节点在 `workspace.sync` 帧解析阶段因未知枚举直接 1002 BAD_REQUEST 断链。
+ * - NS1 成员记录在合并与落盘前必须通过 Root 公钥密码学验签，因此未知角色标识不可由未授权节点伪造注入。
+ * - 新写入统一使用 `workspaceRoleSchema`（`'root' | 'member'`），消费侧通过 `resolveEffectiveRole()` /
+ *   `normalizeWorkspaceRole()` 将所有非 `'root'` 角色归一为 `'member'`。
  */
-export const memberRecordRoleSchema = z.enum(['root', 'member', 'trusted', 'untrusted'])
+export const memberRecordRoleSchema = z
+  .string()
+  .min(1)
+  .max(32)
+  .regex(/^[a-z0-9._-]+$/)
 export type MemberRecordRole = z.infer<typeof memberRecordRoleSchema>
 
 export function normalizeWorkspaceRole(role: MemberRecordRole): WorkspaceRole {
@@ -134,6 +142,17 @@ export interface SignedRecord<T> {
 // ---------------------------------------------------------------------------
 // NS1: Membership & Trust
 // ---------------------------------------------------------------------------
+
+/** 设备推送唤醒端点（仅保存无业务明文唤醒通道凭据，严禁在日志或前端接口打印 token）。 */
+export const devicePushEndpointSchema = z
+  .object({
+    kind: z.literal('fcm'),
+    token: z.string().min(1).max(4096),
+    updatedAt: timestampSchema,
+  })
+  .strict()
+
+export type DevicePushEndpoint = z.infer<typeof devicePushEndpointSchema>
 
 export const memberRecordSchema = z
   .object({

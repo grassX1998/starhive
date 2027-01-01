@@ -16,7 +16,7 @@ import { readChatMeta, writeChatMeta } from '../chat/log.js'
 import { chatPaths } from '../chat/storage/paths.js'
 import { HierarchicalMemoryStore } from '../memory/index.js'
 import { LocalProjectsStore } from '../mesh/localProjects.js'
-import { assertPeerRequestAuthorized, createLocalChatMetaResolver } from '../mesh/peerAuthz.js'
+import { assertPeerRequestAuthorized } from '../mesh/peerAuthz.js'
 import { defaultTimeoutForMeshOp } from '../mesh/peerRouter.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { TaskConfirmationStore } from './confirmationStore.js'
@@ -51,7 +51,6 @@ function makeWorkspaceRuntime(input: {
 }): WorkspaceRuntime {
   return {
     isMember: (id: string) => input.roles[id] === 'root' || input.roles[id] === 'member',
-    isTrustedRole: (id: string) => input.roles[id] === 'root' || input.roles[id] === 'member',
     getRoleOf: (id: string) => input.roles[id] ?? 'unknown',
     getConfig: (key: string) =>
       key === WORKSPACE_BOTS_REGISTRY_KEY && input.bots !== undefined
@@ -79,7 +78,7 @@ async function seedTask(brokerRoot: string, chatId: string, projectPath: string)
   mkdirSync(chatPaths(brokerRoot, chatId).dir, { recursive: true })
   await writeChatMeta(brokerRoot, {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     mode: 'default',
     cwd: projectPath,
     projectPath,
@@ -338,7 +337,6 @@ describe('Stage 1 cross-device direct tools & peer RPC authz', () => {
       remote,
       now,
       listManagedProjects: () => [],
-      getCronBridge: () => null,
       emit: () => {},
       onTaskArchived,
       onRemoteTracked,

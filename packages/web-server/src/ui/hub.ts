@@ -3,9 +3,7 @@ import type { WebSocket } from 'ws'
 import {
   ChatSummaryChangeTracker,
   MAX_WS_BUFFERED_BYTES,
-  hasBotV1,
-  hasScmV1,
-  hasTasksV1,
+  MAX_WS_PAYLOAD_BYTES,
   isUiOpFrom,
   parseUiFrame,
   protocolError,
@@ -27,25 +25,29 @@ import {
 } from '@starhive/protocol'
 
 import type { PeerRouter, WebLogger } from '../types.js'
-import { dispatchUiRequest } from './dispatch.js'
+import { dispatchUiRequest, shouldPushBotsSnapshot } from './dispatch.js'
 import { UiSubscriptionManager } from './subscriptions.js'
 import { UiTerminalManager } from './terminals.js'
 import {
+  DEFAULT_ACTIVE_FG_STALE_MS,
   WS_OPEN,
   asProtocolError,
   capabilityForOp,
   chatKey,
   execTruncationKey,
+  isActiveForegroundDeviceConnection,
   isReadOnlyUiConnection,
   rawDataToBytes,
   type MeshUiHubOptions,
   type UiConnection,
   type UiConnectionAuthContext,
+  type UiConnectionMode,
 } from './types.js'
 
 export type { MeshUiHubOptions } from './types.js'
 
 const DEFAULT_PING_INTERVAL_MS = 25_000
+const BACKGROUND_PING_INTERVAL_MS = 60_000
 const CHATS_CHANGED_DEBOUNCE_MS = 80
 
 /**
@@ -57,7 +59,13 @@ export class MeshUiHub {
   private readonly listUpdates: (ids?: readonly string[]) => UpdateRecord[]
   private readonly resolveBot?: (botId: string) => BotDefinition | undefined
   private readonly listBots?: () => BotDefinition[]
+  private readonly setBotDefaultEngine?: (
+    botId: string,
+    defaultEngine: import('@starhive/protocol').EngineName | null,
+  ) => Promise<BotDefinition>
   private readonly maxBufferedBytes: () => number
+  private readonly activeFgStaleMs: number
+  private readonly now: () => number
   private readonly onActivityChange?: (activeClients: number) => void
   private readonly logger: WebLogger
   private readonly connections = new Set<UiConnection>()
@@ -66,6 +74,7 @@ export class MeshUiHub {
   private readonly chatSummaryTracker = new ChatSummaryChangeTracker()
   private readonly chatsChangedTimers = new Map<string, NodeJS.Timeout>()
   private pingTimer: NodeJS.Timeout | null = null
+  private bgPingTimer: NodeJS.Timeout | null = null
   private closing = false
 
   constructor(options: MeshUiHubOptions) {
@@ -73,7 +82,12 @@ export class MeshUiHub {
     this.listUpdates = options.listUpdates ?? (() => [])
     if (options.resolveBot !== undefined) this.resolveBot = options.resolveBot
     if (options.listBots !== undefined) this.listBots = options.listBots
+    if (options.setBotDefaultEngine !== undefined) {
+      this.setBotDefaultEngine = options.setBotDefaultEngine
+    }
     this.maxBufferedBytes = options.maxBufferedBytes ?? (() => MAX_WS_BUFFERED_BYTES)
+    this.activeFgStaleMs = options.activeFgStaleMs ?? DEFAULT_ACTIVE_FG_STALE_MS
+    this.now = options.now ?? (() => Date.now())
     this.onActivityChange = options.onActivityChange
     this.logger = options.logger
     this.terminals = new UiTerminalManager({
@@ -90,13 +104,39 @@ export class MeshUiHub {
     })
     const pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS
     if (pingIntervalMs > 0) {
-      this.pingTimer = setInterval(() => this.heartbeat(), pingIntervalMs)
+      this.pingTimer = setInterval(() => this.heartbeat('fg'), pingIntervalMs)
       this.pingTimer.unref()
+    }
+    const bgPingIntervalMs =
+      options.backgroundPingIntervalMs ??
+      (pingIntervalMs > 0 ? BACKGROUND_PING_INTERVAL_MS : 0)
+    if (bgPingIntervalMs > 0) {
+      this.bgPingTimer = setInterval(() => this.heartbeat('bg'), bgPingIntervalMs)
+      this.bgPingTimer.unref()
     }
   }
 
   get clientCount(): number {
     return this.connections.size
+  }
+
+  /** 判断指定设备当前是否存在活跃的 `mode=fg` `/ws/ui` 前台连接（仅活跃前台连接抑制 FCM 唤醒）。 */
+  hasActiveDeviceConnection(deviceId: string): boolean {
+    const nowMs = this.now()
+    for (const conn of this.connections) {
+      if (conn.principal?.id === deviceId && isActiveForegroundDeviceConnection(conn, nowMs, this.activeFgStaleMs)) return true
+    }
+    return false
+  }
+
+  /** 返回当前持有活跃前台 `/ws/ui` 连接的设备 ID 集合。 */
+  listActiveUiDeviceIds(): ReadonlySet<string> {
+    const ids = new Set<string>()
+    const nowMs = this.now()
+    for (const conn of this.connections) {
+      if (isActiveForegroundDeviceConnection(conn, nowMs, this.activeFgStaleMs)) ids.add(conn.principal!.id)
+    }
+    return ids
   }
 
   channelCount(): number {
@@ -116,6 +156,8 @@ export class MeshUiHub {
       ws,
       closed: false,
       alive: true,
+      lastActivityAtMs: this.now(),
+      mode: authContext?.mode ?? 'fg',
       subscribedAll: true,
       features: new Set(features),
       devices: new Set(),
@@ -123,6 +165,7 @@ export class MeshUiHub {
       watches: new Map(),
       chats: new Set(),
       chatSubscriptionIds: new Map(),
+      bots: new Set(),
       truncatedExecs: new Set(),
       ...(authContext?.principal !== undefined ? { principal: authContext.principal } : {}),
       ...(authContext?.sessionKey !== undefined ? { sessionKey: authContext.sessionKey } : {}),
@@ -140,18 +183,13 @@ export class MeshUiHub {
     this.connections.add(conn)
     this.onActivityChange?.(this.connections.size)
 
-    ws.on('pong', () => {
-      conn.alive = true
-    })
+    ws.on('pong', () => { conn.alive = true; conn.lastActivityAtMs = this.now() })
     ws.on('message', (data, isBinary) => {
-      if (conn.closed) return
-      if (!this.refreshConnectionAuth(conn)) return
+      if (conn.closed || !this.refreshConnectionAuth(conn)) return
       conn.alive = true
+      conn.lastActivityAtMs = this.now()
       if (isBinary) {
-        if (isReadOnlyUiConnection(conn)) {
-          return
-        }
-        this.terminals.handleBinary(conn, rawDataToBytes(data))
+        if (!isReadOnlyUiConnection(conn)) this.terminals.handleBinary(conn, rawDataToBytes(data))
       } else {
         this.handleText(conn, data.toString())
       }
@@ -217,28 +255,26 @@ export class MeshUiHub {
   chatsChanged(deviceId: string): void {
     this.clearChatsChangedTimer(deviceId)
     for (const conn of this.connections) {
-      if (!conn.features.has('chat.v2') || !this.subscribes(conn, deviceId)) continue
+      if (!this.subscribes(conn, deviceId)) continue
       this.sendEvent(conn, 'chats.changed', { deviceId })
     }
   }
 
   enginesStatus(deviceId: string, engines: EngineStatusMap): void {
     for (const conn of this.connections) {
-      if (!conn.features.has('engines.v1') || !this.subscribes(conn, deviceId)) continue
+      if (!this.subscribes(conn, deviceId)) continue
       this.sendEvent(conn, 'engines.status', { deviceId, engines })
     }
   }
 
   agentConfigChanged(rev: number): void {
     for (const conn of this.connections) {
-      if (!conn.features.has('agentConfig.v1')) continue
       this.sendEvent(conn, 'agentConfig.changed', { rev })
     }
   }
 
   agentConfigDeviceStatus(body: UiEvtBody<'agentConfig.deviceStatus'>): void {
     for (const conn of this.connections) {
-      if (!conn.features.has('agentConfig.v1')) continue
       this.sendEvent(conn, 'agentConfig.deviceStatus', body)
     }
   }
@@ -301,28 +337,24 @@ export class MeshUiHub {
 
   taskSetupProgress(deviceId: string, body: BrokerEvtBody<'task.setupProgress'>): void {
     for (const conn of this.connections) {
-      if (!hasTasksV1(conn.features) || !this.subscribes(conn, deviceId)) continue
+      if (!this.subscribes(conn, deviceId)) continue
       this.sendEvent(conn, 'task.setupProgress', { deviceId, ...body })
     }
   }
 
   taskRemoteStatus(deviceId: string, body: BrokerEvtBody<'task.remoteStatus'>): void {
     for (const conn of this.connections) {
-      if (!hasScmV1(conn.features) || !this.subscribes(conn, deviceId)) continue
+      if (!this.subscribes(conn, deviceId)) continue
       this.sendEvent(conn, 'task.remoteStatus', { deviceId, ...body })
     }
   }
 
   botEvent(hostDeviceId: string, body: BrokerEvtBody<'bot.event'>): void {
-    for (const conn of this.connections) {
-      if (!hasBotV1(conn.features)) continue
-      this.sendEvent(conn, 'bot.event', { botId: body.botId, hostDeviceId, event: body.event })
-    }
+    this.subscriptions.botEvent(hostDeviceId, body)
   }
 
   botsChanged(body: UiEvtBody<'bots.changed'>): void {
     for (const conn of this.connections) {
-      if (!hasBotV1(conn.features)) continue
       this.sendEvent(conn, 'bots.changed', body)
     }
   }
@@ -350,10 +382,8 @@ export class MeshUiHub {
     for (const timer of this.chatsChangedTimers.values()) clearTimeout(timer)
     this.chatsChangedTimers.clear()
     this.chatSummaryTracker.clear()
-    if (this.pingTimer !== null) {
-      clearInterval(this.pingTimer)
-      this.pingTimer = null
-    }
+    if (this.pingTimer !== null) { clearInterval(this.pingTimer); this.pingTimer = null }
+    if (this.bgPingTimer !== null) { clearInterval(this.bgPingTimer); this.bgPingTimer = null }
     for (const conn of this.connections) {
       conn.closed = true
       try {
@@ -402,9 +432,10 @@ export class MeshUiHub {
     return true
   }
 
-  private heartbeat(): void {
+  private heartbeat(mode: UiConnectionMode): void {
     if (this.closing) return
     for (const conn of [...this.connections]) {
+      if ((conn.mode ?? 'fg') !== mode) continue
       if (conn.closed || conn.ws.readyState !== WS_OPEN) continue
       if (!this.refreshConnectionAuth(conn)) continue
       if (!conn.alive) {
@@ -429,6 +460,19 @@ export class MeshUiHub {
   private handleText(conn: UiConnection, text: string): void {
     const parsed = parseUiFrame(text)
     if (!parsed.ok) {
+      if (parsed.unknownOp !== undefined) {
+        const { t, op, id } = parsed.unknownOp
+        if (t === 'req' && id !== undefined) {
+          this.logger.warn(`ui client sent unsupported req op ${op}; replying UNSUPPORTED_BY_DEVICE without closing ws`)
+          this.sendResponse(conn, id, {
+            ok: false,
+            error: protocolError('UNSUPPORTED_BY_DEVICE', parsed.error.message),
+          })
+        } else {
+          this.logger.warn(`ignoring unsupported ui ${t} op ${op}`)
+        }
+        return
+      }
       this.logger.warn(`bad ui frame: ${parsed.error.message}`)
       conn.ws.close(1002, 'BAD_REQUEST')
       return
@@ -457,6 +501,17 @@ export class MeshUiHub {
           listUpdates: this.listUpdates,
           ...(this.resolveBot !== undefined ? { resolveBot: this.resolveBot } : {}),
           ...(this.listBots !== undefined ? { listBots: this.listBots } : {}),
+          ...(this.setBotDefaultEngine !== undefined
+            ? {
+                setBotDefaultEngine: async (botId, defaultEngine) => {
+                  const bot = await this.setBotDefaultEngine!(botId, defaultEngine)
+                  if (this.listBots !== undefined) {
+                    this.botsChanged({ bots: this.listBots() })
+                  }
+                  return bot
+                },
+              }
+            : {}),
           logger: this.logger,
           terminals: this.terminals,
           subscriptions: this.subscriptions,
@@ -469,6 +524,9 @@ export class MeshUiHub {
         frame,
       )
       this.sendResponse(conn, frame.id, { ok: true, body })
+      if (this.listBots !== undefined && shouldPushBotsSnapshot(frame.op, conn)) {
+        this.sendEvent(conn, 'bots.changed', { bots: this.listBots().filter(b => b.archived !== true) })
+      }
     } catch (error) {
       this.sendResponse(conn, frame.id, { ok: false, error: asProtocolError(error) })
     }
@@ -546,7 +604,29 @@ export class MeshUiHub {
     id: FrameId,
     response: { ok: true; body: unknown } | { ok: false; error: ProtocolError },
   ): void {
-    this.sendJson(conn, { t: 'res', id, ...response })
+    if (this.closing || conn.closed || conn.ws.readyState !== WS_OPEN) return
+    const serialized = JSON.stringify({ t: 'res', id, ...response })
+    const bytes = Buffer.byteLength(serialized, 'utf8')
+    if (bytes > MAX_WS_PAYLOAD_BYTES) {
+      this.logger.warn(
+        `blocked oversized ui ws response (id=${String(id)}, bytes=${bytes}, max=${MAX_WS_PAYLOAD_BYTES})`,
+      )
+      this.sendJson(conn, {
+        t: 'res',
+        id,
+        ok: false,
+        error: protocolError(
+          'BAD_REQUEST',
+          `响应帧体积 ${bytes} 字节超过单帧上限 ${MAX_WS_PAYLOAD_BYTES} 字节`,
+        ),
+      })
+      return
+    }
+    try {
+      conn.ws.send(serialized)
+    } catch (error) {
+      this.logger.warn(`failed to send ui frame: ${String(error)}`)
+    }
   }
 
   private sendEvent<T extends UiEvtOp>(conn: UiConnection, op: T, body: UiEvtBody<T>): void {

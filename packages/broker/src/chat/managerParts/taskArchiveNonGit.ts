@@ -8,11 +8,14 @@ import { ChatOpError } from '../errors.js'
 import {
   listChatMetas,
   loadChatState,
-  patchChatMeta,
   readChatMeta,
   withChatMetaLock,
   type ChatMeta,
 } from '../log.js'
+import {
+  disposeChatRuntimeFromContext,
+  patchChatMetaAndInvalidate,
+} from './runtimeLifecycle.js'
 import { computeCopyWorkspaceDiff, removeCopyWorkspace } from '../storage/copyWorkspace.js'
 import {
   archiveNonGitSnapshotFor24h,
@@ -20,7 +23,10 @@ import {
   rollbackNonGitInplaceChanges,
 } from '../storage/nonGitSnapshot.js'
 import { releaseInplaceLease } from '../storage/workspaceLease.js'
+import { checkActiveManagedMissionArchiveBlock } from './taskArchiveOrchestrator.js'
 import { recordArchivedFindingDismissal } from './taskGovernance.js'
+import { runWithCwdLock } from './taskLifecycleGuard.js'
+import { cleanupWorktreeOrphans } from './worktreeCleanup.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 export interface TaskArchiveNonGitInput {
@@ -68,16 +74,17 @@ export async function archiveNonWorktreeTask(
   ) => Promise<void>,
 ): Promise<TaskArchiveResponse> {
   const { ctx, closeChatInternal } = deps
-  const { root, logger, now, notifyChatsChanged, listSummaryCache } = ctx
+  const { root, logger, now, notifyChatsChanged } = ctx
   const initialMeta = await ctx.requireMeta(input.chatId)
   const wsMode = initialMeta.workspace?.mode === 'copy' ? 'copy' : 'inplace'
   const lockPath = initialMeta.workspace?.rootPath ?? initialMeta.cwd
 
-  return ctx.withCwdLock(lockPath, async (): Promise<TaskArchiveResponse> => {
+  return runWithCwdLock(ctx, lockPath, async (): Promise<TaskArchiveResponse> => {
     const latest = await ctx.requireMeta(input.chatId)
     const projectPath = latest.projectPath ?? latest.cwd
 
     if (latest.archived === true) {
+      await disposeChatRuntimeFromContext(ctx, latest.chatId, true)
       return {
         archived: true,
         reason: latest.archiveReason ?? 'completed',
@@ -93,6 +100,10 @@ export async function archiveNonWorktreeTask(
 
     // 1. 非强制归档门禁
     if (input.force !== true) {
+      const missionBlocked = await checkActiveManagedMissionArchiveBlock(root, latest)
+      if (missionBlocked !== null) {
+        return { archived: false, blocked: missionBlocked }
+      }
       const loaded = await loadChatState(root, latest)
       const pendingApprovals = loaded.state.pending.size + loaded.state.questions.size
       if (loaded.state.turnState === 'running' || pendingApprovals > 0) {
@@ -164,11 +175,10 @@ export async function archiveNonWorktreeTask(
               }
             })
             if (changed) {
-              await patchChatMeta(root, latest.chatId, {
+              await patchChatMetaAndInvalidate(ctx, latest.chatId, {
                 subtasks: nextSubtasks,
                 updatedAt: partialStamp,
               })
-              listSummaryCache.delete(latest.chatId)
             }
           }).catch(() => undefined)
           notifyChatsChanged()
@@ -216,6 +226,14 @@ export async function archiveNonWorktreeTask(
             }
           }
         }
+        await cleanupWorktreeOrphans({
+          worktreePath: normCopyPath,
+          logger,
+        }).catch(err => {
+          logger.warn(
+            `copy workspace orphan cleanup failed for ${normCopyPath}: ${(err as Error).message}`,
+          )
+        })
         const worktreesDir = ctx.worktreesDir ?? join(root, 'worktrees')
         copyRemoved = await removeCopyWorkspace(root, latest.chatId, worktreesDir, normCopyPath)
       }
@@ -285,10 +303,10 @@ export async function archiveNonWorktreeTask(
           }
         })
       }
-      return (await patchChatMeta(root, current.chatId, patch)) ?? { ...current, ...patch }
+      return (await patchChatMetaAndInvalidate(ctx, current.chatId, patch)) ?? { ...current, ...patch }
     })
 
-    listSummaryCache.delete(latest.chatId)
+    await disposeChatRuntimeFromContext(ctx, latest.chatId, true)
     await syncSubtaskParentFn(ctx, afterClose, reason, stamp)
     recordArchivedFindingDismissal(root, afterClose, input, stamp)
     notifyChatsChanged()

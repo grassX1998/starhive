@@ -4,8 +4,6 @@ import type {
   ChatEngine,
   ChatSummary,
   ChatTurnState,
-  CronJob,
-  CronRunRecord,
   HostAgentModelOption,
   HostAgentQueueItem,
   HostAgentStateBoard,
@@ -86,13 +84,12 @@ export interface UnifiedChatController {
 
 /** 缓存的 Host Agent 会话快照（供 SWR 秒开与跨视图共享）。 */
 export interface CachedHostAgentSnapshot {
+  ownerBotId?: string
   summary: HostAgentSummary | null
   board: HostAgentStateBoard | null
   models: HostAgentModelOption[]
   entries: HostAgentTranscriptEntry[]
   hasMore: boolean
-  crons: CronJob[]
-  recentRuns: CronRunRecord[]
   triggers?: TaskTriggerRecord[]
   triggerRecentRuns?: TaskTriggerRunRecord[]
   triggerTaskMeta?: Record<string, TaskTriggerTaskMeta>

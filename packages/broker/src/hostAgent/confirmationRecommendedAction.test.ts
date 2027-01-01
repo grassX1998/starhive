@@ -5,12 +5,18 @@ import { join } from 'node:path'
 import {
   hostAgentConfirmationRecommendedActionSchema,
   hostAgentTaskConfirmationSchema,
+  type BrokerEvtBody,
+  type HostAgentStateBoard,
   type TaskConfirmationCategory,
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { writeChatMeta } from '../chat/log.js'
 import { TaskConfirmationStore } from './confirmationStore.js'
+import { HostAgentManager } from './manager.js'
+import { HostOwnerGuard } from './ownerGuard.js'
+import type { HostRemoteCoordinator } from './remoteCoordinator.js'
+import { HostRemoteRpcHandler } from './remoteRpcHandler.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import { buildScopedControlTools } from './toolsScoped.js'
 import type { HostToolsBackend } from './toolsShared.js'
@@ -32,7 +38,7 @@ async function seedTaskMeta(
   await writeChatMeta(root, {
     chatId,
     kind: 'task',
-    engine: 'claude',
+    engine: 'agy',
     mode: 'default',
     cwd: '/workspace/starhive',
     projectPath: '/workspace/starhive',
@@ -53,6 +59,7 @@ function makeTaskBridge(chatId: string, title = `任务 ${chatId}`): HostTaskBri
       id === chatId ? { chatId, title, projectPath: '/workspace/starhive' } : null,
     ),
     isTaskActivelyRunning: vi.fn(async () => false),
+    invalidateStateBoardCache: vi.fn(),
   } as unknown as HostTaskBridge
 }
 
@@ -281,5 +288,315 @@ describe('HostAgentTaskConfirmation recommendedAction & taint Fail-Closed', () =
       nowIso: '2026-12-17T09:12:00.000Z',
     })
     expect(confirmations.getByChatId(chatId)?.state).toBe('resolved')
+    expect(taskBridge.invalidateStateBoardCache).toHaveBeenCalled()
+  })
+
+  it.each([
+    { name: 'clean remote task preserves recommendedAction', overrides: {}, expectTainted: undefined, expectAction: true },
+    { name: 'tainted remote task strips recommendedAction Fail-Closed', overrides: { sourceTrust: 'untrusted' as const }, expectTainted: true, expectAction: false },
+  ])('forwards recommendedAction across devices and enforces remote taint check ($name)', async ({ overrides, expectTainted, expectAction }) => {
+    const remoteRoot = makeRoot()
+    const callerRoot = makeRoot()
+    const chatId = 'remote-c1'
+    await seedTaskMeta(remoteRoot, chatId, overrides)
+    const remoteConfirmations = new TaskConfirmationStore(remoteRoot)
+    const remoteTaskBridge = makeTaskBridge(chatId)
+    const rpcHandler = new HostRemoteRpcHandler({
+      brokerRoot: remoteRoot,
+      selfDeviceId: 'dev-remote',
+      hostname: 'remote-node',
+      taskBridge: remoteTaskBridge,
+      confirmations: remoteConfirmations,
+      ownerGuard: new HostOwnerGuard({ selfDeviceId: 'dev-remote' }),
+      listManagedProjects: () => ['/workspace/starhive'],
+    })
+
+    const callerConfirmations = new TaskConfirmationStore(callerRoot)
+    const callerTaskBridge = makeTaskBridge(chatId)
+    const remoteCoordinator = {
+      cluster: {
+        setRemoteConfirmationState: vi.fn(async (_deviceId: string, body: Record<string, unknown>) =>
+          rpcHandler.dispatch('hostAgent.remote.taskConfirmation', body, {
+            peer: { deviceId: 'dev-caller', role: 'root' },
+          }),
+        ),
+        resolveHostname: () => 'remote-node',
+      },
+      resolveTrackedTaskRef: () => ({
+        chatId,
+        title: `任务 ${chatId}`,
+        projectPath: '/workspace/starhive',
+        deviceId: 'dev-remote',
+        deviceHostname: 'remote-node',
+      }),
+    } as unknown as HostRemoteCoordinator
+
+    const action = { label: '原型通过', prompt: '原型通过，继续执行。' }
+    await applyTaskConfirmationState(
+      {
+        brokerRoot: callerRoot,
+        confirmations: callerConfirmations,
+        taskBridge: callerTaskBridge,
+        remote: remoteCoordinator,
+        isRemoteDevice: (id): id is string => id === 'dev-remote',
+        now: () => new Date('2026-12-17T09:20:00.000Z'),
+      },
+      {
+        deviceId: 'dev-remote',
+        chatId,
+        state: 'awaiting_confirmation',
+        category: 'plan_approval',
+        summary: '远端方案待确认',
+        recommendedAction: action,
+      },
+    )
+
+    const remoteSaved = remoteConfirmations.getByChatId(chatId)
+    const callerSaved = callerConfirmations.getByChatId(chatId)
+    expect(remoteSaved?.tainted).toBe(expectTainted)
+    expect(callerSaved?.tainted).toBe(expectTainted)
+    expect(remoteSaved?.recommendedAction).toEqual(expectAction ? action : undefined)
+    expect(callerSaved?.recommendedAction).toEqual(expectAction ? action : undefined)
+    expect(remoteTaskBridge.invalidateStateBoardCache).toHaveBeenCalledTimes(1)
+    expect(callerTaskBridge.invalidateStateBoardCache).toHaveBeenCalledTimes(1)
+  })
+
+  it('pushes state_board before slow turn compression, invalidates cache on reply, and emits fallback board on compression error', async () => {
+    const root = makeRoot()
+    const chatId = 'realtime-task'
+    await seedTaskMeta(root, chatId)
+    const events: BrokerEvtBody<'hostAgent.event'>[] = []
+
+    // 预填充长历史以触发 finalizeTurnCompression 自动压缩路径
+    let releaseCompression: (() => void) | null = null
+    let compressionShouldThrow = false
+    let llmCallCount = 0
+
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/starhive'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({
+        ok: true,
+        route: {
+          providerId: 'mock',
+          providerName: 'Mock',
+          model: 'mock-1',
+          protocol: 'anthropic-messages',
+          endpointUrl: 'http://127.0.0.1:1/v1/messages',
+          apiKey: 'test',
+          contextWindow: 12_000,
+        },
+      }),
+      publishEvent: body => {
+        events.push(body)
+        return true
+      },
+      streamImpl: async (_route, req) => {
+        // 压缩摘要调用（无 tools）
+        if (req.tools === undefined || req.tools.length === 0) {
+          if (compressionShouldThrow) throw new Error('compression failed')
+          await new Promise<void>(resolve => {
+            releaseCompression = resolve
+          })
+          return { text: '压缩摘要', toolCalls: [], usage: { inputTokens: 10, outputTokens: 10 }, stopReason: 'end_turn' }
+        }
+        llmCallCount += 1
+        // 第一步：调用 set_task_confirmation_state
+        if (llmCallCount === 1) {
+          const toolInput = {
+            chatId,
+            state: 'awaiting_confirmation',
+            category: 'plan_approval',
+            summary: '原型方案已出',
+            recommendedAction: { label: '原型通过', prompt: '原型通过，继续推进' },
+          }
+          return {
+            text: '',
+            toolCalls: [{
+              callId: 'call-conf-1',
+              name: 'set_task_confirmation_state',
+              input: toolInput,
+              rawInputJson: JSON.stringify(toolInput),
+            }],
+            usage: { inputTokens: 100, outputTokens: 50 },
+            stopReason: 'tool_use',
+          }
+        }
+        return { text: '待你拍板：请确认原型方案。', toolCalls: [], usage: { inputTokens: 100, outputTokens: 50 }, stopReason: 'end_turn' }
+      },
+    })
+
+    // 预热 1.5s StateBoard 缓存，并塞入足够多历史触发自动压缩（contextWindow=12_000 -> softBudget≈6_600）
+    await manager.getAgent({ kind: 'device' })
+    const meta = (manager as unknown as { ensureDeviceMeta: () => Parameters<HostAgentManager['getAgent']>[0] }).ensureDeviceMeta()
+    const store = (manager as unknown as { store: { appendTranscriptEntry: (m: unknown, e: unknown) => void } }).store
+    for (let i = 0; i < 20; i += 1) {
+      store.appendTranscriptEntry(meta, {
+        at: '2026-12-17T08:00:00.000Z',
+        kind: i % 2 === 0 ? 'user' : 'assistant',
+        text: `历史消息 ${i}：${'x'.repeat(1_200)}`,
+        ...(i % 2 === 1 ? { origin: 'user' } : {}),
+      })
+    }
+
+    const turnPromise = manager.sendUserMessageAndWait({ kind: 'device' }, '汇报进展')
+
+    // 等待 entry_appended 和紧随其后的 state_board（此时压缩仍被 releaseCompression 阻塞！）
+    const deadline = Date.now() + 3_000
+    let assistantSeq: number | undefined
+    let pushedBoard: HostAgentStateBoard | undefined
+    while (Date.now() < deadline) {
+      for (const e of events) {
+        if (e.event.type === 'entry_appended' && e.event.entry.kind === 'assistant') {
+          assistantSeq = e.event.entry.seq
+        }
+        if (
+          e.event.type === 'state_board' &&
+          assistantSeq !== undefined &&
+          e.event.board.pendingTaskConfirmations?.some(c => c.taskRef.chatId === chatId && c.reportSeq === assistantSeq)
+        ) {
+          pushedBoard = e.event.board
+        }
+      }
+      if (pushedBoard !== undefined && releaseCompression !== null) break
+      await new Promise(resolve => setTimeout(resolve, 15))
+    }
+
+    expect(assistantSeq).toBeDefined()
+    expect(pushedBoard).toBeDefined()
+    const conf = pushedBoard?.pendingTaskConfirmations?.find(c => c.taskRef.chatId === chatId)
+    expect(conf).toMatchObject({
+      state: 'pending',
+      reportSeq: assistantSeq,
+      recommendedAction: { label: '原型通过', prompt: '原型通过，继续推进' },
+    })
+    // 确认在压缩释放前 state_board 与 turn_end(含 replyPreview) 均已推送，且 turnPromise 不被慢速语义压缩阻塞（已脱离 turnLocks）
+    const turnRes = await turnPromise
+    expect(turnRes.ok).toBe(true)
+    const preCompressionTurnEnd = events.find(e => e.event.type === 'turn_end')
+    expect(preCompressionTurnEnd?.event.type).toBe('turn_end')
+    if (preCompressionTurnEnd?.event.type === 'turn_end') {
+      expect(preCompressionTurnEnd.event.replyPreview?.seq).toBe(assistantSeq)
+      expect(preCompressionTurnEnd.event.replyPreview?.text).toContain('原型方案')
+    }
+    expect(events.some(e => e.event.type === 'summary_updated')).toBe(false)
+
+    // 放行后台异步压缩，等待异步补发 summary_updated
+    releaseCompression!()
+    const summaryDeadline = Date.now() + 3_000
+    while (Date.now() < summaryDeadline && !events.some(e => e.event.type === 'summary_updated')) {
+      await new Promise(resolve => setTimeout(resolve, 15))
+    }
+    expect(events.some(e => e.event.type === 'summary_updated')).toBe(true)
+
+    // 在 1.5s 缓存窗口内用户点击确认发送带 replyTo 的消息，验证 markReplied 立即失效缓存并推送 state_board
+    const eventsBeforeReply = events.length
+    compressionShouldThrow = true
+    await manager.sendUserMessage({ kind: 'device' }, '原型通过，继续推进', undefined, {
+      replyToSeq: assistantSeq!,
+      quotedExcerpt: '原型方案已出',
+      quotedRole: 'assistant',
+      taskRef: { chatId, title: `任务 ${chatId}`, projectPath: '/workspace/starhive' },
+      confirmationId: `conf:${chatId}`,
+    })
+
+    const replyDeadline = Date.now() + 3_000
+    let repliedBoard: HostAgentStateBoard | undefined
+    while (Date.now() < replyDeadline) {
+      for (let i = eventsBeforeReply; i < events.length; i += 1) {
+        const ev = events[i]!.event
+        if (
+          ev.type === 'state_board' &&
+          ev.board.pendingTaskConfirmations?.some(c => c.taskRef.chatId === chatId && c.state !== 'pending')
+        ) {
+          repliedBoard = ev.board
+          break
+        }
+      }
+      if (repliedBoard !== undefined) break
+      await new Promise(resolve => setTimeout(resolve, 15))
+    }
+    expect(repliedBoard).toBeDefined()
+
+    manager.stop()
+  })
+
+  it('does not block follow-up user turns during slow post-turn compression and aborts in-flight summary cleanly', async () => {
+    const root = makeRoot()
+    let compressionStarted = false
+    let compressionSignalAborted = false
+    let releaseStalledCompression: (() => void) | undefined
+    let userTurnCount = 0
+
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/starhive'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({
+        ok: true,
+        route: {
+          providerId: 'mock',
+          providerName: 'Mock',
+          model: 'mock-1',
+          protocol: 'anthropic-messages',
+          endpointUrl: 'http://127.0.0.1:1/v1/messages',
+          apiKey: 'test',
+          contextWindow: 12_000,
+        },
+      }),
+      publishEvent: () => true,
+      idleCompression: { enabled: false },
+      streamImpl: async (_route, req) => {
+        if (req.tools === undefined || req.tools.length === 0) {
+          compressionStarted = true
+          req.signal?.addEventListener('abort', () => {
+            compressionSignalAborted = true
+            releaseStalledCompression?.()
+          })
+          await new Promise<void>(resolve => {
+            releaseStalledCompression = resolve
+          })
+          return { text: '永不应落盘的过期摘要', toolCalls: [], usage: { inputTokens: 10, outputTokens: 10 }, stopReason: 'end_turn' }
+        }
+        userTurnCount += 1
+        return { text: `回复 #${userTurnCount}`, toolCalls: [], usage: { inputTokens: 100, outputTokens: 20 }, stopReason: 'end_turn' }
+      },
+    })
+
+    try {
+      const meta = manager.store.ensureMeta({ kind: 'device' }, '2026-12-31T08:00:00.000Z')
+      for (let i = 0; i < 20; i += 1) {
+        manager.store.appendTranscriptEntry(
+          meta,
+          i % 2 === 0
+            ? { at: '2026-12-31T08:00:00.000Z', kind: 'user', text: `历史消息 ${i}：${'x'.repeat(1_200)}` }
+            : { at: '2026-12-31T08:00:00.000Z', kind: 'assistant', text: `历史消息 ${i}：${'x'.repeat(1_200)}`, origin: 'user' },
+        )
+      }
+
+      const t1 = await manager.sendUserMessageAndWait({ kind: 'device' }, '第一轮追问')
+      expect(t1.ok).toBe(true)
+
+      const startWait = Date.now() + 2_000
+      while (!compressionStarted && Date.now() < startWait) {
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      expect(compressionStarted).toBe(true)
+
+      // 后台压缩仍在卡死状态时发起第二轮追问：立即执行不阻塞，并中止在途过期摘要
+      const t2StartedAt = Date.now()
+      const t2 = await manager.sendUserMessageAndWait({ kind: 'device' }, '紧接着第二轮追问')
+      expect(t2.ok).toBe(true)
+      expect(t2.text).toBe('回复 #2')
+      expect(Date.now() - t2StartedAt).toBeLessThan(1_500)
+      expect(compressionSignalAborted).toBe(true)
+      expect(manager.store.readCompressions('device')).toEqual([])
+    } finally {
+      if (releaseStalledCompression !== undefined) releaseStalledCompression()
+      manager.stop()
+    }
   })
 })

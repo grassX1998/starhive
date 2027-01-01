@@ -44,7 +44,6 @@ async function makeReopenFixture(opts: {
   projectPath: string
   chatId?: string
   metaPatch?: Partial<ChatMeta>
-  tasksAllowed?: boolean
   planMarkdown?: string
   seedEvent?: boolean
 }) {
@@ -109,7 +108,6 @@ async function makeReopenFixture(opts: {
   const ctx = {
     root,
     now: () => new Date('2026-12-15T02:00:00.000Z'),
-    tasksAllowed: () => opts.tasksAllowed ?? true,
     withCwdLock: async <T>(_cwd: string, fn: () => Promise<T>) => fn(),
     emit: (id: string, seq: number, event: ChatStreamEvent) => {
       emitted.push({ chatId: id, seq, event })
@@ -246,7 +244,6 @@ describe('task.reopen', () => {
   it.each<{
     name: string
     metaPatch: Partial<ChatMeta>
-    tasksAllowed?: boolean
     removeProjectDir?: boolean
     expectedCode: string
     expectedMessage: RegExp
@@ -292,19 +289,11 @@ describe('task.reopen', () => {
       expectedCode: 'BAD_REQUEST',
       expectedMessage: /仅 Task 会话/,
     },
-    {
-      name: 'rejects when tasks.v1 is not negotiated',
-      metaPatch: {},
-      tasksAllowed: false,
-      expectedCode: 'PROTOCOL_UNSUPPORTED',
-      expectedMessage: /tasks\.v1/,
-    },
-  ])('$name', async ({ metaPatch, tasksAllowed, removeProjectDir, expectedCode, expectedMessage }) => {
+  ])('$name', async ({ metaPatch, removeProjectDir, expectedCode, expectedMessage }) => {
     const projectPath = await createTempDir('starhive-reopen-guard-')
     const fx = await makeReopenFixture({
       projectPath,
       metaPatch,
-      ...(tasksAllowed !== undefined ? { tasksAllowed } : {}),
     })
     if (removeProjectDir === true) {
       await rm(projectPath, { recursive: true, force: true })

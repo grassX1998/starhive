@@ -17,6 +17,7 @@ import {
   chatToolCallEventSchema,
   chatTurnStateSchema,
   chatUsageSnapshotSchema,
+  chatWorkspacePromotionRequestEventSchema,
   defaultChatModeFor,
   deriveTaskDeliveryMode,
   isChatModeFor,
@@ -36,6 +37,7 @@ import {
   type ChatMeta,
   type ChatQuestionRequestEvent,
   type ChatSnapshotEvent,
+  type ChatWorkspacePromotionRequestLogEvent,
 } from './paths.js'
 import { countRunningTasks, reconstructChat, type ReconstructedChat } from './state-reducer.js'
 
@@ -115,6 +117,19 @@ function parseSnapshotLoose(value: unknown): ChatSnapshotEvent | null {
     }
   }
 
+  const promotions: ChatWorkspacePromotionRequestLogEvent[] = []
+  if (Array.isArray(record.promotions)) {
+    for (const item of record.promotions) {
+      const parsed = chatWorkspacePromotionRequestEventSchema.safeParse(item)
+      if (parsed.success) {
+        if (promotions.length < MAX_PENDING_APPROVALS) promotions.push(parsed.data)
+        else filtered = true
+      } else {
+        filtered = true
+      }
+    }
+  }
+
   const turnState = chatTurnStateSchema.safeParse(record.turnState)
   const mode = chatModeSchema.safeParse(record.mode)
   const snapshot: ChatSnapshotEvent = {
@@ -127,6 +142,7 @@ function parseSnapshotLoose(value: unknown): ChatSnapshotEvent | null {
     truncated: typeof record.truncated === 'boolean' ? record.truncated || filtered : filtered,
   }
   if (questions.length > 0) snapshot.questions = questions
+  if (promotions.length > 0) snapshot.promotions = promotions
   const draft = parseDraftLoose(record.draft)
   if (draft !== undefined) snapshot.draft = draft
   const todo = chatTodoSnapshotSchema.safeParse(record.todo)
@@ -223,6 +239,8 @@ export async function loadChatState(
   })
   if (meta.engine === 'dsh' && !isChatModeFor('dsh', state.mode)) {
     state.mode = 'default'
+  } else if (!isChatModeFor(meta.engine, state.mode)) {
+    state.mode = defaultChatModeFor(meta.engine)
   }
   state.lastSeq = Math.max(state.lastSeq, baseSeq)
   return { state, log, base, baseSeq }
@@ -293,6 +311,7 @@ export function buildChatSnapshot(
     ...(state.revert !== undefined ? { revert: state.revert } : {}),
     ...(state.plan !== undefined ? { plan: state.plan } : {}),
     ...(state.questions.size > 0 ? { questions: [...state.questions.values()] } : {}),
+    ...(state.promotions.size > 0 ? { promotions: [...state.promotions.values()] } : {}),
     ...(runningTools.length > 0 ? { runningTools } : {}),
   })
   if (!result.ok) throw new Error(`build chat snapshot failed: ${result.error.message}`)
@@ -321,7 +340,7 @@ export function resolveSummaryTitle(
 export function buildChatSummary(
   meta: ChatMeta,
   state: ReconstructedChat,
-  options: { hostAlive: boolean } = { hostAlive: true },
+  options: { hostAlive: boolean; ownerPlanChatId?: string } = { hostAlive: true },
 ): ChatSummary {
   const turnState =
     !options.hostAlive && meta.closedAt === undefined ? 'unknown' : state.turnState
@@ -334,9 +353,10 @@ export function buildChatSummary(
   const summary: ChatSummary = {
     chatId: meta.chatId,
     engine: meta.engine,
+    ...(meta.retiredEngine !== undefined ? { retiredEngine: meta.retiredEngine } : {}),
     cwd: meta.cwd,
     mode,
-    turnState,
+    turnState: meta.retiredEngine !== undefined ? 'idle' : turnState,
     pendingApprovals: Math.min(MAX_PENDING_APPROVALS, state.pending.size + state.questions.size),
     createdAt: meta.createdAt,
     updatedAt: meta.updatedAt,
@@ -366,6 +386,7 @@ export function buildChatSummary(
   if (meta.subtasks !== undefined && meta.subtasks.length > 0) summary.subtasks = meta.subtasks
   if (meta.orchestrator !== undefined) summary.orchestrator = meta.orchestrator
   if (meta.managedMissionId !== undefined) summary.managedMissionId = meta.managedMissionId
+  if (options.ownerPlanChatId !== undefined) summary.ownerPlanChatId = options.ownerPlanChatId
   if (meta.missionId !== undefined) summary.missionId = meta.missionId
   if (meta.findingMeta !== undefined) summary.findingMeta = meta.findingMeta
   if (meta.sourceTrust !== undefined) summary.sourceTrust = meta.sourceTrust

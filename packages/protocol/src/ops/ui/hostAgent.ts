@@ -1,6 +1,6 @@
 import type { z } from 'zod'
 
-import { emptyObjectSchema, nonEmptyStringSchema } from '../../common.js'
+import { nonEmptyStringSchema } from '../../common.js'
 import {
   hostAgentMemoryClearScopeBodySchema,
   hostAgentMemoryClearScopeResponseSchema,
@@ -15,91 +15,9 @@ import {
   type HostAgentMemoryInspectResponse,
   type HostAgentMemoryReadTopicResponse,
 } from '../../memory.js'
-import {
-  hostAgentAbortBodySchema,
-  hostAgentRetryBodySchema,
-  hostAgentRetryResponseSchema,
-  hostAgentCompressBodySchema,
-  hostAgentCompressResponseSchema,
-  hostAgentClearBodySchema,
-  hostAgentClearResponseSchema,
-  hostAgentConfigureBodySchema,
-  hostAgentConfigureResponseSchema,
-  hostAgentConfirmationDismissBodySchema,
-  hostAgentConfirmationDismissResponseSchema,
-  hostAgentCronDeleteBodySchema,
-  hostAgentCronListBodySchema,
-  hostAgentCronListResponseSchema,
-  hostAgentCronRunNowBodySchema,
-  hostAgentCronRunNowResponseSchema,
-  hostAgentCronToggleBodySchema,
-  hostAgentCronToggleResponseSchema,
-  hostAgentCronUpsertBodySchema,
-  hostAgentCronUpsertResponseSchema,
-  hostAgentEventBodySchema,
-  hostAgentGetBodySchema,
-  hostAgentGetResponseSchema,
-  hostAgentHistoryBodySchema,
-  hostAgentHistoryResponseSchema,
-  hostAgentListBodySchema,
-  hostAgentListResponseSchema,
-  hostAgentQueueEditBodySchema,
-  hostAgentQueueEditResponseSchema,
-  hostAgentSendBodyObjectSchema,
-  hostAgentSendResponseSchema,
-  hostAgentSubscribeBodySchema,
-  hostAgentSubscribeResponseSchema,
-  hostAgentTriggersCancelBodySchema,
-  hostAgentTriggersCancelResponseSchema,
-  hostAgentTriggersListBodySchema,
-  hostAgentTriggersListResponseSchema,
-  hostAgentUnsubscribeBodySchema,
-  validateHostAgentSendBody,
-  type HostAgentCompressResponse,
-  type HostAgentClearResponse,
-  type HostAgentConfigureResponse,
-  type HostAgentConfirmationDismissResponse,
-  type HostAgentCronListResponse,
-  type HostAgentCronRunNowResponse,
-  type HostAgentCronToggleResponse,
-  type HostAgentCronUpsertResponse,
-  type HostAgentEventBody,
-  type HostAgentGetResponse,
-  type HostAgentHistoryResponse,
-  type HostAgentListResponse,
-  type HostAgentQueueEditResponse,
-  type HostAgentRetryResponse,
-  type HostAgentSendResponse,
-  type HostAgentSubscribeResponse,
-  type HostAgentTriggersCancelResponse,
-  type HostAgentTriggersListResponse,
-} from '../../hostAgent.js'
+import { hostAgentEventBodySchema, type HostAgentEventBody } from '../../hostAgent.js'
 import { withDeviceId } from './helpers.js'
 
-export const uiHostAgentListBodySchema = withDeviceId(hostAgentListBodySchema)
-export const uiHostAgentGetBodySchema = withDeviceId(hostAgentGetBodySchema)
-export const uiHostAgentConfigureBodySchema = withDeviceId(hostAgentConfigureBodySchema)
-export const uiHostAgentSubscribeBodySchema = withDeviceId(hostAgentSubscribeBodySchema)
-export const uiHostAgentUnsubscribeBodySchema = withDeviceId(hostAgentUnsubscribeBodySchema)
-export const uiHostAgentHistoryBodySchema = withDeviceId(hostAgentHistoryBodySchema)
-export const uiHostAgentSendBodySchema = hostAgentSendBodyObjectSchema
-  .extend({ deviceId: nonEmptyStringSchema })
-  .superRefine(validateHostAgentSendBody)
-export const uiHostAgentQueueEditBodySchema = withDeviceId(hostAgentQueueEditBodySchema)
-export const uiHostAgentAbortBodySchema = withDeviceId(hostAgentAbortBodySchema)
-export const uiHostAgentRetryBodySchema = withDeviceId(hostAgentRetryBodySchema)
-export const uiHostAgentCompressBodySchema = withDeviceId(hostAgentCompressBodySchema)
-export const uiHostAgentClearBodySchema = withDeviceId(hostAgentClearBodySchema)
-export const uiHostAgentConfirmationDismissBodySchema = withDeviceId(
-  hostAgentConfirmationDismissBodySchema,
-)
-export const uiHostAgentCronListBodySchema = withDeviceId(hostAgentCronListBodySchema)
-export const uiHostAgentCronUpsertBodySchema = withDeviceId(hostAgentCronUpsertBodySchema)
-export const uiHostAgentCronToggleBodySchema = withDeviceId(hostAgentCronToggleBodySchema)
-export const uiHostAgentCronDeleteBodySchema = withDeviceId(hostAgentCronDeleteBodySchema)
-export const uiHostAgentCronRunNowBodySchema = withDeviceId(hostAgentCronRunNowBodySchema)
-export const uiHostAgentTriggersListBodySchema = withDeviceId(hostAgentTriggersListBodySchema)
-export const uiHostAgentTriggersCancelBodySchema = withDeviceId(hostAgentTriggersCancelBodySchema)
 export const uiHostAgentMemoryInspectBodySchema = withDeviceId(hostAgentMemoryInspectBodySchema)
 export const uiHostAgentMemoryReadTopicBodySchema = withDeviceId(hostAgentMemoryReadTopicBodySchema)
 export const uiHostAgentMemoryDeleteTopicBodySchema = withDeviceId(
@@ -111,8 +29,6 @@ export const uiHostAgentMemoryClearScopeBodySchema = withDeviceId(
 export const uiHostAgentEventBodySchema = hostAgentEventBodySchema.extend({
   deviceId: nonEmptyStringSchema,
 })
-
-type EmptyBody = Record<string, never>
 
 type UiReqDef<Req, Res> = {
   readonly kind: 'req'
@@ -127,65 +43,7 @@ type UiEvtDef<Body> = {
   readonly body: z.ZodType<Body, z.ZodTypeDef, unknown>
 }
 
-export interface UiHostAgentOps {
-  readonly 'hostAgent.list': UiReqDef<z.infer<typeof uiHostAgentListBodySchema>, HostAgentListResponse>
-  readonly 'hostAgent.get': UiReqDef<z.infer<typeof uiHostAgentGetBodySchema>, HostAgentGetResponse>
-  readonly 'hostAgent.configure': UiReqDef<
-    z.infer<typeof uiHostAgentConfigureBodySchema>,
-    HostAgentConfigureResponse
-  >
-  readonly 'hostAgent.subscribe': UiReqDef<
-    z.infer<typeof uiHostAgentSubscribeBodySchema>,
-    HostAgentSubscribeResponse
-  >
-  readonly 'hostAgent.unsubscribe': UiReqDef<
-    z.infer<typeof uiHostAgentUnsubscribeBodySchema>,
-    EmptyBody
-  >
-  readonly 'hostAgent.history': UiReqDef<
-    z.infer<typeof uiHostAgentHistoryBodySchema>,
-    HostAgentHistoryResponse
-  >
-  readonly 'hostAgent.send': UiReqDef<z.infer<typeof uiHostAgentSendBodySchema>, HostAgentSendResponse>
-  readonly 'hostAgent.abort': UiReqDef<z.infer<typeof uiHostAgentAbortBodySchema>, EmptyBody>
-  readonly 'hostAgent.retry': UiReqDef<z.infer<typeof uiHostAgentRetryBodySchema>, HostAgentRetryResponse>
-  readonly 'hostAgent.compress': UiReqDef<
-    z.infer<typeof uiHostAgentCompressBodySchema>,
-    HostAgentCompressResponse
-  >
-  readonly 'hostAgent.clear': UiReqDef<
-    z.infer<typeof uiHostAgentClearBodySchema>,
-    HostAgentClearResponse
-  >
-  readonly 'hostAgent.confirmations.dismiss': UiReqDef<
-    z.infer<typeof uiHostAgentConfirmationDismissBodySchema>,
-    HostAgentConfirmationDismissResponse
-  >
-  readonly 'hostAgent.cron.list': UiReqDef<
-    z.infer<typeof uiHostAgentCronListBodySchema>,
-    HostAgentCronListResponse
-  >
-  readonly 'hostAgent.cron.upsert': UiReqDef<
-    z.infer<typeof uiHostAgentCronUpsertBodySchema>,
-    HostAgentCronUpsertResponse
-  >
-  readonly 'hostAgent.cron.toggle': UiReqDef<
-    z.infer<typeof uiHostAgentCronToggleBodySchema>,
-    HostAgentCronToggleResponse
-  >
-  readonly 'hostAgent.cron.delete': UiReqDef<z.infer<typeof uiHostAgentCronDeleteBodySchema>, EmptyBody>
-  readonly 'hostAgent.cron.runNow': UiReqDef<
-    z.infer<typeof uiHostAgentCronRunNowBodySchema>,
-    HostAgentCronRunNowResponse
-  >
-  readonly 'hostAgent.triggers.list': UiReqDef<
-    z.infer<typeof uiHostAgentTriggersListBodySchema>,
-    HostAgentTriggersListResponse
-  >
-  readonly 'hostAgent.triggers.cancel': UiReqDef<
-    z.infer<typeof uiHostAgentTriggersCancelBodySchema>,
-    HostAgentTriggersCancelResponse
-  >
+export type UiHostAgentOps = {
   readonly 'hostAgent.memory.inspect': UiReqDef<
     z.infer<typeof uiHostAgentMemoryInspectBodySchema>,
     HostAgentMemoryInspectResponse
@@ -202,129 +60,11 @@ export interface UiHostAgentOps {
     z.infer<typeof uiHostAgentMemoryClearScopeBodySchema>,
     HostAgentMemoryClearScopeResponse
   >
-  readonly 'hostAgent.queueEdit': UiReqDef<
-    z.infer<typeof uiHostAgentQueueEditBodySchema>,
-    HostAgentQueueEditResponse
-  >
   readonly 'hostAgent.event': UiEvtDef<HostAgentEventBody & { deviceId: string }>
 }
 
-/** /ws/ui Host Agent、提案闭环与原生 Cron op 定义（hostAgent.v1）。 */
+/** /ws/ui 分层记忆运维 op 与 HostAgent 事件定义（单机控制面已统一迁至 `bot.rpc`）。 */
 export const uiHostAgentOps: UiHostAgentOps = {
-  'hostAgent.list': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentListBodySchema,
-    response: hostAgentListResponseSchema,
-  },
-  'hostAgent.get': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentGetBodySchema,
-    response: hostAgentGetResponseSchema,
-  },
-  'hostAgent.configure': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentConfigureBodySchema,
-    response: hostAgentConfigureResponseSchema,
-  },
-  'hostAgent.subscribe': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentSubscribeBodySchema,
-    response: hostAgentSubscribeResponseSchema,
-  },
-  'hostAgent.unsubscribe': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentUnsubscribeBodySchema,
-    response: emptyObjectSchema,
-  },
-  'hostAgent.history': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentHistoryBodySchema,
-    response: hostAgentHistoryResponseSchema,
-  },
-  'hostAgent.send': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentSendBodySchema,
-    response: hostAgentSendResponseSchema,
-  },
-  'hostAgent.abort': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentAbortBodySchema,
-    response: emptyObjectSchema,
-  },
-  'hostAgent.retry': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentRetryBodySchema,
-    response: hostAgentRetryResponseSchema,
-  },
-  'hostAgent.compress': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentCompressBodySchema,
-    response: hostAgentCompressResponseSchema,
-  },
-  'hostAgent.clear': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentClearBodySchema,
-    response: hostAgentClearResponseSchema,
-  },
-  'hostAgent.confirmations.dismiss': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentConfirmationDismissBodySchema,
-    response: hostAgentConfirmationDismissResponseSchema,
-  },
-  'hostAgent.cron.list': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentCronListBodySchema,
-    response: hostAgentCronListResponseSchema,
-  },
-  'hostAgent.cron.upsert': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentCronUpsertBodySchema,
-    response: hostAgentCronUpsertResponseSchema,
-  },
-  'hostAgent.cron.toggle': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentCronToggleBodySchema,
-    response: hostAgentCronToggleResponseSchema,
-  },
-  'hostAgent.cron.delete': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentCronDeleteBodySchema,
-    response: emptyObjectSchema,
-  },
-  'hostAgent.cron.runNow': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentCronRunNowBodySchema,
-    response: hostAgentCronRunNowResponseSchema,
-  },
-  'hostAgent.triggers.list': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentTriggersListBodySchema,
-    response: hostAgentTriggersListResponseSchema,
-  },
-  'hostAgent.triggers.cancel': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentTriggersCancelBodySchema,
-    response: hostAgentTriggersCancelResponseSchema,
-  },
   'hostAgent.memory.inspect': {
     kind: 'req',
     direction: 'browser->gateway',
@@ -348,12 +88,6 @@ export const uiHostAgentOps: UiHostAgentOps = {
     direction: 'browser->gateway',
     body: uiHostAgentMemoryClearScopeBodySchema,
     response: hostAgentMemoryClearScopeResponseSchema,
-  },
-  'hostAgent.queueEdit': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentQueueEditBodySchema,
-    response: hostAgentQueueEditResponseSchema,
   },
   'hostAgent.event': {
     kind: 'evt',

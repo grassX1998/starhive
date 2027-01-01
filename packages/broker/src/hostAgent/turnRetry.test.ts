@@ -87,6 +87,24 @@ describe('isRetryableHostTurnError', () => {
     const abort = new Error('aborted')
     abort.name = 'AbortError'
     expect(isRetryableHostTurnError(abort)).toBe(false)
+    expect(
+      isRetryableHostTurnError(
+        new HostLlmError('LLM 流式响应总耗时超时', { code: 'total_timeout', retryable: false }),
+      ),
+    ).toBe(false)
+    expect(
+      isRetryableHostTurnError(new HostLlmError('LLM 流式响应总耗时超时', { code: 'total_timeout' })),
+    ).toBe(false)
+    expect(
+      isRetryableHostTurnError(
+        new HostLlmError('LLM 流式响应空闲超时', { code: 'idle_timeout', retryable: false }),
+      ),
+    ).toBe(false)
+    expect(
+      isRetryableHostTurnError(
+        new HostLlmError('LLM 首包响应超时', { code: 'first_byte_timeout', retryable: true }),
+      ),
+    ).toBe(true)
   })
 })
 
@@ -210,6 +228,43 @@ describe('runHostAgentLoop 轮次级重试', () => {
       }),
     ).rejects.toThrow('HTTP 401')
     expect(calls).toBe(1)
+  })
+
+  it('超时类重试收敛：total_timeout 0 次重试；普通超时整轮最多重试 1 次并强制破 Keep-Alive 新连接', async () => {
+    // 1) total_timeout 直接失败不自动重试
+    let totalCalls = 0
+    await expect(
+      runHostAgentLoop({
+        ...baseOptions,
+        tools: [],
+        signal: new AbortController().signal,
+        streamImpl: async () => {
+          totalCalls += 1
+          throw new HostLlmError('LLM 流式响应总耗时超时（超过 600s 仍未完成）', {
+            code: 'total_timeout',
+            retryable: false,
+          })
+        },
+        retry: { delaysMs: [1, 1], isRetryable: isRetryableHostTurnError, sleep: instantSleep },
+      }),
+    ).rejects.toThrow(/总耗时超时/)
+    expect(totalCalls).toBe(1)
+
+    // 2) 普通 first_byte_timeout / idle_timeout 即使总重试预算为 2 次，也只自动重试 1 次且启用 forceFreshConnection
+    const freshFlags: Array<boolean | undefined> = []
+    await expect(
+      runHostAgentLoop({
+        ...baseOptions,
+        tools: [],
+        signal: new AbortController().signal,
+        streamImpl: async (_route, req) => {
+          freshFlags.push(req.forceFreshConnection)
+          throw new HostLlmError('LLM 流式响应空闲超时', { code: 'idle_timeout', retryable: true })
+        },
+        retry: { delaysMs: [1, 1], isRetryable: isRetryableHostTurnError, sleep: instantSleep },
+      }),
+    ).rejects.toThrow(/空闲超时/)
+    expect(freshFlags).toEqual([undefined, true])
   })
 })
 
@@ -410,6 +465,92 @@ describe('HostAgentManager 轮次级重试', () => {
     await expect(manager.retryLastFailedTurn(scope)).rejects.toMatchObject({ code: 'CONFLICT' })
     release!()
     manager.stop()
+  })
+
+  it('连续失败手动重试不叠摞同 triggerSeq 的 partial assistant 与 error 上下文（含跨重启与保留前序轮次）', async () => {
+    const capturedFirstStepMsgs: Array<Array<{ role: string; text: string }>> = []
+    let attempt = 0
+    let stepInAttempt = 0
+    const stream: StreamImpl = async (_route, req) => {
+      const last = req.messages.at(-1)
+      if (last?.role === 'user' && last.content.includes('先聊一句')) {
+        return { ...OK, text: '前序回复正常保留' }
+      }
+      if (stepInAttempt === 0) {
+        capturedFirstStepMsgs.push(
+          req.messages.map(m => ({
+            role: m.role,
+            text: m.role === 'user' ? m.content : m.role === 'assistant' ? m.text : 'tool_results',
+          })),
+        )
+      }
+      stepInAttempt += 1
+      if (attempt < 2) {
+        if (stepInAttempt === 1) {
+          return {
+            ...OK,
+            text: '',
+            toolCalls: [{ callId: `c_${attempt}`, name: 'list_tasks', input: {}, rawInputJson: '{}' }],
+            stopReason: 'tool_use',
+          }
+        }
+        attempt += 1
+        stepInAttempt = 0
+        throw new HostLlmError('LLM 流式响应总耗时超时', { code: 'total_timeout', retryable: false })
+      }
+      attempt += 1
+      stepInAttempt = 0
+      return { ...OK, text: '最终重试成功' }
+    }
+
+    const first = makeManager(stream, { turnRetry: { retryDelaysMs: [], retrySleep: instantSleep } })
+    await first.manager.sendUserMessage(scope, '先聊一句')
+    await waitFor(() => first.streamEvents().some(e => e.type === 'turn_end'))
+
+    // 第 1 次尝试：执行只读工具后失败，写入 partial assistant + error
+    await first.manager.sendUserMessage(scope, '帮我排查全部任务')
+    await waitFor(() => first.streamEvents().filter(e => e.type === 'turn_end').length >= 2)
+    expect(capturedFirstStepMsgs).toHaveLength(1)
+
+    // 第 1 次手动重试：再次执行只读工具后失败，但发往 LLM 的上下文不应包含第 1 次失败的 partial assistant/error
+    await first.manager.retryLastFailedTurn(scope)
+    await waitFor(() => first.streamEvents().filter(e => e.type === 'turn_end').length >= 3)
+    expect(capturedFirstStepMsgs).toHaveLength(2)
+    const retry1History = capturedFirstStepMsgs[1]!
+    expect(retry1History.some(m => m.text.includes('前序回复正常保留'))).toBe(true)
+    expect(retry1History.some(m => m.text.includes('历史异常') || m.text.includes('中途出错'))).toBe(false)
+    expect(retry1History.some(m => m.text.includes('list_tasks'))).toBe(false)
+    first.manager.stop()
+
+    // 模拟 broker 重启后发起第 2 次手动重试：前两次失败落盘的 4 条记录全部被排除，上下文零叠摞
+    const root = tempDirs.at(-1)!
+    const events: BrokerEvtBody<'hostAgent.event'>[] = []
+    const second = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/app'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: ROUTE }),
+      publishEvent: body => {
+        events.push(body)
+        return true
+      },
+      streamImpl: stream,
+      turnRetry: { retryDelaysMs: [], retrySleep: instantSleep },
+    })
+    await second.retryLastFailedTurn(scope)
+    await waitFor(() => events.some(e => e.event.type === 'turn_end'))
+    expect(capturedFirstStepMsgs).toHaveLength(3)
+    const retry2History = capturedFirstStepMsgs[2]!
+    expect(retry2History.length).toBe(capturedFirstStepMsgs[0]!.length)
+    expect(retry2History.some(m => m.text.includes('前序回复正常保留'))).toBe(true)
+    expect(retry2History.some(m => m.text.includes('历史异常') || m.text.includes('中途出错'))).toBe(false)
+    expect(retry2History.some(m => m.text.includes('list_tasks'))).toBe(false)
+    expect((await second.getHistory(scope)).entries.at(-1)).toMatchObject({
+      kind: 'assistant',
+      text: '最终重试成功',
+    })
+    second.stop()
   })
 })
 

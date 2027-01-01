@@ -17,6 +17,7 @@ export const DEFAULT_PEER_PORT = 8445
 export const DEFAULT_WEB_PORT = 8443
 
 export const WEB_PROXY_TARGET_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/
+export const WEB_PROXY_QUERY_AUTH_PARAM_PATTERN = /^[A-Za-z0-9_-]{1,32}$/
 export const WEB_PROXY_MAX_TARGETS = 32
 
 function parseIpv4Octets(host: string): [number, number, number, number] | null {
@@ -102,6 +103,54 @@ export type WebProxyTargetId = z.infer<typeof webProxyTargetIdSchema>
 export const webProxyTargetKindSchema = z.enum(['dsh', 'generic'])
 export type WebProxyTargetKind = z.infer<typeof webProxyTargetKindSchema>
 
+export const webProxyEmbedModeSchema = z.enum(['iframe', 'external-only'])
+export type WebProxyEmbedMode = z.infer<typeof webProxyEmbedModeSchema>
+
+export const webProxyTargetSourceSchema = z.enum(['local', 'cluster'])
+export type WebProxyTargetSource = z.infer<typeof webProxyTargetSourceSchema>
+
+const allowedProxyTargetUrlSchema = z
+  .string()
+  .url()
+  .refine(
+    isAllowedProxyTargetUrl,
+    'URL must use http/https and point to loopback, RFC1918 private, Tailscale 100.64.0.0/10, or IPv6 ULA address',
+  )
+
+export const webProxyQueryAuthSchema = z
+  .object({
+    param: z
+      .string()
+      .regex(
+        WEB_PROXY_QUERY_AUTH_PARAM_PATTERN,
+        'queryAuth.param must match /^[A-Za-z0-9_-]{1,32}$/',
+      ),
+    label: z.string().trim().min(1).max(64).optional(),
+    placeholder: z.string().trim().min(1).max(128).optional(),
+  })
+  .strict()
+export type WebProxyQueryAuth = z.infer<typeof webProxyQueryAuthSchema>
+
+export const webProxyDeviceEndpointSchema = z
+  .object({
+    deviceId: nonEmptyStringSchema,
+    protocol: z.enum(['http', 'https']).default('http'),
+    port: portSchema,
+    basePath: z
+      .string()
+      .startsWith('/')
+      .max(256)
+      .refine(
+        p => !p.startsWith('//') && !p.includes('?') && !p.includes('#'),
+        'basePath must start with a single "/" and not contain query or fragment',
+      )
+      .default('/'),
+    preferLoopback: z.boolean().default(false),
+  })
+  .strict()
+export type WebProxyDeviceEndpoint = z.infer<typeof webProxyDeviceEndpointSchema>
+export type WebProxyDeviceEndpointInput = z.input<typeof webProxyDeviceEndpointSchema>
+
 export const webProxyTargetAuthSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('none') }).strict(),
   z
@@ -114,23 +163,42 @@ export const webProxyTargetAuthSchema = z.discriminatedUnion('type', [
 ])
 export type WebProxyTargetAuth = z.infer<typeof webProxyTargetAuthSchema>
 
+const webProxyTargetMutableShape = {
+  label: z.string().trim().min(1).max(64),
+  kind: webProxyTargetKindSchema.default('dsh'),
+  targetUrl: allowedProxyTargetUrlSchema.optional(),
+  healthPath: z.string().startsWith('/').max(256).default('/'),
+  auth: webProxyTargetAuthSchema.optional(),
+  group: z.string().trim().min(1).max(32).optional(),
+  order: z.number().int().default(0),
+  icon: z.string().trim().min(1).max(8).optional(),
+  description: z.string().trim().min(1).max(160).optional(),
+  embedMode: webProxyEmbedModeSchema.default('iframe'),
+  directUrl: allowedProxyTargetUrlSchema.optional(),
+  allowUpstreamAuthorization: z.boolean().default(false),
+  queryAuth: webProxyQueryAuthSchema.optional(),
+  deviceEndpoint: webProxyDeviceEndpointSchema.optional(),
+}
+
+function hasTargetUrlOrDeviceEndpoint(val: {
+  targetUrl?: string | undefined
+  deviceEndpoint?: unknown
+}): boolean {
+  return val.targetUrl !== undefined || val.deviceEndpoint !== undefined
+}
+
 export const webProxyTargetSchema = z
   .object({
     id: webProxyTargetIdSchema,
-    label: z.string().trim().min(1).max(64),
-    kind: webProxyTargetKindSchema.default('dsh'),
-    targetUrl: z
-      .string()
-      .url()
-      .refine(
-        isAllowedProxyTargetUrl,
-        'targetUrl must use http/https and point to loopback, RFC1918 private, Tailscale 100.64.0.0/10, or IPv6 ULA address',
-      ),
-    healthPath: z.string().startsWith('/').max(256).default('/'),
-    auth: webProxyTargetAuthSchema.optional(),
+    ...webProxyTargetMutableShape,
   })
   .strict()
+  .refine(hasTargetUrlOrDeviceEndpoint, {
+    message: 'either targetUrl or deviceEndpoint must be provided',
+    path: ['targetUrl'],
+  })
 export type WebProxyTarget = z.infer<typeof webProxyTargetSchema>
+export type WebProxyTargetInput = z.input<typeof webProxyTargetSchema>
 
 /**
  * 解析反代目标的有效上游鉴权策略：
@@ -138,42 +206,98 @@ export type WebProxyTarget = z.infer<typeof webProxyTargetSchema>
  * - 省略 `auth` 且 `kind === 'dsh'` 时默认启用 `{ type: 'dsh-broker' }`（零配置免密，失败静默降级）。
  */
 export function effectiveProxyTargetAuth(
-  target: Pick<WebProxyTarget, 'kind' | 'auth'>,
+  target: Pick<WebProxyTargetInput, 'kind' | 'auth'>,
 ): WebProxyTargetAuth {
   if (target.auth !== undefined) return target.auth
-  return target.kind === 'dsh' ? { type: 'dsh-broker' } : { type: 'none' }
+  return (target.kind ?? 'dsh') === 'dsh' ? { type: 'dsh-broker' } : { type: 'none' }
 }
 
-export const webProxyPublicTargetSchema = z
-  .object({
-    id: webProxyTargetIdSchema,
-    label: z.string().trim().min(1).max(64),
-    kind: webProxyTargetKindSchema,
-    mountPath: z.string().startsWith('/proxy/').endsWith('/'),
-    autoAuth: z.boolean().optional(),
-  })
-  .strict()
+/** 公开反代目标视图（绝不泄露 targetUrl / deviceId / dshHome / deviceEndpoint / auth）。 */
+export const webProxyPublicTargetSchema = z.object({
+  id: webProxyTargetIdSchema,
+  label: z.string().trim().min(1).max(64),
+  kind: webProxyTargetKindSchema,
+  mountPath: z.string().startsWith('/proxy/').endsWith('/'),
+  autoAuth: z.boolean().optional(),
+  group: z.string().trim().min(1).max(32).optional(),
+  order: z.number().int().optional(),
+  icon: z.string().trim().min(1).max(8).optional(),
+  description: z.string().trim().min(1).max(160).optional(),
+  embedMode: webProxyEmbedModeSchema.optional(),
+  directUrl: allowedProxyTargetUrlSchema.optional(),
+  queryAuth: webProxyQueryAuthSchema.optional(),
+  source: webProxyTargetSourceSchema.optional(),
+  resolved: z.boolean().optional(),
+})
 export type WebProxyPublicTarget = z.infer<typeof webProxyPublicTargetSchema>
 
-export const webProxyTargetsResponseSchema = z
-  .object({
-    targets: z.array(webProxyPublicTargetSchema).max(WEB_PROXY_MAX_TARGETS),
-  })
-  .strict()
+export const webProxyTargetsResponseSchema = z.object({
+  targets: z.array(webProxyPublicTargetSchema).max(WEB_PROXY_MAX_TARGETS),
+})
 export type WebProxyTargetsResponse = z.infer<typeof webProxyTargetsResponseSchema>
 
-export const webProxyHealthResponseSchema = z
+export const webProxyHealthResponseSchema = z.object({
+  id: webProxyTargetIdSchema,
+  online: z.boolean(),
+  statusCode: z.number().int().min(100).max(599).optional(),
+  authRequired: z.boolean().optional(),
+  latencyMs: z.number().int().nonnegative(),
+  checkedAt: timestampSchema,
+  error: z.string().max(256).optional(),
+})
+export type WebProxyHealthResponse = z.infer<typeof webProxyHealthResponseSchema>
+
+export const webProxyBatchHealthResponseSchema = z.object({
+  results: z.array(webProxyHealthResponseSchema).max(WEB_PROXY_MAX_TARGETS),
+  checkedAt: timestampSchema,
+})
+export type WebProxyBatchHealthResponse = z.infer<typeof webProxyBatchHealthResponseSchema>
+
+/** 管理员配置视图反代目标条目（仅受 canWrite 保护的 /api/proxy/config/targets 返回）。 */
+export const webProxyConfigTargetSchema = z
   .object({
     id: webProxyTargetIdSchema,
-    online: z.boolean(),
-    statusCode: z.number().int().min(100).max(599).optional(),
-    authRequired: z.boolean().optional(),
-    latencyMs: z.number().int().nonnegative(),
-    checkedAt: timestampSchema,
-    error: z.string().max(256).optional(),
+    ...webProxyTargetMutableShape,
+    source: webProxyTargetSourceSchema,
+    resolved: z.boolean().optional(),
+    resolvedTargetUrl: allowedProxyTargetUrlSchema.optional(),
+    unresolvedReason: z.string().max(256).optional(),
   })
   .strict()
-export type WebProxyHealthResponse = z.infer<typeof webProxyHealthResponseSchema>
+  .refine(hasTargetUrlOrDeviceEndpoint, {
+    message: 'either targetUrl or deviceEndpoint must be provided',
+    path: ['targetUrl'],
+  })
+export type WebProxyConfigTarget = z.infer<typeof webProxyConfigTargetSchema>
+
+export const webProxyConfigTargetsResponseSchema = z.object({
+  targets: z.array(webProxyConfigTargetSchema).max(WEB_PROXY_MAX_TARGETS),
+})
+export type WebProxyConfigTargetsResponse = z.infer<typeof webProxyConfigTargetsResponseSchema>
+
+export const webProxyTargetUpsertRequestSchema = z
+  .object({
+    id: webProxyTargetIdSchema.optional(),
+    ...webProxyTargetMutableShape,
+  })
+  .strict()
+  .refine(hasTargetUrlOrDeviceEndpoint, {
+    message: 'either targetUrl or deviceEndpoint must be provided',
+    path: ['targetUrl'],
+  })
+export type WebProxyTargetUpsertRequest = z.infer<typeof webProxyTargetUpsertRequestSchema>
+export type WebProxyTargetUpsertRequestInput = z.input<typeof webProxyTargetUpsertRequestSchema>
+
+export const webProxyTargetUpsertResponseSchema = z.object({
+  target: webProxyConfigTargetSchema,
+})
+export type WebProxyTargetUpsertResponse = z.infer<typeof webProxyTargetUpsertResponseSchema>
+
+export const webProxyTargetDeleteResponseSchema = z.object({
+  ok: z.literal(true),
+  id: webProxyTargetIdSchema,
+})
+export type WebProxyTargetDeleteResponse = z.infer<typeof webProxyTargetDeleteResponseSchema>
 
 /** 节点本地 Web 服务配置。 */
 export const nodeWebConfigSchema = z
@@ -383,12 +507,10 @@ export const nodeWebConfigSetBodySchema = z
 
 export type NodeWebConfigSetBody = z.infer<typeof nodeWebConfigSetBodySchema>
 
-export const nodeWebConfigResponseSchema = z
-  .object({
-    config: nodeWebConfigSchema,
-    urls: z.array(nonEmptyStringSchema),
-  })
-  .strict()
+export const nodeWebConfigResponseSchema = z.object({
+  config: nodeWebConfigSchema,
+  urls: z.array(nonEmptyStringSchema),
+})
 
 export type NodeWebConfigResponse = z.infer<typeof nodeWebConfigResponseSchema>
 
@@ -425,6 +547,8 @@ export const brokerDirectUpdateBodySchema = z
     manifestUrl: httpUrlSchema,
     sigUrl: httpUrlSchema,
     proxyUrl: proxyUrlSchema.optional(),
+    allowDowngrade: z.boolean().optional(),
+    expectedFromVersion: nonEmptyStringSchema.optional(),
   })
   .strict()
 

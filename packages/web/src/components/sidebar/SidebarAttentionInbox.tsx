@@ -20,51 +20,38 @@ import {
   MAX_ATTENTION_INBOX_RATIO,
   MIN_ATTENTION_INBOX_RATIO,
   clampAttentionInboxRatio,
-  countBadgeAttentionItems,
+  formatChatApprovalSummary,
+  isBadgeAttentionItem,
   readAttentionInboxCollapsed,
   readAttentionInboxRatio,
   resolveApprovalChatId,
+  resolveAttentionChatTarget,
+  waitingKindLabel,
   writeAttentionInboxCollapsed,
   writeAttentionInboxRatio,
+  type InboxChatApprovalPreview,
   type UnifiedAttentionItem,
 } from './taskQueue'
 
+export { formatChatApprovalSummary, type InboxChatApprovalPreview }
+
 const ALT = isMac() ? '⌥' : 'Alt+'
 
-function findingSeverityLabel(severity: TaskFindingSeverity): string {
-  switch (severity) {
-    case 'critical':
-      return '紧急'
-    case 'high':
-      return '高危'
-    case 'medium':
-      return '中'
-    case 'low':
-      return '低'
-  }
-}
-
-export interface InboxChatApprovalPreview {
-  requestId: string
-  kind: 'approval' | 'question'
-  summary: string
-  tool?: string
-  command?: string
-  target?: string
-}
-
-export function formatChatApprovalSummary(preview: InboxChatApprovalPreview): string {
-  const detail = preview.command?.trim() || preview.target?.trim() || preview.summary.trim()
-  if (preview.tool && !detail.startsWith(preview.tool)) {
-    return `${preview.tool}: ${detail}`
-  }
-  return detail
+const FINDING_SEVERITY_LABEL: Record<TaskFindingSeverity, string> = {
+  critical: '紧急',
+  high: '高危',
+  medium: '中',
+  low: '低',
 }
 
 export interface SidebarAttentionInboxProps {
   items: readonly UnifiedAttentionItem[]
   canWrite: boolean
   canManageWorkspace?: boolean
+  canApproveJoin?: boolean
+  canRejectJoin?: boolean
+  /** 同屏已有 DecisionDeck 承担高饱和橙色阻塞告警时，降噪为中性态以避免重复告警。 */
+  deemphasizeAlerts?: boolean
   busyIds?: ReadonlySet<string>
   chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
   splitContainerRef?: RefObject<HTMLDivElement | null>
@@ -88,6 +75,9 @@ export function SidebarAttentionInbox({
   items,
   canWrite,
   canManageWorkspace = false,
+  canApproveJoin,
+  canRejectJoin,
+  deemphasizeAlerts = false,
   busyIds,
   chatApprovalPreviews,
   splitContainerRef,
@@ -100,10 +90,13 @@ export function SidebarAttentionInbox({
   onApproveJoinRequest,
   onRejectJoinRequest,
 }: SidebarAttentionInboxProps): ReactNode {
-  const badgeCount = countBadgeAttentionItems(items)
+  const badgeItems = items.filter(isBadgeAttentionItem)
+  const silentItems = items.filter(entry => !isBadgeAttentionItem(entry))
+  const badgeCount = badgeItems.length
   const [collapsed, setCollapsed] = useState<boolean>(() =>
     badgeCount === 0 ? true : (readAttentionInboxCollapsed() ?? false),
   )
+  const [silentExpanded, setSilentExpanded] = useState<boolean>(false)
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set())
   const [ratio, setRatio] = useState<number>(() => readAttentionInboxRatio())
   const [resizing, setResizing] = useState<boolean>(false)
@@ -130,11 +123,7 @@ export function SidebarAttentionInbox({
     })
   }
 
-  useEffect(() => {
-    return () => {
-      dragCleanupRef.current?.()
-    }
-  }, [])
+  useEffect(() => () => { dragCleanupRef.current?.() }, [])
 
   const toggleCollapsed = (): void => {
     const next = !collapsed
@@ -196,9 +185,16 @@ export function SidebarAttentionInbox({
           ? formatMissionBadge(effectiveMissionProgress)
           : null
       const showMissionBadge = item.attentionKind !== 'waiting' && missionBadge !== null
+      const approvalChatId =
+        item.attentionKind === 'waiting' ? resolveApprovalChatId(item) : undefined
+      const { chatId: targetChatId } = resolveAttentionChatTarget(item)
+      const approvalPreview =
+        approvalChatId !== undefined
+          ? chatApprovalPreviews?.[`${item.device.deviceId}\u0000${approvalChatId}`]
+          : undefined
       const pillText =
         item.attentionKind === 'waiting'
-          ? '待审批'
+          ? waitingKindLabel(approvalPreview?.kind)
           : showMissionBadge
             ? missionBadge.label
             : item.attentionKind === 'mission_attention'
@@ -210,12 +206,6 @@ export function SidebarAttentionInbox({
                   : item.attentionKind === 'recycle_stalled'
                     ? '滞留>24h'
                     : '子任务待处理'
-      const approvalChatId =
-        item.attentionKind === 'waiting' ? resolveApprovalChatId(item) : undefined
-      const targetChatId =
-        item.attentionKind === 'mission_attention' && item.boundMission !== undefined
-          ? item.boundMission.chatId
-          : approvalChatId ?? item.chat.chatId
       const activate = (): void => {
         if (item.chat.lastSeq > 0) writeChatSeenSeq(item.chat.chatId, item.chat.lastSeq)
         if (
@@ -231,10 +221,6 @@ export function SidebarAttentionInbox({
           onActivateProject(item.projectKey)
         }
       }
-      const approvalPreview =
-        approvalChatId !== undefined
-          ? chatApprovalPreviews?.[`${item.device.deviceId}\u0000${approvalChatId}`]
-          : undefined
       const approvalSummary =
         approvalPreview !== undefined ? formatChatApprovalSummary(approvalPreview) : ''
       const approvalRisk =
@@ -382,7 +368,7 @@ export function SidebarAttentionInbox({
             <span className="ainbox-pill warn">待确认 {total}</span>
           </div>
           <div className="ainbox-meta">
-            <span>{attention.sourceKind === 'bot' ? '场景 Bot' : 'Host Agent'}</span>
+            <span>{attention.sourceKind === 'bot' ? '场景助手' : 'Host Agent'}</span>
             <span>{metaParts.join(' · ')}</span>
           </div>
         </div>
@@ -428,35 +414,45 @@ export function SidebarAttentionInbox({
               <div className="ainbox-detail-text">
                 请确认对方设备屏幕上的 6 位确认码与 <strong>{request.sasCode}</strong> 一致。批准后将作为入域成员（Member）加入集群。
               </div>
-              {canWrite && canManageWorkspace ? (
-                <div className="ainbox-acts">
-                  <button
-                    type="button"
-                    className="btn xs pri"
-                    disabled={busy}
-                    onClick={() =>
-                      onApproveJoinRequest?.(request.requestId, request.hostname)
-                    }
-                  >
-                    批准入域
-                  </button>
-                  <button
-                    type="button"
-                    className="btn xs"
-                    disabled={busy}
-                    onClick={() => onRejectJoinRequest?.(request.requestId, request.hostname)}
-                  >
-                    拒绝
-                  </button>
-                  <button
-                    type="button"
-                    className="btn xs"
-                    onClick={openSettings}
-                  >
-                    完整设置
-                  </button>
-                </div>
-              ) : null}
+              {(() => {
+                const allowApprove = canApproveJoin ?? canManageWorkspace
+                const allowReject = canRejectJoin ?? canManageWorkspace
+                if (!canWrite || (!allowApprove && !allowReject)) return null
+                return (
+                  <>
+                    {!allowApprove ? (
+                      <div className="muted small" data-testid="attention-join-member-hint">
+                        当前为 Member 节点，请前往 Root 节点批准入域
+                      </div>
+                    ) : null}
+                    <div className="ainbox-acts">
+                      {allowApprove ? (
+                        <button
+                          type="button"
+                          className="btn xs pri"
+                          disabled={busy}
+                          onClick={() => onApproveJoinRequest?.(request.requestId, request.hostname)}
+                        >
+                          批准入域
+                        </button>
+                      ) : null}
+                      {allowReject ? (
+                        <button
+                          type="button"
+                          className="btn xs"
+                          disabled={busy}
+                          onClick={() => onRejectJoinRequest?.(request.requestId, request.hostname)}
+                        >
+                          拒绝
+                        </button>
+                      ) : null}
+                      <button type="button" className="btn xs" onClick={openSettings}>
+                        完整设置
+                      </button>
+                    </div>
+                  </>
+                )
+              })()}
             </div>
           ) : (
             <div className="ainbox-acts">
@@ -514,7 +510,7 @@ export function SidebarAttentionInbox({
           <Icon name="agent" className="ainbox-ico" />
           <span className="ainbox-title">{title}</span>
           <span className={`ainbox-pill ${highRisk ? 'err' : 'warn'}`}>
-            方案待审·{findingSeverityLabel(severity)}
+            方案待审·{FINDING_SEVERITY_LABEL[severity]}
           </span>
         </div>
         <div className="ainbox-meta">
@@ -541,10 +537,11 @@ export function SidebarAttentionInbox({
   return (
     <section
       ref={sectionRef}
-      className={`ainbox${collapsed ? ' collapsed' : ''}${badgeCount > 0 ? ' has-items' : ''}${resizing ? ' resizing' : ''}`}
+      className={`ainbox${collapsed ? ' collapsed' : ''}${badgeCount > 0 ? ' has-items' : ''}${deemphasizeAlerts ? ' muted-alerts' : ''}${resizing ? ' resizing' : ''}`}
       style={dockStyle}
       aria-label="全局待处理收件箱"
       data-testid="sidebar-attention-inbox"
+      data-alerts-deemphasized={deemphasizeAlerts ? 'true' : 'false'}
     >
       {!collapsed ? (
         <div
@@ -586,11 +583,11 @@ export function SidebarAttentionInbox({
           <Icon name="chev" className={`chev${collapsed ? '' : ' open'}`} />
           <span className="ainbox-head-lbl">待处理</span>
           <span
-            className={`tq-badge ${badgeCount > 0 ? 'warn' : 'muted'}`}
+            className={`tq-badge ${badgeCount > 0 && !deemphasizeAlerts ? 'warn' : 'muted'}`}
             data-testid="attention-inbox-count"
             title={
-              items.length > badgeCount
-                ? `含 ${items.length - badgeCount} 项低优先级/自动修复中条目`
+              silentItems.length > 0
+                ? `另有 ${silentItems.length} 项静默 / 稍后处理条目`
                 : undefined
             }
           >
@@ -599,21 +596,48 @@ export function SidebarAttentionInbox({
         </button>
       </div>
       {!collapsed ? (
-        <div
-          className={`ainbox-list${items.length === 0 ? ' empty' : ''}`}
-          role="list"
-          aria-label="待处理列表"
-        >
-          {items.length === 0 ? (
-            <div className="ainbox-empty">
-              <span>暂无待处理审批或待审方案</span>
-              <span className="ainbox-empty-hint">
-                <kbd>{ALT}A</kbd> 快速跳转下一待处理
-              </span>
+        <div className="ainbox-body">
+          <div
+            className={`ainbox-list${badgeItems.length === 0 ? ' empty' : ''}`}
+            role="list"
+            aria-label="待处理列表"
+            data-testid="attention-inbox-primary-list"
+          >
+            {badgeItems.length === 0 ? (
+              <div className="ainbox-empty">
+                <span>暂无待处理审批或待审方案</span>
+                <span className="ainbox-empty-hint">
+                  <kbd>{ALT}A</kbd> 快速跳转下一待处理
+                </span>
+              </div>
+            ) : (
+              badgeItems.map(renderEntry)
+            )}
+          </div>
+          {silentItems.length > 0 ? (
+            <div className="ainbox-silent" data-testid="attention-inbox-silent-section">
+              <button
+                type="button"
+                className="ainbox-silent-toggle"
+                aria-expanded={silentExpanded}
+                data-testid="attention-inbox-silent-toggle"
+                onClick={() => setSilentExpanded(prev => !prev)}
+              >
+                <Icon name="chev" className={`chev${silentExpanded ? ' open' : ''}`} />
+                <span>静默 / 稍后处理 ({silentItems.length})</span>
+              </button>
+              {silentExpanded ? (
+                <div
+                  className="ainbox-silent-list"
+                  role="list"
+                  aria-label="静默待处理列表"
+                  data-testid="attention-inbox-silent-list"
+                >
+                  {silentItems.map(renderEntry)}
+                </div>
+              ) : null}
             </div>
-          ) : (
-            items.map(renderEntry)
-          )}
+          ) : null}
         </div>
       ) : null}
     </section>

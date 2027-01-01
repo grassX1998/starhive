@@ -91,7 +91,14 @@ export function InspectorMissionSwitcher({
                 deviceId: target.deviceId ?? deviceId,
                 path: target.projectPath,
               })
-              onOpenProjectChat?.(targetKey, target.chatId)
+              if (onOpenProjectChat !== undefined) {
+                onOpenProjectChat(targetKey, target.chatId)
+              } else if (
+                target.workspaceTarget === 'device_workspace' ||
+                target.workspaceTarget === 'bot_ui'
+              ) {
+                onToast?.('当前视图不支持直接切换工作区，请前往主任务视图查看该会话')
+              }
             }}
             {...(onToast !== undefined ? { onNotice: onToast } : {})}
           />

@@ -1,9 +1,17 @@
 import {
   MAX_MISSION_STAGES,
+  missionAcceptanceCriterionSchema,
+  resolveMissionStageAdvanceOn,
+  resolveMissionStagePrompt,
+  resolveMissionStageWorkspaceMode,
+  validateMissionAcceptanceCriteria,
   validateMissionStagesDag,
+  type MissionAcceptanceCriterion,
+  type MissionAcceptanceCriterionInput,
   type MissionLedger,
   type MissionStage,
   type MissionStageInput,
+  type MissionTimeGate,
   type TaskDeliveryOverride,
 } from '@starhive/protocol'
 
@@ -40,6 +48,35 @@ function sameDeliveryOverride(
   )
 }
 
+function sameNumberArray(
+  a: readonly number[] | undefined,
+  b: readonly number[] | undefined,
+): boolean {
+  const left = a ?? []
+  const right = b ?? []
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
+function sameTimeGate(a: MissionTimeGate | undefined, b: MissionTimeGate | undefined): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  const winA = a.allowedWindow
+  const winB = b.allowedWindow
+  const sameWin =
+    winA === winB ||
+    (winA !== undefined &&
+      winB !== undefined &&
+      winA.startHour === winB.startHour &&
+      winA.endHour === winB.endHour &&
+      winA.timezone === winB.timezone &&
+      sameNumberArray(winA.daysOfWeek, winB.daysOfWeek))
+  return a.notBefore === b.notBefore && a.reason === b.reason && sameWin
+}
+
 /** 比较已有阶段与新输入的核心执行定义是否完全一致。 */
 export function isStageDefinitionEqual(
   existing: MissionStage,
@@ -47,40 +84,52 @@ export function isStageDefinitionEqual(
 ): boolean {
   return (
     (existing.kind ?? 'execute') === (incoming.kind ?? 'execute') &&
+    (existing.workspaceTarget ?? 'project') === (incoming.workspaceTarget ?? 'project') &&
     existing.title === incoming.title &&
     existing.description === incoming.description &&
-    existing.prompt === incoming.prompt &&
+    existing.prompt === resolveMissionStagePrompt(incoming) &&
     existing.projectPath === incoming.projectPath &&
     sameStringArray(existing.dependsOn, incoming.dependsOn ?? []) &&
-    existing.advanceOn === (incoming.advanceOn ?? 'pr_merged') &&
+    existing.allowParallelRoot === incoming.allowParallelRoot &&
+    existing.advanceOn === resolveMissionStageAdvanceOn(incoming) &&
+    sameTimeGate(existing.timeGate, incoming.timeGate) &&
     sameDeliveryOverride(existing.deliveryOverride, incoming.deliveryOverride) &&
     existing.baseRef === incoming.baseRef &&
     existing.branch === incoming.branch &&
     existing.engine === incoming.engine &&
     existing.model === incoming.model &&
-    existing.workspaceMode === incoming.workspaceMode &&
+    existing.workspaceMode === resolveMissionStageWorkspaceMode(incoming) &&
     existing.autoApplyCopy === incoming.autoApplyCopy &&
     existing.deviceId === incoming.deviceId
   )
 }
 
 function buildPendingStage(input: MissionStageInput, nowIso: string): MissionStage {
+  if (input.projectPath === undefined || input.projectPath.trim().length === 0) {
+    throw new BrokerRequestError('BAD_REQUEST', `阶段 ${input.id} 缺少已解析的 projectPath`)
+  }
+  const workspaceMode = resolveMissionStageWorkspaceMode(input)
   return {
     id: input.id,
     ...(input.kind !== undefined ? { kind: input.kind } : {}),
     title: input.title,
     ...(input.description !== undefined ? { description: input.description } : {}),
-    prompt: input.prompt,
+    prompt: resolveMissionStagePrompt(input),
+    ...(input.workspaceTarget !== undefined ? { workspaceTarget: input.workspaceTarget } : {}),
     projectPath: input.projectPath,
     dependsOn: input.dependsOn ? [...input.dependsOn] : [],
+    ...(input.allowParallelRoot !== undefined
+      ? { allowParallelRoot: input.allowParallelRoot }
+      : {}),
     status: 'pending',
-    advanceOn: input.advanceOn ?? 'pr_merged',
+    advanceOn: resolveMissionStageAdvanceOn(input),
+    ...(input.timeGate !== undefined ? { timeGate: input.timeGate } : {}),
     ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
     ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
     ...(input.branch !== undefined ? { branch: input.branch } : {}),
     ...(input.engine !== undefined ? { engine: input.engine } : {}),
     ...(input.model !== undefined ? { model: input.model } : {}),
-    ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}),
+    ...(workspaceMode !== undefined ? { workspaceMode } : {}),
     ...(input.autoApplyCopy !== undefined ? { autoApplyCopy: input.autoApplyCopy } : {}),
     ...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
     failureCount: 0,
@@ -90,11 +139,75 @@ function buildPendingStage(input: MissionStageInput, nowIso: string): MissionSta
 
 export interface PlannedMissionStagesUpdate {
   nextStages: MissionStage[]
+  nextAcceptanceCriteria?: MissionAcceptanceCriterion[]
   updatedStageIds: string[]
   addedStageIds: string[]
   removedStageIds: string[]
   unbindChatIds: string[]
   changedStagesForAuth: MissionStageInput[]
+  dagWarnings?: string[]
+}
+
+function resolveNextAcceptanceCriteria(
+  current: MissionLedger,
+  nextStages: readonly MissionStage[],
+  incomingAcceptanceCriteria?: readonly MissionAcceptanceCriterionInput[],
+): MissionAcceptanceCriterion[] | undefined {
+  if (incomingAcceptanceCriteria === undefined) {
+    const preserved = current.acceptanceCriteria
+    if (preserved !== undefined && preserved.length > 0) {
+      const rtm = validateMissionAcceptanceCriteria(preserved, nextStages)
+      if (!rtm.ok) {
+        throw new BrokerRequestError(
+          'BAD_REQUEST',
+          `${rtm.error}；请同步传入修订后的 acceptanceCriteria 重新认领`,
+        )
+      }
+    }
+    return preserved
+  }
+
+  const normalized: MissionAcceptanceCriterion[] = incomingAcceptanceCriteria.map((ac, idx) => {
+    const parsed = missionAcceptanceCriterionSchema.safeParse(ac)
+    if (!parsed.success) {
+      throw new BrokerRequestError(
+        'BAD_REQUEST',
+        `acceptanceCriteria[${idx}] 参数不合法：${parsed.error.message}`,
+      )
+    }
+    return parsed.data
+  })
+
+  if (
+    current.phase === 'paused' &&
+    current.acceptanceCriteria !== undefined &&
+    current.acceptanceCriteria.length > 0
+  ) {
+    const incomingById = new Map<string, MissionAcceptanceCriterion>()
+    for (const ac of normalized) incomingById.set(ac.id, ac)
+    for (const existingAc of current.acceptanceCriteria) {
+      if (!existingAc.mandatory) continue
+      const nextAc = incomingById.get(existingAc.id)
+      if (nextAc === undefined) {
+        throw new BrokerRequestError(
+          'CONFLICT',
+          `paused 态禁止删除已有必达验收标准（mandatory=true）：${existingAc.id}；如需变更该标准，请通过 escalate 转人工决策`,
+        )
+      }
+      if (!nextAc.mandatory) {
+        throw new BrokerRequestError(
+          'CONFLICT',
+          `paused 态禁止将已有必达验收标准（mandatory=true）降级为可选：${existingAc.id}；如需豁免该标准，请通过 escalate 转人工决策`,
+        )
+      }
+    }
+  }
+
+  const rtm = validateMissionAcceptanceCriteria(normalized, nextStages)
+  if (!rtm.ok) {
+    throw new BrokerRequestError('BAD_REQUEST', rtm.error)
+  }
+  return normalized.length > 0 ? normalized : undefined
 }
 
 /**
@@ -102,12 +215,13 @@ export interface PlannedMissionStagesUpdate {
  * 1. 仅允许在 `planning` 或 `paused` 阶段执行；
  * 2. 严禁修改或删除任何非 `pending`/`failed` 阶段（如 `running`/`pr_open`/`merged`/`completed`/`paused`/`skipped`）；
  * 3. 修改 `failed` 阶段后自动重置为 `pending` 并解绑旧失败子任务；
- * 4. 完整新拓扑必须满足阶段上限与 DAG 无环约束。
+ * 4. 完整新拓扑必须满足阶段上限、DAG 无环与 RTM 静态认领约束（`paused` 态禁止删除/降级已有 `mandatory` AC）。
  */
 export function planMissionStageUpdates(
   current: MissionLedger,
   incomingStages: readonly MissionStageInput[],
   nowIso: string,
+  incomingAcceptanceCriteria?: readonly MissionAcceptanceCriterionInput[],
 ): PlannedMissionStagesUpdate {
   if (current.phase !== 'planning' && current.phase !== 'paused') {
     throw new BrokerRequestError(
@@ -133,7 +247,24 @@ export function planMissionStageUpdates(
   }
 
   const dag = validateMissionStagesDag(
-    syncedIncoming.map(stage => ({ id: stage.id, dependsOn: stage.dependsOn ?? [] })),
+    syncedIncoming.map(stage => {
+      const workspaceMode = resolveMissionStageWorkspaceMode(stage)
+      return {
+        id: stage.id,
+        dependsOn: stage.dependsOn ?? [],
+        ...(stage.kind !== undefined ? { kind: stage.kind } : {}),
+        ...(stage.workspaceTarget !== undefined ? { workspaceTarget: stage.workspaceTarget } : {}),
+        ...(stage.projectPath !== undefined ? { projectPath: stage.projectPath } : {}),
+        ...(workspaceMode !== undefined ? { workspaceMode } : {}),
+        ...(stage.allowParallelRoot !== undefined
+          ? { allowParallelRoot: stage.allowParallelRoot }
+          : {}),
+        ...(stage.deliveryOverride !== undefined ? { deliveryOverride: stage.deliveryOverride } : {}),
+      }
+    }),
+    current.deliveryOverride !== undefined
+      ? { missionDeliveryOverride: current.deliveryOverride }
+      : undefined,
   )
   if (!dag.ok) {
     throw new BrokerRequestError('BAD_REQUEST', dag.error)
@@ -198,12 +329,20 @@ export function planMissionStageUpdates(
     }
   }
 
+  const nextAcceptanceCriteria = resolveNextAcceptanceCriteria(
+    current,
+    nextStages,
+    incomingAcceptanceCriteria,
+  )
+
   return {
     nextStages,
+    ...(nextAcceptanceCriteria !== undefined ? { nextAcceptanceCriteria } : {}),
     updatedStageIds,
     addedStageIds,
     removedStageIds,
     unbindChatIds,
     changedStagesForAuth,
+    ...(dag.warnings !== undefined && dag.warnings.length > 0 ? { dagWarnings: dag.warnings } : {}),
   }
 }

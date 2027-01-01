@@ -13,10 +13,10 @@ import { ChatOpError } from '../errors.js'
 import {
   createInitialMissionLedger,
   ensureChatDir,
-  writeChatMeta,
   writeMissionLedger,
   type ChatMeta,
 } from '../log.js'
+import { writeChatMetaAndInvalidate } from './runtimeLifecycle.js'
 import { makeInitialStages, updateStageList } from './taskSetupRunner.js'
 import type { ChatManagerOpsContext } from './types.js'
 
@@ -37,7 +37,7 @@ export async function createOrchestratorTask(
   input: TaskCreateBody,
 ): Promise<TaskCreateResponse> {
   const { ctx, emitProgress, rememberCompleted } = deps
-  const { root, now, notifyChatsChanged, listSummaryCache } = ctx
+  const { root, now, notifyChatsChanged } = ctx
 
   const mode: ChatMode = input.mode ?? defaultChatModeFor(input.engine as ChatEngine)
   if (!isChatModeFor(input.engine, mode)) {
@@ -72,6 +72,7 @@ export async function createOrchestratorTask(
     taskKind: 'orchestrator',
     projectPath: input.projectPath,
     workspace,
+    ...(input.orchestrator !== undefined ? { orchestrator: input.orchestrator } : {}),
     createdAt: stamp,
     updatedAt: stamp,
     configRev: 0,
@@ -89,7 +90,7 @@ export async function createOrchestratorTask(
     nowIso: stamp,
   })
 
-  await writeChatMeta(root, meta)
+  await writeChatMetaAndInvalidate(ctx, meta)
   await writeMissionLedger(root, chatId, ledger)
 
   let stages = makeInitialStages(false)
@@ -99,7 +100,6 @@ export async function createOrchestratorTask(
   stages = updateStageList(stages, 'agent', 'done')
   emitProgress({ opId: input.opId, chatId, phase: 'done', stages })
 
-  listSummaryCache.delete(chatId)
   notifyChatsChanged()
 
   const result: TaskCreateResponse = { chatId, workspace }

@@ -2,8 +2,6 @@ import {
   BROKER_FEATURES,
   aggregateUsageReport,
   decodeTerminalFrame,
-  effectiveProvidersOf,
-  hasEnginesV2,
   isHiddenSystemWorkspacePath,
   parseUsageQueryParams,
   peerProjectsToProjects,
@@ -11,7 +9,6 @@ import {
   sinceMsForUsageRange,
   type BrokerEvtBody,
   type BrokerEvtOp,
-  type BrokerFeature,
   type BrokerReqBody,
   type BrokerReqOp,
   type BrokerRequestFrame,
@@ -38,9 +35,6 @@ export function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_RE
   switch (op) {
     case 'task.create':
     case 'subtask.create':
-    case 'hostAgent.compress':
-    case 'hostAgent.clear':
-    case 'hostAgent.cron.runNow':
     case 'hostAgent.remote.taskCreate':
     case 'hostAgent.remote.deviceTaskCreate':
     case 'bot.rpc':
@@ -71,9 +65,6 @@ export function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_RE
     case 'git.fetch':
     case 'git.push':
       return Math.max(base, 65_000)
-    case 'hostAgent.list':
-    case 'hostAgent.get':
-    case 'hostAgent.subscribe':
     case 'hostAgent.remote.board':
     case 'bot.summaries':
       return Math.max(base, 35_000)
@@ -128,6 +119,7 @@ export class MeshPeerRouter implements PeerRouter {
   private readonly localGen = 1
   private readonly activeExecs = new Map<string, Set<string>>()
   private readonly cachedProjects = new Map<string, Project[]>()
+  private readonly unsubscribePool?: () => void
 
   constructor(options: MeshPeerRouterOptions) {
     this.selfDeviceId = options.selfDeviceId
@@ -137,6 +129,11 @@ export class MeshPeerRouter implements PeerRouter {
     this.callbacks = options.callbacks
     this.getUpdateAvailable = options.getUpdateAvailable
     this.getDeviceCustomName = options.getDeviceCustomName
+    if (typeof this.pool.addEventListener === 'function') {
+      this.unsubscribePool = this.pool.addEventListener({
+        onPeerDisconnected: deviceId => this.clearPeerExecs(deviceId),
+      })
+    }
 
     this.localSession = this.runtime.createSession({
       peerDeviceId: this.selfDeviceId,
@@ -172,16 +169,6 @@ export class MeshPeerRouter implements PeerRouter {
       return this.getSelfSummary().caps?.includes(cap) ?? false
     }
     return this.pool.hasCap(deviceId, cap)
-  }
-
-  hasFeature(deviceId: string, feature: BrokerFeature): boolean {
-    if (deviceId === this.selfDeviceId) return this.localSession.hasFeature(feature)
-    return this.pool.hasFeature(deviceId, feature)
-  }
-
-  hasEnginesV2(deviceId: string): boolean {
-    if (deviceId === this.selfDeviceId) return hasEnginesV2(this.localSession.negotiated)
-    return this.pool.hasFeature(deviceId, 'engines.v1') && this.pool.hasFeature(deviceId, 'engines.v2')
   }
 
   currentGen(deviceId: string): number | undefined {
@@ -275,6 +262,7 @@ export class MeshPeerRouter implements PeerRouter {
       await this.request(deviceId, 'exec.start', body)
     } catch (error) {
       set.delete(execId)
+      if (set.size === 0) this.activeExecs.delete(deviceId)
       throw error
     }
   }
@@ -284,7 +272,14 @@ export class MeshPeerRouter implements PeerRouter {
   }
 
   markExecExited(deviceId: string, execId: string): void {
-    this.activeExecs.get(deviceId)?.delete(execId)
+    const set = this.activeExecs.get(deviceId)
+    if (set === undefined) return
+    set.delete(execId)
+    if (set.size === 0) this.activeExecs.delete(deviceId)
+  }
+
+  clearPeerExecs(deviceId: string): void {
+    this.activeExecs.delete(deviceId)
   }
 
   sendTerminalFrame(deviceId: string, channel: number, payload: Uint8Array, gen?: number): boolean {
@@ -307,7 +302,7 @@ export class MeshPeerRouter implements PeerRouter {
     const remoteSummaries = this.pool.listSummaries()
     await Promise.all(
       remoteSummaries.map(async summary => {
-        if (summary.status === 'online' && this.pool.hasFeature(summary.deviceId, 'mesh.v1')) {
+        if (summary.status === 'online') {
           try {
             const res = await this.pool.request(summary.deviceId, 'projects.list', {}, 3_000)
             const projects = peerProjectsToProjects(summary.deviceId, res.projects).filter(
@@ -404,7 +399,7 @@ export class MeshPeerRouter implements PeerRouter {
           for (const rec of localRecords) rows.push(toRow(this.selfDeviceId, rec))
           return
         }
-        if (summary.status !== 'online' || !this.pool.hasFeature(summary.deviceId, 'mesh.v1')) {
+        if (summary.status !== 'online') {
           return
         }
         try {
@@ -423,19 +418,7 @@ export class MeshPeerRouter implements PeerRouter {
 
     const projects = await this.listProjects().catch(() => [])
     const cfg = this.runtime.deps.agentConfig?.currentConfig() ?? null
-    const providers: ProviderConfig[] =
-      cfg === null
-        ? []
-        : effectiveProvidersOf({
-            model: cfg.model ?? {
-              name: '未配置',
-              baseUrl: 'https://unused.invalid',
-              keySecret: { secretId: 'unused' },
-              defaultModels: {},
-            },
-            ...(cfg.providers !== undefined ? { providers: cfg.providers } : {}),
-            ...(cfg.engineAuth !== undefined ? { engineAuth: cfg.engineAuth } : {}),
-          })
+    const providers: ProviderConfig[] = cfg?.providers ?? []
 
     return aggregateUsageReport({
       filter: { ...filter, range },
@@ -455,6 +438,8 @@ export class MeshPeerRouter implements PeerRouter {
   }
 
   async close(): Promise<void> {
+    this.unsubscribePool?.()
+    this.activeExecs.clear()
     await this.localSession.close()
   }
 

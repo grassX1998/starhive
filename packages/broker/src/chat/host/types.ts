@@ -32,6 +32,8 @@ export interface AgentHostHandle {
   done: Promise<void>
   /** 模拟 host 物理死亡：不写 endedAt、不 expire 未决审批，直接断 socket。 */
   hardStop(): void
+  /** 优雅停机：中止新操作并等待底层引擎适配器彻底关闭（带超时上限），供信号处理调用。 */
+  shutdown(timeoutMs?: number): Promise<void>
   readonly instance: string | null
 }
 

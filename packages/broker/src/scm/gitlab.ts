@@ -43,6 +43,8 @@ export type GitLabFetchStatusInput = ScmFetchStatusInput
 export type GitLabPollStatusInput = ScmPollStatusInput
 export type GitLabAdapter = ScmProviderAdapter
 
+const MERGE_PR_TIMEOUT_MS = 30_000
+
 function mapGitLabMergeState(raw: Record<string, unknown>): {
   mergeable?: boolean
   hasConflicts?: boolean
@@ -154,6 +156,7 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         ...(reqOpts?.maxResponseBytes !== undefined
           ? { maxResponseBytes: reqOpts.maxResponseBytes }
           : {}),
+        ...(reqOpts?.timeoutMs !== undefined ? { timeoutMs: reqOpts.timeoutMs } : {}),
       })
     } catch (error) {
       throw new ScmError(
@@ -346,6 +349,8 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         should_remove_source_branch: true,
         ...(input.headSha !== undefined && input.headSha.length > 0 ? { sha: input.headSha } : {}),
       },
+      undefined,
+      { timeoutMs: MERGE_PR_TIMEOUT_MS },
     )
     if (res.status >= 200 && res.status < 300 && typeof res.json === 'object' && res.json !== null) {
       const json = res.json as Record<string, unknown>
@@ -363,6 +368,8 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     const projectId = encodeURIComponent(input.ownerRepo)
     let pr: TaskPrInfo | undefined = input.previousPr
     let resolvedSha = input.headSha
+    const fallbackHeadSha =
+      pr?.state === 'merged' ? input.previousHeadSha : (input.previousHeadSha ?? input.headSha)
     let nextEtag = input.etag
     let notModified = false
 
@@ -382,7 +389,7 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
           ownerRepo: input.ownerRepo,
           branch: input.branch,
           baseBranch: input.baseBranch,
-          ...(resolvedSha !== undefined ? { headSha: resolvedSha } : {}),
+          ...(fallbackHeadSha !== undefined ? { headSha: fallbackHeadSha } : {}),
           ...(pr !== undefined ? { pr } : {}),
           ci: summarizeChecks(fallbackPollChecks(input.previousChecks), pr?.url),
           mergedIntoBase: pr?.state === 'merged',
@@ -409,10 +416,12 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         const mapped = mapGitLabMr(chosen, input.account.host)
         pr = mapped.pr
         if (mapped.headSha !== undefined) resolvedSha = mapped.headSha
+        else if (pr.state === 'merged') resolvedSha = undefined
       } else {
         pr = undefined
       }
     } else {
+      resolvedSha = fallbackHeadSha
       checkError = extractScmApiError(mrRes, input.token)
     }
 
@@ -449,7 +458,12 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
           const p = first as Record<string, unknown>
           if (typeof p.id === 'number' && Number.isInteger(p.id)) pipelineId = p.id
           pipelineUrl = safeUrl(p.web_url)
-          if (resolvedSha === undefined && typeof p.sha === 'string' && p.sha.length > 0) {
+          if (
+            resolvedSha === undefined &&
+            pr?.state !== 'merged' &&
+            typeof p.sha === 'string' &&
+            p.sha.length > 0
+          ) {
             resolvedSha = p.sha
           }
         }

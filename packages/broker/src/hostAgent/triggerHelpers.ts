@@ -73,17 +73,14 @@ export interface TaskTriggerEngineDeps {
   onChanged?: (triggers: TaskTriggerRecord[]) => void
   /** 可选：读取本机或指定远端节点当前运行的 Broker 版本号（供 node_version 触发器 0-Token 检测）。 */
   getNodeVersion?: (nodeId?: string) => string | null
-  /** 可选：当触发器引用远端任务目标时自动登记 RemoteTaskTracker 实时追踪。 */
-  onRemoteTargetReferenced?: (target: {
-    deviceId: string
-    chatId: string
-    projectPath?: string
-    title?: string
-  }) => void
+  /** 可选：当触发器引用远端任务目标时自动登记 RemoteTaskTracker 实时追踪；终态且无活跃引用时释放。 */
+  onRemoteTargetReferenced?: (target: { deviceId: string; chatId: string; projectPath?: string; title?: string }) => void
+  onRemoteTargetReleased?: (target: { deviceId: string; chatId: string }) => void
   now?: () => Date
   tickIntervalMs?: number
   reconcileIntervalMs?: number
   maxFiresPerMinute?: number
+  transientRetryDelaysSec?: readonly number[]
   logger?: Logger
 }
 
@@ -328,10 +325,13 @@ export function detectReconciledEvent(
     if (ev === 'copy_applied' && appliedCopyAt !== undefined && appliedCopyAt !== baseline?.appliedCopyAt) return ev
     if (ev === 'archived' && archived && baseline?.archived !== true) return ev
     if (ev === 'completed' && turnState === 'idle') {
-      const seqAdvanced =
-        lastSeq !== undefined && baseline?.lastSeq !== undefined && lastSeq > baseline.lastSeq
-      const transitionedFromRunning = baseline?.turnState === 'running'
-      if (seqAdvanced || transitionedFromRunning) return ev
+      const hasBgOrDecision =
+        (asNum(detail.runningSubagents) ?? 0) > 0 || (asNum(detail.runningBgTasks) ?? 0) > 0 || detail.hasPendingDecision === true ||
+        (Array.isArray(detail.pendingQuestions) && detail.pendingQuestions.length > 0) || (Array.isArray(detail.pendingApprovals) && detail.pendingApprovals.length > 0)
+      if (!hasBgOrDecision) {
+        const seqAdvanced = lastSeq !== undefined && baseline?.lastSeq !== undefined && lastSeq > baseline.lastSeq
+        if (seqAdvanced || baseline?.turnState === 'running') return ev
+      }
     }
   }
   return null

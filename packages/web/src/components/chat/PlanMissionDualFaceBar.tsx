@@ -1,17 +1,26 @@
-import type { ChatSummary, MissionGetResponse, MissionPhase } from '@starhive/protocol'
-import type { ReactNode } from 'react'
+import {
+  isMissionTaskLike,
+  resolveDefaultPlanMissionFace,
+  type ChatSummary,
+  type MissionGetResponse,
+  type MissionPhase,
+  type PlanMissionFace,
+} from '@starhive/protocol'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { Icon } from '../../icons'
 import { missionPhaseLabel } from './missionBoardHelpers'
 import styles from './PlanMissionDualFaceBar.module.css'
 
-export type PlanMissionFace = 'plan' | 'mission'
+export type { PlanMissionFace }
 
 export interface ResolvedPlanMissionPair {
   paired: boolean
   planChat?: ChatSummary
+  planDeviceId?: string
   missionChat?: ChatSummary
   missionChatId?: string
+  missionDeviceId?: string
   isMissionArchived: boolean
 }
 
@@ -20,12 +29,16 @@ function collectAllChats(
   knownChats?: readonly ChatSummary[],
   allProjectChats?: Record<string, ChatSummary[]>,
   allDeviceChats?: Record<string, ChatSummary[]>,
-): ChatSummary[] {
+): { pool: ChatSummary[]; deviceIdByChatId: Map<string, string> } {
   const byId = new Map<string, ChatSummary>()
-  const add = (list: readonly ChatSummary[] | undefined): void => {
+  const deviceIdByChatId = new Map<string, string>()
+  const add = (list: readonly ChatSummary[] | undefined, devId?: string): void => {
     if (list === undefined) return
     for (const c of list) {
       if (!byId.has(c.chatId)) byId.set(c.chatId, c)
+      if (devId !== undefined && !deviceIdByChatId.has(c.chatId)) {
+        deviceIdByChatId.set(c.chatId, devId)
+      }
     }
   }
   add(chats)
@@ -34,9 +47,9 @@ function collectAllChats(
     for (const list of Object.values(allProjectChats)) add(list)
   }
   if (allDeviceChats !== undefined) {
-    for (const list of Object.values(allDeviceChats)) add(list)
+    for (const [devId, list] of Object.entries(allDeviceChats)) add(list, devId)
   }
-  return [...byId.values()]
+  return { pool: [...byId.values()], deviceIdByChatId }
 }
 
 /**
@@ -52,12 +65,14 @@ export function resolvePlanMissionPair(params: {
   loaded: boolean
 }): ResolvedPlanMissionPair {
   const { active, chats, knownChats, allProjectChats, allDeviceChats, activeChatIds, loaded } = params
-  const pool = collectAllChats(chats, knownChats, allProjectChats, allDeviceChats)
+  const { pool, deviceIdByChatId } = collectAllChats(chats, knownChats, allProjectChats, allDeviceChats)
 
   // Case 1: 当前选中 Plan Task，持有 managedMissionId
   if (active.managedMissionId !== undefined) {
     const missionId = active.managedMissionId
     const foundMission = pool.find(c => c.chatId === missionId)
+    const planDeviceId = deviceIdByChatId.get(active.chatId)
+    const missionDeviceId = deviceIdByChatId.get(missionId)
     const isArchived =
       foundMission?.archived === true ||
       (foundMission === undefined && loaded && !activeChatIds.has(missionId))
@@ -65,32 +80,42 @@ export function resolvePlanMissionPair(params: {
       return {
         paired: false,
         planChat: active,
+        ...(planDeviceId !== undefined ? { planDeviceId } : {}),
         ...(foundMission !== undefined ? { missionChat: foundMission } : {}),
         missionChatId: missionId,
+        ...(missionDeviceId !== undefined ? { missionDeviceId } : {}),
         isMissionArchived: true,
       }
     }
     return {
       paired: true,
       planChat: active,
+      ...(planDeviceId !== undefined ? { planDeviceId } : {}),
       ...(foundMission !== undefined ? { missionChat: foundMission } : {}),
       missionChatId: missionId,
+      ...(missionDeviceId !== undefined ? { missionDeviceId } : {}),
       isMissionArchived: false,
     }
   }
 
-  // Case 2: 当前选中 Mission，反查仍活跃的来源 Plan Task
-  const isMission = active.taskKind === 'orchestrator' || active.missionProgress !== undefined
+  // Case 2: 当前选中 Mission，反查仍活跃的来源 Plan Task（支持 managedMissionId 与 ownerPlanChatId 双向匹配）
+  const isMission = isMissionTaskLike(active)
   if (isMission) {
-    const ownerPlan = pool.find(
-      c => c.archived !== true && c.managedMissionId === active.chatId,
-    )
+    const ownerPlan =
+      (active.ownerPlanChatId !== undefined
+        ? pool.find(c => c.archived !== true && c.chatId === active.ownerPlanChatId)
+        : undefined) ??
+      pool.find(c => c.archived !== true && c.managedMissionId === active.chatId)
     if (ownerPlan !== undefined) {
+      const planDeviceId = deviceIdByChatId.get(ownerPlan.chatId)
+      const missionDeviceId = deviceIdByChatId.get(active.chatId)
       return {
         paired: true,
         planChat: ownerPlan,
+        ...(planDeviceId !== undefined ? { planDeviceId } : {}),
         missionChat: active,
         missionChatId: active.chatId,
+        ...(missionDeviceId !== undefined ? { missionDeviceId } : {}),
         isMissionArchived: false,
       }
     }
@@ -105,10 +130,31 @@ export interface DualFaceComputed {
   effectivePlanChat: ChatSummary
   effectiveMissionChat: ChatSummary
   effectiveMissionChatId: string
+  effectiveMissionDeviceId?: string
   renderMissionFace: boolean
   missionPhase?: MissionPhase
   doneStages: number
   totalStages: number
+}
+
+/** 基于 Protocol `resolveDefaultPlanMissionFace` 计算 ChatColumn 打开复合卡时的智能默认落面。 */
+export function resolveChatColumnDefaultFace(params: {
+  active: ChatSummary
+  pair: ResolvedPlanMissionPair
+  liveMissionData: MissionGetResponse | null
+}): PlanMissionFace {
+  const { active, pair, liveMissionData } = params
+  if (!pair.paired) {
+    return isMissionTaskLike(active) ? 'mission' : 'plan'
+  }
+  const planChat = pair.planChat ?? active
+  const progress =
+    liveMissionData?.progress ?? pair.missionChat?.missionProgress ?? active.missionProgress
+  return resolveDefaultPlanMissionFace({
+    planPendingApprovals: planChat.pendingApprovals,
+    missionPhase: liveMissionData?.ledger.phase ?? progress?.phase,
+    failedStages: progress?.failedStages,
+  })
 }
 
 export function computeDualFaceState(params: {
@@ -121,9 +167,10 @@ export function computeDualFaceState(params: {
   loaded: boolean
   dualFace: PlanMissionFace
   liveMissionData: MissionGetResponse | null
+  precomputedPair?: ResolvedPlanMissionPair
 }): DualFaceComputed {
-  const { active, dualFace, liveMissionData } = params
-  const pair = resolvePlanMissionPair(params)
+  const { active, dualFace, liveMissionData, precomputedPair } = params
+  const pair = precomputedPair ?? resolvePlanMissionPair(params)
   const contextBarChat = pair.paired && pair.planChat !== undefined ? pair.planChat : active
   const effectivePlanChat = contextBarChat
   const effectiveMissionChat = pair.paired && pair.missionChat !== undefined ? pair.missionChat : active
@@ -152,11 +199,91 @@ export function computeDualFaceState(params: {
     effectivePlanChat,
     effectiveMissionChat,
     effectiveMissionChatId,
+    ...(pair.missionDeviceId !== undefined ? { effectiveMissionDeviceId: pair.missionDeviceId } : {}),
     renderMissionFace,
     ...(missionPhase !== undefined ? { missionPhase } : {}),
     doneStages,
     totalStages,
   }
+}
+
+/** ChatColumn 复合 Plan↔Mission 智能默认落面与手动 Tab 切换状态机 Hook。 */
+export function usePlanMissionDualFace(params: {
+  activeChatId: string | null
+  active: ChatSummary | undefined
+  chats: readonly ChatSummary[]
+  knownChats?: readonly ChatSummary[]
+  allProjectChats?: Record<string, ChatSummary[]>
+  allDeviceChats?: Record<string, ChatSummary[]>
+  activeChatIds: ReadonlySet<string>
+  loaded: boolean
+}): {
+  dualFace: PlanMissionFace
+  setManualDualFace: (next: PlanMissionFace) => void
+  setLiveMissionData: (data: MissionGetResponse | null) => void
+  computed: DualFaceComputed | null
+} {
+  const { activeChatId, active, chats, knownChats, allProjectChats, allDeviceChats, activeChatIds, loaded } = params
+  const [manualFace, setManualFace] = useState<{ chatId: string; face: PlanMissionFace } | null>(null)
+  const [liveMissionData, setLiveMissionData] = useState<MissionGetResponse | null>(null)
+  const prevActiveChatId = useRef<string | null>(activeChatId)
+
+  const resolvedPair = useMemo(
+    () =>
+      active !== undefined
+        ? resolvePlanMissionPair({
+            active,
+            chats,
+            ...(knownChats !== undefined ? { knownChats } : {}),
+            ...(allProjectChats !== undefined ? { allProjectChats } : {}),
+            ...(allDeviceChats !== undefined ? { allDeviceChats } : {}),
+            activeChatIds,
+            loaded,
+          })
+        : null,
+    [active, activeChatIds, allDeviceChats, allProjectChats, chats, knownChats, loaded],
+  )
+
+  const setManualDualFace = useCallback(
+    (next: PlanMissionFace) => {
+      if (activeChatId !== null) setManualFace({ chatId: activeChatId, face: next })
+    },
+    [activeChatId],
+  )
+
+  useEffect(() => {
+    if (prevActiveChatId.current !== activeChatId) {
+      prevActiveChatId.current = activeChatId
+      setLiveMissionData(null)
+    }
+  }, [activeChatId])
+
+  const defaultFace: PlanMissionFace =
+    active !== undefined && resolvedPair !== null
+      ? resolveChatColumnDefaultFace({ active, pair: resolvedPair, liveMissionData })
+      : 'plan'
+  const dualFace: PlanMissionFace =
+    manualFace !== null && activeChatId !== null && manualFace.chatId === activeChatId
+      ? manualFace.face
+      : defaultFace
+
+  const computed =
+    active !== undefined && resolvedPair !== null
+      ? computeDualFaceState({
+          active,
+          chats,
+          ...(knownChats !== undefined ? { knownChats } : {}),
+          ...(allProjectChats !== undefined ? { allProjectChats } : {}),
+          ...(allDeviceChats !== undefined ? { allDeviceChats } : {}),
+          activeChatIds,
+          loaded,
+          dualFace,
+          liveMissionData,
+          precomputedPair: resolvedPair,
+        })
+      : null
+
+  return { dualFace, setManualDualFace, setLiveMissionData, computed }
 }
 
 export interface PlanMissionDualFaceBarProps {

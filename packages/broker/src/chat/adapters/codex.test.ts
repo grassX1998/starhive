@@ -6,10 +6,15 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { ChatApprovalDecision, ChatAttachment, ChatMode } from '@starhive/protocol'
 
+import { findLingeringPidsUnderDir } from '../../test-helpers.js'
 import type { AdapterEvent, EngineAdapter, EngineRuntime } from '../contracts.js'
 import { createCodexAdapter } from './codex.js'
 import { CodexInteractionStore } from './codex/interactions.js'
+import { handleCodexNotification, type CodexActiveToolRecord, type CodexNotificationHost } from './codex/notifications.js'
+import { buildUserInput } from './codex/protocol.js'
+import { editCodexQueue, type CodexSessionOpsHost } from './codex/sessionOps.js'
 import { CodexSubagentUsageTracker } from './codex/subagents.js'
+import { AdapterPendingQueue } from './shared/pendingQueue.js'
 
 /**
  * 用 fake node 脚本模拟 Codex 0.162.1 `app-server` 的行分隔 JSON-RPC：
@@ -476,6 +481,28 @@ rl.on('line', function (line) {
       complete(turnId)
       return
     }
+    if (text.indexOf('leak-events') >= 0) {
+      send({ method: 'item/reasoning/summaryTextDelta', params: { threadId, turnId, itemId: 'rs-leak', delta: 'think ' + secret } })
+      send({ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId: 'msg-leak', delta: 'delta ' + secret } })
+      send({ method: 'turn/plan/updated', params: { threadId, turnId, plan: [{ step: 'step ' + secret, status: 'inProgress' }] } })
+      send({
+        method: 'item/completed',
+        params: {
+          threadId,
+          turnId,
+          item: {
+            type: 'fileChange',
+            id: 'fc-leak',
+            status: 'completed',
+            changes: [{ path: 'src/a.ts', diff: '@@ -1 +1 @@\n+' + secret + '\n' }],
+          },
+        },
+      })
+      send({ method: 'thread/name/updated', params: { threadId, threadName: 'title ' + secret } })
+      send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'agentMessage', id: 'msg-leak', text: 'final ' + secret } } })
+      complete(turnId)
+      return
+    }
     if (text.indexOf('rich-stream') >= 0) {
       send({ method: 'item/started', params: { threadId, turnId, item: { type: 'commandExecution', id: 'cmd-rich', command: 'pnpm test', commandActions: [], cwd: '/tmp/work', status: 'inProgress' } } })
       send({ method: 'item/commandExecution/outputDelta', params: { threadId, turnId, itemId: 'cmd-rich', delta: 'line1 ' + secret + '\n' } })
@@ -559,14 +586,21 @@ function runtimeFor(context: FakeContext): EngineRuntime {
   }
 }
 
+function createTrackedCodexAdapter(
+  options?: Parameters<typeof createCodexAdapter>[0],
+): EngineAdapter {
+  const adapter = createCodexAdapter(options)
+  adapters.push(adapter)
+  return adapter
+}
+
 async function startAdapter(
   context: FakeContext,
   mode: ChatMode,
   resumeId?: string,
   options?: Parameters<typeof createCodexAdapter>[0],
 ): Promise<EngineAdapter> {
-  const adapter = createCodexAdapter(options)
-  adapters.push(adapter)
+  const adapter = createTrackedCodexAdapter(options)
   await adapter.start({
     chatId: CHAT_ID,
     cwd: context.cwd,
@@ -615,9 +649,12 @@ afterEach(async () => {
   for (const adapter of adapters.splice(0)) {
     await adapter.close().catch(() => undefined)
   }
+  const lingering: number[] = []
   for (const dir of dirs.splice(0)) {
+    lingering.push(...findLingeringPidsUnderDir(dir))
     await rm(dir, { recursive: true, force: true })
   }
+  expect(lingering).toEqual([])
 })
 
 describe('codex 引擎适配器', () => {
@@ -1521,40 +1558,37 @@ describe('codex 引擎适配器', () => {
 
   it('start() 前置异步阶段被 close() 中止时，绝不继续 spawn 孤儿子进程', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'starhive-codex-preclose-'))
+    dirs.push(dir)
     const marker = join(dir, 'spawned.txt')
     const fakeBin = join(dir, 'fake-codex.sh')
     await writeFile(fakeBin, `#!/bin/sh\necho spawned > "${marker}"\nsleep 30\n`, 'utf8')
     await chmod(fakeBin, 0o755)
-    try {
-      const adapter = createCodexAdapter()
-      const controller = new AbortController()
-      const startPromise = adapter.start({
-        chatId: 'codex-preclose',
-        cwd: dir,
-        mode: 'full-access',
-        runtime: {
-          engine: 'codex',
-          version: '0.162.1',
-          binPath: fakeBin,
-          configDir: dir,
-          configRev: 1,
-          model: 'gpt-5',
-          env: {},
-        },
-        signal: controller.signal,
-      })
-      await adapter.close()
-      await expect(startPromise).rejects.toThrow(/closed|aborted/i)
-      await new Promise(resolve => setTimeout(resolve, 60))
-      await expect(readFile(marker, 'utf8')).rejects.toThrow()
-    } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
+    const adapter = createTrackedCodexAdapter()
+    const controller = new AbortController()
+    const startPromise = adapter.start({
+      chatId: 'codex-preclose',
+      cwd: dir,
+      mode: 'full-access',
+      runtime: {
+        engine: 'codex',
+        version: '0.162.1',
+        binPath: fakeBin,
+        configDir: dir,
+        configRev: 1,
+        model: 'gpt-5',
+        env: {},
+      },
+      signal: controller.signal,
+    })
+    await adapter.close()
+    await expect(startPromise).rejects.toThrow(/closed|aborted/i)
+    await new Promise(resolve => setTimeout(resolve, 60))
+    await expect(readFile(marker, 'utf8')).rejects.toThrow()
   })
 
   it('STARHIVE_TASK_MODE 下向 thread/start 注入 developerInstructions（非 PR 交付模式不注入）', async () => {
     const context = await newFakeContext()
-    const adapter = createCodexAdapter()
+    const adapter = createTrackedCodexAdapter()
     const controller = new AbortController()
     await adapter.start({
       chatId: 'codex-task-brief',
@@ -1583,5 +1617,206 @@ describe('codex 引擎适配器', () => {
       developerInstructions: '## Starhive Task 交付\n确认后执行 starhive-task push',
     })
     await adapter.close()
+  })
+
+  it('reasoning_delta/text_delta/assistant_message/file_diff/todo/title 均经 redactionGuard 脱敏无旁路泄漏', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access', undefined, {
+      titleFallbackDelayMs: 60_000,
+    })
+    const cursor = eventCursor(adapter)
+
+    await adapter.send({ text: 'leak-events' })
+    const events = await cursor.until('turn_finished')
+
+    expect(JSON.stringify(events)).not.toContain(SECRET)
+    expect(events.find(e => e.type === 'reasoning_delta')).toMatchObject({ text: 'think [REDACTED]' })
+    expect(events.find(e => e.type === 'text_delta')).toMatchObject({ text: 'delta [REDACTED]' })
+    expect(events.find(e => e.type === 'assistant_message')).toMatchObject({ text: 'final [REDACTED]' })
+    expect(events.find(e => e.type === 'file_diff')).toMatchObject({
+      path: 'src/a.ts',
+      patch: '@@ -1 +1 @@\n+[REDACTED]\n',
+    })
+    expect(events.find(e => e.type === 'todo')).toMatchObject({
+      items: [{ text: 'step [REDACTED]', status: 'in_progress' }],
+    })
+    expect(events.find(e => e.type === 'title')).toEqual({ type: 'title', title: 'title [REDACTED]' })
+  })
+
+  it('editCodexQueue(steer) 拒绝 shell/command、标记 sending（失败恢复 queued），且 peekQueued 跳过 sending 项', async () => {
+    const pendingQueue = new AdapterPendingQueue({ engineLabel: 'codex', previewLimit: 500 })
+    const queueSnapshots: Array<Array<{ clientMessageId: string; state: string }>> = []
+    const emitted: AdapterEvent[] = []
+    let steerResolver: (() => void) | null = null
+    let steerRejecter: ((err: Error) => void) | null = null
+
+    const host = {
+      isClosed: () => false,
+      isExitEmitted: () => false,
+      getThreadId: () => 'thr-steer',
+      getActiveTurnId: () => 'turn-active',
+      setInterruptingForSend: () => undefined,
+      request: () =>
+        new Promise<unknown>((resolve, reject) => {
+          steerResolver = () => resolve({})
+          steerRejecter = reject
+        }),
+      emitEvent: (ev: AdapterEvent) => emitted.push(ev),
+      emitQueue: () =>
+        queueSnapshots.push(
+          pendingQueue.toProtocolItems().map(i => ({ clientMessageId: i.clientMessageId, state: i.state })),
+        ),
+      catalogManager: { skillMap: new Map() },
+      pendingQueue,
+    } as unknown as CodexSessionOpsHost
+
+    // 1) 拒绝 shell / command 消息 steer
+    pendingQueue.enqueue({ text: '', shell: { command: 'ls' }, clientMessageId: 'cm-shell', delivery: 'queue' })
+    pendingQueue.enqueue({ text: '', command: { name: 'review' }, clientMessageId: 'cm-cmd', delivery: 'queue' })
+    await expect(editCodexQueue(host, { op: 'steer', clientMessageId: 'cm-shell', version: 1 })).rejects.toThrow(/shell or command/)
+    await expect(editCodexQueue(host, { op: 'steer', clientMessageId: 'cm-cmd', version: 1 })).rejects.toThrow(/shell or command/)
+    pendingQueue.cancel('cm-shell')
+    pendingQueue.cancel('cm-cmd')
+
+    // 2) 普通消息 steer：先标 sending，期间 peekQueued 跳过 sending 项；失败后 restoreQueued
+    pendingQueue.enqueue({ text: 'first-steer', clientMessageId: 'cm-1', delivery: 'queue' })
+    pendingQueue.enqueue({ text: 'second-queued', clientMessageId: 'cm-2', delivery: 'queue' })
+    const failPromise = editCodexQueue(host, { op: 'steer', clientMessageId: 'cm-1', version: 1 })
+    expect(queueSnapshots.at(-1)).toEqual([
+      { clientMessageId: 'cm-1', state: 'sending' },
+      { clientMessageId: 'cm-2', state: 'queued' },
+    ])
+    // drainNextQueued 使用 peekQueued()，跳过 sending 的 cm-1
+    expect(pendingQueue.peekQueued()?.clientMessageId).toBe('cm-2')
+
+    steerRejecter!(new Error('steer failed'))
+    await expect(failPromise).rejects.toThrow(/steer failed/)
+    expect(queueSnapshots.at(-1)).toEqual([
+      { clientMessageId: 'cm-1', state: 'queued' },
+      { clientMessageId: 'cm-2', state: 'queued' },
+    ])
+
+    // 3) 重试 steer 成功：移除队列项并发 user_message_delivered
+    const okPromise = editCodexQueue(host, { op: 'steer', clientMessageId: 'cm-1', version: 1 })
+    steerResolver!()
+    await okPromise
+    expect(pendingQueue.toProtocolItems().map(i => i.clientMessageId)).toEqual(['cm-2'])
+    expect(emitted).toContainEqual({ type: 'user_message_delivered', clientMessageId: 'cm-1' })
+  })
+
+  it('buildUserInput：图片走 localImage，通用附件结构化注入文本且不进入 localImage', () => {
+    const attachments: ChatAttachment[] = [
+      { kind: 'image', path: '/tmp/pic.png', mimeType: 'image/png' },
+      { kind: 'file', path: '/w/src/app.ts', text: 'export {}' },
+      {
+        kind: 'attachment',
+        path: '/home/u/.cache/starhive/chat-attachments/s1/data.csv',
+        name: 'data.csv',
+        mimeType: 'text/csv',
+        sizeBytes: 4096,
+      },
+    ]
+    const items = buildUserInput('请核对', attachments) as Array<Record<string, unknown>>
+    expect(items).toHaveLength(2)
+    expect(items[0]).toEqual({ type: 'localImage', path: '/tmp/pic.png' })
+    expect(items[1]).toMatchObject({ type: 'text' })
+    const text = String(items[1]?.text ?? '')
+    expect(text).toContain('请核对')
+    expect(text).toContain('- /w/src/app.ts')
+    expect(text).toContain(
+      '附加的用户上传文件（已落盘，可直接读取或使用工具处理）：\n' +
+        '- data.csv | text/csv | 4 KiB | /home/u/.cache/starhive/chat-attachments/s1/data.csv',
+    )
+    expect(text).not.toContain('/tmp/pic.png')
+
+    const onlyGeneric = buildUserInput('', [attachments[2]!]) as Array<Record<string, unknown>>
+    expect(onlyGeneric).toEqual([
+      {
+        type: 'text',
+        text:
+          '附加的用户上传文件（已落盘，可直接读取或使用工具处理）：\n' +
+          '- data.csv | text/csv | 4 KiB | /home/u/.cache/starhive/chat-attachments/s1/data.csv',
+      },
+    ])
+  })
+
+  it('handleCodexTurnCompleted 收口丢了 item/completed 的主线程普通工具，不触碰子代理卡片（T7）', () => {
+    const emitted: AdapterEvent[] = []
+    const activeTools = new Map<string, CodexActiveToolRecord>()
+    let activeTurnId: string | undefined = 'turn-codex-1'
+    const host = {
+      subagents: {
+        trackCollabItem: () => undefined,
+        trackSubagentActivity: () => undefined,
+        trackRunningCollabCard: (ev: AdapterEvent) => ev,
+        hasKnownChildren: () => false,
+        reconcileAll: () => undefined,
+      },
+      interactions: { onServerRequestResolved: () => undefined },
+      titles: { handleNotification: () => false, scheduleFallbackIfNeeded: () => undefined },
+      pendingQueue: { isEmpty: () => true },
+      itemStartedAt: new Map<string, number>(),
+      activeTools,
+      toolOutputCursors: new Map<string, number>(),
+      finishedTurnIds: new Set<string>(),
+      getThreadId: () => 'thr-main',
+      getModel: () => 'gpt-5',
+      getFirstUserPrompt: () => 'hi',
+      getActiveTurnId: () => activeTurnId,
+      setActiveTurnId: (id: string | undefined) => { activeTurnId = id },
+      isClosed: () => false,
+      isExitEmitted: () => false,
+      getInterruptingForSend: () => false,
+      setInterruptingForSend: () => undefined,
+      getAutoDrainPaused: () => false,
+      setAutoDrainPaused: () => undefined,
+      getFinalAssistantText: () => 'ok',
+      setFinalAssistantText: () => undefined,
+      getDeltaText: () => '',
+      appendDeltaText: () => undefined,
+      resetDeltaText: () => undefined,
+      getLastError: () => undefined,
+      setLastError: () => undefined,
+      getCommittedTotalUsage: () => null,
+      setCommittedTotalUsage: () => undefined,
+      getPendingTurnUsage: () => null,
+      setPendingTurnUsage: () => undefined,
+      resetTurnCompaction: () => undefined,
+      markTurnStarted: () => undefined,
+      pushReasoningDelta: () => undefined,
+      flushReasoning: () => undefined,
+      emitCompactionStarted: () => undefined,
+      emitCompactionCompleted: () => undefined,
+      drainNextQueued: async () => undefined,
+      emitEvent: (ev: AdapterEvent) => emitted.push(ev),
+      redact: (t: string) => t,
+    } as unknown as CodexNotificationHost
+
+    handleCodexNotification(host, 'item/started', {
+      threadId: 'thr-main',
+      turnId: 'turn-codex-1',
+      item: { id: 'cmd_lost', type: 'commandExecution', command: 'echo hi', status: 'inProgress' },
+    })
+    handleCodexNotification(host, 'item/started', {
+      threadId: 'thr-main',
+      turnId: 'turn-codex-1',
+      item: { id: 'collab_1', type: 'collabAgentToolCall', tool: 'spawnAgent', status: 'inProgress' },
+    })
+    expect(activeTools.has('cmd_lost')).toBe(true)
+    expect(activeTools.has('collab_1')).toBe(false)
+
+    handleCodexNotification(host, 'turn/completed', {
+      threadId: 'thr-main',
+      turn: { id: 'turn-codex-1', status: 'completed' },
+    })
+
+    expect(activeTools.size).toBe(0)
+    expect(emitted).toContainEqual(expect.objectContaining({
+      type: 'tool_call',
+      id: 'cmd_lost',
+      status: 'failed',
+      output: '本轮已结束，未收到工具完成回执',
+    }))
+    expect(emitted.some(e => e.type === 'tool_call' && e.id === 'collab_1' && e.status === 'failed')).toBe(false)
   })
 })

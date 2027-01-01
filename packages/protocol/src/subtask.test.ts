@@ -5,7 +5,6 @@ import {
   STARHIVE_CROSS_TASK_SKILL_ID,
   SYSTEM_SKILLS,
   chatSummarySchema,
-  hasSubtasksV1,
   isSubtaskSummary,
   isSubtasksV1OnlyOp,
   renderSystemSkillBrief,
@@ -22,7 +21,7 @@ import {
 function makeBaseTaskSummary(): ChatSummary {
   return {
     chatId: 'parent000001',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/wt/starhive/t-parent',
     mode: 'default',
     title: '父任务',
@@ -54,10 +53,7 @@ function makeBaseTaskSummary(): ChatSummary {
 }
 
 describe('subtasks.v1 protocol', () => {
-  it('feature negotiation requires chat.v3 + tasks.v1 + subtasks.v1', () => {
-    expect(hasSubtasksV1(['subtasks.v1'])).toBe(false)
-    expect(hasSubtasksV1(['tasks.v1', 'subtasks.v1'])).toBe(false)
-    expect(hasSubtasksV1(['chat.v3', 'tasks.v1', 'subtasks.v1'])).toBe(true)
+  it('classifies subtasks.v1 ops', () => {
     expect(isSubtasksV1OnlyOp('subtask.create')).toBe(true)
     expect(isSubtasksV1OnlyOp('subtask.interrupt')).toBe(true)
     expect(isSubtasksV1OnlyOp('subtask.archive')).toBe(true)
@@ -192,7 +188,7 @@ describe('subtasks.v1 protocol', () => {
     expect(skill!.body).toContain('archive_subtask')
     expect(skill!.body).toContain('starhive-tasks')
     expect(skill!.body).toContain('$STARHIVE_SUBTASK_PARENT')
-    expect(renderSystemSkillBrief(skill!, 'claude')).toBe('')
+    expect(renderSystemSkillBrief(skill!, 'codex')).toBe('')
     expect(renderSystemSkillBrief(skill!, 'agy')).toBe('')
   })
 

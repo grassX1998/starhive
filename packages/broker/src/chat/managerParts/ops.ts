@@ -46,12 +46,14 @@ import {
 } from '../wire.js'
 import { createChatLifecycleOps } from './chatLifecycleOps.js'
 import { handleMuteStallOp, handleRestartEngineOp } from './hostRuntimeDelivery.js'
+import { invalidateSummaryAndNotify } from './runtimeLifecycle.js'
 import { createSubtaskOpHandlers, type SubtaskOpHandlers } from './subtasks.js'
 import { archiveTaskInternal } from './taskArchive.js'
 import { createTaskOpHandlers } from './tasks.js'
 import { handleTaskExecuteStagingDraftsOp } from './taskGovernance.js'
 import { handleTaskSetIntentOp, handleTaskSetRecyclePolicyOp } from './taskIntentOps.js'
 import { handleTaskPromoteWorkspaceOp } from './taskPromoteOps.js'
+import { handleTaskRespondPromotionOp } from './taskPromotionResponseOp.js'
 import { handleTaskReopenOp } from './taskReopenOps.js'
 import { createTaskWorkspaceOpHandlers } from './taskWorkspaceOps.js'
 import type { ChatManagerOpsContext, ChatRuntime } from './types.js'
@@ -93,7 +95,7 @@ export function createChatOpDispatcher(
   ctx: ChatManagerOpsContext,
   subtaskHandlersInput?: SubtaskOpHandlers,
 ): ChatOpDispatcherResult {
-  const { root, launcher, notifyChatsChanged, runtimes, listSummaryCache } = ctx
+  const { root, launcher, notifyChatsChanged, runtimes } = ctx
 
   async function ensureHostWithCap(
     chatId: string,
@@ -191,6 +193,12 @@ export function createChatOpDispatcher(
   async function handleSend(body: unknown): Promise<Record<string, never>> {
     if (isRecord(body) && typeof body.chatId === 'string') {
       const meta = await ctx.requireMeta(body.chatId).catch(() => null)
+      if (meta?.taskKind === 'orchestrator') {
+        throw new ChatOpError(
+          'CONFLICT',
+          'Mission 编排会话不支持直接发送对话指令，请在推进图控制或来源 Plan / 阶段子任务中操作',
+        )
+      }
       if (
         meta?.kind === 'task' &&
         meta.workspace?.mode === 'inplace' &&
@@ -335,10 +343,10 @@ export function createChatOpDispatcher(
     if (meta.engine === 'agy') {
       await assertAgyChildOwnedByChat(meta, parsed.data.childRef)
     }
-    const runtime = ctx.runtimeFor(meta.chatId)
+    const runtime = runtimes.get(meta.chatId)
     // agy 子会话历史直接落盘在 ~/.gemini/antigravity-cli/brain/<childRef>/：
     // 已关闭对话或未拉起 host 时直接只读读取，避免被「对话已关闭」拒绝或无谓拉起进程。
-    if (meta.engine === 'agy' && (meta.closedAt !== undefined || !runtime.connected)) {
+    if (meta.engine === 'agy' && (meta.closedAt !== undefined || runtime?.connected !== true)) {
       const result = await readAgyChildHistory({
         childRef: parsed.data.childRef,
         ...(parsed.data.cursor !== undefined ? { cursor: parsed.data.cursor } : {}),
@@ -375,12 +383,14 @@ export function createChatOpDispatcher(
     const meta = await ctx.requireMeta(parsed.data.chatId)
     assertNotReadOnlySubtask(meta)
     if (meta.closedAt !== undefined) return { stopped: false }
-    const runtime = ctx.runtimeFor(meta.chatId)
-    if (!runtime.connected) {
+    let runtime = runtimes.get(meta.chatId)
+    if (runtime?.connected !== true) {
       const alive = await launcher.isAlive(meta.chatId).catch(() => false)
       if (!alive) return { stopped: false }
       await ctx.ensureHost(meta.chatId)
+      runtime = runtimes.get(meta.chatId)
     }
+    if (runtime === undefined) return { stopped: false }
     if (!runtime.hostCaps.includes(HOST_CAP_STOP_TASK)) {
       throw new ChatOpError('PROTOCOL_UNSUPPORTED', '对话服务版本过旧，不支持手动停止后台任务')
     }
@@ -388,10 +398,7 @@ export function createChatOpDispatcher(
       ...parsed.data,
       clientProto: 3,
     })) as ChatStopTaskResponse
-    if (result.stopped) {
-      listSummaryCache.delete(meta.chatId)
-      notifyChatsChanged()
-    }
+    if (result.stopped) invalidateSummaryAndNotify(ctx, meta.chatId)
     return result
   }
 
@@ -399,26 +406,10 @@ export function createChatOpDispatcher(
     if (!isRecord(body) || typeof body.chatId !== 'string') {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.approve body')
     }
-    await ctx.requireMeta(body.chatId)
-    const runtime = ctx.runtimeFor(body.chatId)
-    if (!runtime.connected) {
-      const alive = await launcher.isAlive(body.chatId).catch(() => false)
-      if (!alive) {
-        await ctx.recoverAfterHostDeath(runtime).catch(() => undefined)
-        throw new ChatOpError('APPROVAL_STALE', '审批已失效或已被处理')
-      }
-      await ctx.ensureServer(runtime)
-      await ctx.waitForConnection(runtime)
-    }
+    const runtime = await connectLiveApprovalHost(body.chatId)
+    if (runtime === null) throw new ChatOpError('APPROVAL_STALE', '审批已失效或已被处理')
     const forward: Record<string, unknown> = { chatId: body.chatId, clientProto: 3 }
-    for (const key of [
-      'requestId',
-      'decision',
-      'proposalId',
-      'message',
-      'edited',
-      'nextMode',
-    ]) {
+    for (const key of ['requestId', 'decision', 'proposalId', 'message', 'edited', 'nextMode']) {
       if (key in body) forward[key] = body[key]
     }
     await ctx.requestHost(runtime, 'approve', forward)
@@ -426,7 +417,8 @@ export function createChatOpDispatcher(
   }
 
   async function connectLiveApprovalHost(chatId: string): Promise<ChatRuntime | null> {
-    await ctx.requireMeta(chatId)
+    const meta = await ctx.requireMeta(chatId)
+    if (meta.closedAt !== undefined || meta.archived === true) return null
     const runtime = ctx.runtimeFor(chatId)
     if (!runtime.connected) {
       const alive = await launcher.isAlive(chatId).catch(() => false)
@@ -606,9 +598,18 @@ export function createChatOpDispatcher(
     'task.cancelSetup': body => taskHandlers.handleTaskCancelSetup(body),
     'task.archive': body => taskHandlers.handleTaskArchive(body),
     'task.reopen': body => handleTaskReopenOp(ctx, body),
-    'task.setIntent': body => handleTaskSetIntentOp(ctx, body),
+    'task.setIntent': async body => {
+      const res = await handleTaskSetIntentOp(ctx, body)
+      if (res.previousIntent !== res.taskIntent) ctx.onTaskIntentChanged?.(res.chatId, res.taskIntent)
+      return res
+    },
     'task.setRecyclePolicy': body => handleTaskSetRecyclePolicyOp(ctx, body),
-    'task.promoteWorkspace': body => handleTaskPromoteWorkspaceOp(ctx, body),
+    'task.promoteWorkspace': async body => {
+      const res = await handleTaskPromoteWorkspaceOp(ctx, body)
+      ctx.onTaskIntentChanged?.(res.chatId, 'execute')
+      return res
+    },
+    'task.respondPromotion': body => handleTaskRespondPromotionOp(ctx, body),
     'task.executeStagingDrafts': body => handleTaskExecuteStagingDraftsOp(ctx, body),
     'project.inspect': body => taskWorkspaceHandlers.handleProjectInspect(body),
     'project.gitInit': body => taskWorkspaceHandlers.handleProjectGitInit(body),
@@ -626,15 +627,9 @@ export function createChatOpDispatcher(
 
   async function dispatch(op: string, body: unknown): Promise<unknown> {
     const handler = opTable[op]
-    if (handler === undefined) {
-      throw new ChatOpError('BAD_REQUEST', `unsupported chat op: ${op}`)
-    }
+    if (handler === undefined) throw new ChatOpError('BAD_REQUEST', `unsupported chat op: ${op}`)
     return handler(body)
   }
 
-  return {
-    dispatch,
-    subtaskHandlers,
-    cancelAllInFlightTasks: taskHandlers.cancelAllInFlight,
-  }
+  return { dispatch, subtaskHandlers, cancelAllInFlightTasks: taskHandlers.cancelAllInFlight }
 }

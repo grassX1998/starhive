@@ -239,9 +239,7 @@ function findCustomProviderPricing(
       ? providers.filter(provider => provider.id === row.providerId)
       : []
   for (const provider of candidates) {
-    const catalog = provider.models?.[row.engine]
-    if (catalog === undefined) continue
-    const entry = catalog.find(item => item.id === row.model)
+    const entry = provider.models?.find(item => item.id === row.model)
     if (entry?.pricing !== undefined) return entry.pricing
   }
   return undefined

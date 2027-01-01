@@ -16,7 +16,10 @@ import { lazyWithRecovery } from '../../lazy'
 import type { Action, ModalState } from '../../state/appState'
 import { parseProjectKey } from '../../state/projects'
 import { terminalKey } from '../../state/terminalKey'
-import { resolveWorkspacePermissions } from '../../state/workspacePermissions'
+import {
+  resolveWorkspacePermissions,
+  type WorkspacePermissions,
+} from '../../state/workspacePermissions'
 import type { WorkspaceV2Action, WorkspaceV2State } from '../../state/workspaceState'
 import type { EditorGuard } from '../editor/EditorWorkspace'
 import { ErrorBoundary } from '../ErrorBoundary'
@@ -57,6 +60,7 @@ export interface AppModalsProps {
   connectionPhase: ConnectionPhase
   uiConnection?: UiConnection | null
   canWrite: boolean
+  workspacePerms?: WorkspacePermissions
   clock: number
   sessionLabels: Map<string, string>
   editorGuards: MutableRefObject<Map<string, EditorGuard>>
@@ -96,6 +100,12 @@ export function AppModals(props: AppModalsProps): ReactNode {
   const [closingEditor, setClosingEditor] = useState(false)
   if (modal === null) return null
 
+  const workspacePerms =
+    props.workspacePerms ??
+    resolveWorkspacePermissions({
+      connectionCanWrite: props.canWrite,
+      gatewayWorkspace: props.gatewayInfo?.workspace,
+    })
   const close = (): void => dispatch({ type: 'modal', modal: null })
   const wrapLazy = (content: ReactNode): ReactNode => (
     <ErrorBoundary variant="modal" resetKey={modal.type} onClose={close}>
@@ -222,6 +232,7 @@ export function AppModals(props: AppModalsProps): ReactNode {
           now={props.clock}
           api={props.api}
           canWrite={props.canWrite}
+          canRemoveDevice={workspacePerms.canRemoveDevice}
           {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
           onClose={close}
           onUpdate={version => props.onDeviceUpdate(device.deviceId, version)}
@@ -318,6 +329,7 @@ export function AppModals(props: AppModalsProps): ReactNode {
             <button
               type="button"
               className="btn danger"
+              disabled={!workspacePerms.canRemoveDevice}
               onClick={() => props.onRemoveDevice(modal.deviceId)}
             >
               移除设备
@@ -332,7 +344,8 @@ export function AppModals(props: AppModalsProps): ReactNode {
         <AddDeviceWizardModal
           api={props.api}
           canWrite={props.canWrite}
-          workspaceCanWrite={resolveWorkspacePermissions(props.gatewayInfo, props.canWrite).canWriteWorkspace}
+          workspaceCanWrite={workspacePerms.canWriteWorkspace}
+          isRoot={workspacePerms.isRoot}
           now={props.clock}
           onClose={close}
           {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}

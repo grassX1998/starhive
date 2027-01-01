@@ -6,11 +6,40 @@ import type { HeadscaleNodeLike } from '@starhive/protocol'
 
 import type { Logger } from '../log.js'
 
+export const MAX_PRE_AUTH_KEY_TTL_MS = 15 * 60_000
+
+export interface TailnetControlMetadata {
+  controlHost: string
+  controlIp: string
+  controlPort: number
+  controlPin: string
+  caSha256: string
+}
+
 export interface TailnetProviderConfig {
   kind: 'headscale'
   apiUrl: string
   apiKeyFile: string
   user: string
+  control?: TailnetControlMetadata
+}
+
+export interface CreatePreAuthKeyInput {
+  ttlMs?: number
+  aclTags: readonly string[]
+  reusable?: boolean
+  ephemeral?: boolean
+}
+
+export interface HeadscalePreAuthKey {
+  id: string
+  key: string
+  reusable: boolean
+  ephemeral: boolean
+  used: boolean
+  expiration?: string
+  createdAt?: string
+  aclTags: string[]
 }
 
 export interface HeadscalePolicySnapshot {
@@ -81,6 +110,26 @@ function extractErrorDetail(text: string): string | undefined {
   return trimmed.slice(0, 300)
 }
 
+function normalizePreAuthKey(value: unknown): HeadscalePreAuthKey | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  const id = asString(record.id)
+  const key = asString(record.key)
+  if (id === undefined || key === undefined) return undefined
+  const expiration = asString(record.expiration)
+  const createdAt = asString(record.createdAt ?? record.created_at)
+  return {
+    id,
+    key,
+    reusable: record.reusable === true,
+    ephemeral: record.ephemeral === true,
+    used: record.used === true,
+    ...(expiration !== undefined ? { expiration } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
+    aclTags: asStringList(record.aclTags ?? record.acl_tags),
+  }
+}
+
 function normalizeNode(value: unknown): HeadscaleNodeLike | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const record = value as Record<string, unknown>
@@ -134,6 +183,7 @@ export function loadTailnetProviderConfig(
           apiUrl: parsed.apiUrl.trim(),
           apiKeyFile: parsed.apiKeyFile.trim(),
           user: typeof parsed.user === 'string' && parsed.user.trim() !== '' ? parsed.user.trim() : 'starhive',
+          ...(parsed.control !== undefined ? { control: parsed.control } : {}),
         }
       }
     } catch {
@@ -178,6 +228,7 @@ export class BrokerHeadscaleClient {
   private readonly fetchImpl: typeof fetch
   private readonly timeoutMs: number
   private readonly logger?: Logger
+  private cachedUserId?: string
 
   constructor(options: BrokerHeadscaleClientOptions) {
     this.options = options
@@ -296,5 +347,54 @@ export class BrokerHeadscaleClient {
     await this.request('POST', `/api/v1/node/${encodeURIComponent(nodeId)}/approve_routes`, {
       routes: [...routes],
     })
+  }
+
+  /** 解析 Headscale user ID（纯数字直接返回，否则查 `/api/v1/user?name=...` 并缓存）。 */
+  async resolveUserId(): Promise<string> {
+    if (this.cachedUserId !== undefined) return this.cachedUserId
+    if (/^\d+$/.test(this.options.user)) {
+      this.cachedUserId = this.options.user
+      return this.cachedUserId
+    }
+    const data = await this.request('GET', `/api/v1/user?name=${encodeURIComponent(this.options.user)}`)
+    const users = Array.isArray(data.users) ? data.users : []
+    for (const item of users) {
+      if (typeof item !== 'object' || item === null) continue
+      const record = item as Record<string, unknown>
+      const id = asString(record.id)
+      const name = asString(record.name)
+      if (name === this.options.user && id !== undefined) {
+        this.cachedUserId = id
+        return id
+      }
+    }
+    throw new BrokerHeadscaleError(`headscale user not found: ${this.options.user}`, 404)
+  }
+
+  /**
+   * 签发一次性 Headscale preAuthKey（`POST /api/v1/preauthkey`）：
+   * - 服务端强制拒绝 `reusable: true`，并钳制 TTL ≤ 15 分钟；
+   * - 绝不将签发的明文 `key` 写入任何日志。
+   */
+  async createPreAuthKey(input: CreatePreAuthKeyInput): Promise<HeadscalePreAuthKey> {
+    if (input.reusable === true) {
+      throw new BrokerHeadscaleError('reusable pre-auth keys are forbidden', 400)
+    }
+    const rawTtl = input.ttlMs ?? MAX_PRE_AUTH_KEY_TTL_MS
+    const clampedTtlMs = Math.min(Math.max(1_000, Math.floor(rawTtl)), MAX_PRE_AUTH_KEY_TTL_MS)
+    const expiration = new Date(Date.now() + clampedTtlMs).toISOString()
+    const user = await this.resolveUserId()
+    const data = await this.request('POST', '/api/v1/preauthkey', {
+      user,
+      reusable: false,
+      ephemeral: input.ephemeral === true,
+      expiration,
+      aclTags: [...input.aclTags],
+    })
+    const parsed = normalizePreAuthKey(data.preAuthKey ?? data.pre_auth_key)
+    if (parsed === undefined) {
+      throw new BrokerHeadscaleError('headscale create preauthkey response is missing preAuthKey')
+    }
+    return parsed
   }
 }

@@ -8,6 +8,7 @@ import {
   type TaskFindingMeta,
   type TaskIntent,
   type TaskTriggerOrigin,
+  type TaskWorkspaceMode,
 } from '@starhive/protocol'
 import type { GitDirectoryInspection } from '../../git/localOps.js'
 
@@ -17,9 +18,10 @@ import {
   scopeKeyForProjectPath,
 } from '../../telemetry/findingDedupeStore.js'
 import { ChatOpError } from '../errors.js'
-import { patchChatMeta, readChatMeta, withChatMetaLock } from '../log.js'
+import { readChatMeta, withChatMetaLock } from '../log.js'
 import type { ChatMeta } from '../storage/paths.js'
 import { isRecord } from '../wire.js'
+import { patchChatMetaAndInvalidate } from './runtimeLifecycle.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 export interface TaintCheckTarget {
@@ -46,7 +48,10 @@ export function resolveTaskCreateGovernance(input: TaskCreateBody): {
   requestedMode: TaskCreateWorkspaceMode
   triggerOrigin: TaskTriggerOrigin | undefined
   allowAutoMergeLocal: boolean
-  governanceMeta: Pick<ChatMeta, 'findingMeta' | 'sourceTrust' | 'taintSources' | 'stagingDrafts'>
+  governanceMeta: Pick<
+    ChatMeta,
+    'findingMeta' | 'blueprintRef' | 'sourceTrust' | 'taintSources' | 'stagingDrafts'
+  >
 } {
   const isTainted = isTaintedTaskSource(input)
   const effectiveIntent: TaskIntent = isTainted ? 'plan' : (input.taskIntent ?? 'execute')
@@ -59,8 +64,12 @@ export function resolveTaskCreateGovernance(input: TaskCreateBody): {
   const triggerOrigin: TaskTriggerOrigin | undefined = isTainted
     ? 'external'
     : input.triggerOrigin
-  const governanceMeta: Pick<ChatMeta, 'findingMeta' | 'sourceTrust' | 'taintSources' | 'stagingDrafts'> = {
+  const governanceMeta: Pick<
+    ChatMeta,
+    'findingMeta' | 'blueprintRef' | 'sourceTrust' | 'taintSources' | 'stagingDrafts'
+  > = {
     ...(input.findingMeta !== undefined ? { findingMeta: input.findingMeta } : {}),
+    ...(input.blueprintRef !== undefined ? { blueprintRef: input.blueprintRef } : {}),
     ...(input.sourceTrust !== undefined ? { sourceTrust: input.sourceTrust } : {}),
     ...(input.taintSources !== undefined && input.taintSources.length > 0
       ? { taintSources: input.taintSources }
@@ -81,9 +90,39 @@ export function resolveTaskCreateGovernance(input: TaskCreateBody): {
 }
 
 /**
- * 外部 T2 / Taint 硬门禁：
+ * 收敛 `task.create` 实际可执行的初始化脚本：
+ * - 只读或携带外部污点（`effectiveReadonly || isTainted`）的任务严禁执行任何 `setupCommand`：
+ *   显式传入非空 `explicitSetupCommand` 时直接抛出 `BAD_REQUEST` 拒绝，项目默认脚本则静默跳过；
+ * - `useReadonlyDetached` 同样清空脚本；
+ * - `inplace` 模式跳过项目默认 `defaultSetupCommand`，仅允许非只读、非污点且调用方显式传入的脚本；
+ * - 非只读、非污点的隔离工作区（`worktree` / `copy`）按显式覆盖优先于项目默认执行。
+ */
+export function resolveEffectiveSetupCommand(input: {
+  explicitSetupCommand?: string
+  defaultSetupCommand?: string
+  effectiveReadonly: boolean
+  isTainted: boolean
+  resolvedMode: TaskWorkspaceMode
+  useReadonlyDetached: boolean
+}): string {
+  const explicit = input.explicitSetupCommand?.trim() ?? ''
+  if (input.effectiveReadonly || input.isTainted) {
+    if (explicit.length > 0) {
+      throw new ChatOpError('BAD_REQUEST', '只读或外部不可信来源任务禁止执行 setupCommand')
+    }
+    return ''
+  }
+  if (input.useReadonlyDetached) return ''
+  if (input.resolvedMode === 'inplace') return explicit
+  return input.explicitSetupCommand !== undefined
+    ? explicit
+    : (input.defaultSetupCommand?.trim() ?? '')
+}
+
+/**
+ * 外部 T2 / Taint 硬门禁（Fail-Closed）：
  * 对携带外部污点的任务，`task.setIntent` / `task.promoteWorkspace` / 从该 Plan Task 建 Mission
- * 一律拒绝后台事件轮次或 `humanConfirmed === false` 的非人工自动调用。
+ * 仅在非后台事件轮次且显式 `humanConfirmed === true` 时放行；缺省（`undefined`）或 `false` 一律拒绝。
  */
 export function assertTaintedTaskHumanConfirmed(
   meta: ChatMeta,
@@ -91,7 +130,7 @@ export function assertTaintedTaskHumanConfirmed(
   options: { humanConfirmed?: boolean; fromEventTurn?: boolean } = {},
 ): void {
   if (!isTaintedTaskSource(meta)) return
-  if (options.fromEventTurn === true || options.humanConfirmed === false) {
+  if (options.fromEventTurn === true || options.humanConfirmed !== true) {
     throw new ChatOpError(
       'UNAUTHORIZED',
       `任务 ${meta.chatId} 携带外部不可信来源污点（${meta.sourceTrust ?? 'untrusted'}），禁止在后台事件轮次或未经人工确认时执行 ${actionLabel}`,
@@ -140,9 +179,6 @@ export async function handleTaskExecuteStagingDraftsOp(
   ctx: ChatManagerOpsContext,
   body: unknown,
 ): Promise<TaskExecuteStagingDraftsResponse> {
-  if (!ctx.tasksAllowed()) {
-    throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.executeStagingDrafts 需要协商 tasks.v1')
-  }
   if (isRecord(body) && body.humanConfirmed !== true) {
     throw new ChatOpError(
       'UNAUTHORIZED',
@@ -197,12 +233,11 @@ export async function handleTaskExecuteStagingDraftsOp(
 
   if (result.changed) {
     await withChatMetaLock(ctx.root, meta.chatId, async () => {
-      await patchChatMeta(ctx.root, meta.chatId, {
+      await patchChatMetaAndInvalidate(ctx, meta.chatId, {
         stagingDrafts: result.stagingDrafts,
         updatedAt: nowIso,
       })
     })
-    ctx.listSummaryCache.delete(meta.chatId)
     ctx.notifyChatsChanged()
   }
 

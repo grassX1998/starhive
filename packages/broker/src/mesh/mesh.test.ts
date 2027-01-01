@@ -16,9 +16,12 @@ import { generateDeviceIdentity } from '../workspace/crypto.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
 import { ensureWorkspaceSelfSignedTls } from '../workspace/tls.js'
 import { LocalControlServer, sendControlCommand } from './controlSocket.js'
+import { ClientOnlyPeerRouter } from './clientOnlyRouter.js'
 import { LocalProjectsStore, normalizeLocalProjectPath } from './localProjects.js'
 import { LocalUsageStore } from './localUsage.js'
 import { LocalWebService } from './localWeb.js'
+import { PeerPoolEventHub } from './peerPoolEvents.js'
+import { MeshPeerRouter } from './peerRouter.js'
 import { PeerServer } from './peerServer.js'
 import { classifyPeerFromSocket } from './peerServerHttp.js'
 import { DeviceRuntime } from './peerSession.js'
@@ -105,7 +108,7 @@ describe('Phase 1 broker local stores & control socket', () => {
       seq: 1,
       ts: '2026-11-24T00:00:00.000Z',
       cwd: '/repo',
-      engine: 'claude',
+      engine: 'agy',
       authMode: 'provider',
       inputTokens: 100,
       outputTokens: 50,
@@ -119,7 +122,7 @@ describe('Phase 1 broker local stores & control socket', () => {
       seq: 2,
       ts: '2026-11-25T12:00:00.000Z',
       cwd: '/repo',
-      engine: 'claude',
+      engine: 'agy',
       authMode: 'provider',
       inputTokens: 200,
       outputTokens: 80,
@@ -382,7 +385,9 @@ describe('Phase 1 broker local stores & control socket', () => {
     await expect(delegating.syncGitHubReleases({ force: true })).resolves.toEqual({ importedCount: 1 })
     await expect(delegating.setAutoUpdate('dev-1', true)).resolves.toEqual({ gateway: false, devices: { 'dev-1': true } })
     expect(delegating.listUpdates({ target: 'dev-1', limit: 5 })).toEqual([{ updateId: 'u-1' }])
-    await expect(delegating.createDirectUpdate('dev-1', '1.2.3')).resolves.toEqual({ update: { updateId: 'u-2' } })
+    await expect(
+      delegating.createDirectUpdate('dev-1', '1.2.3', { allowDowngrade: true }),
+    ).resolves.toEqual({ update: { updateId: 'u-2' } })
 
     expect(spies.syncAgentConfigProviderModels).toHaveBeenCalledWith({ providerId: 'p1' })
     expect(spies.scanAgentConfigImport).toHaveBeenCalledWith('dev-1')
@@ -392,7 +397,7 @@ describe('Phase 1 broker local stores & control socket', () => {
     expect(spies.syncGitHubReleases).toHaveBeenCalledWith({ force: true })
     expect(spies.setAutoUpdate).toHaveBeenCalledWith('dev-1', true)
     expect(spies.listUpdates).toHaveBeenCalledWith({ target: 'dev-1', limit: 5 })
-    expect(spies.createDirectUpdate).toHaveBeenCalledWith('dev-1', '1.2.3')
+    expect(spies.createDirectUpdate).toHaveBeenCalledWith('dev-1', '1.2.3', { allowDowngrade: true })
 
     // Backing controller omitting optional method raises UNSUPPORTED_BY_DEVICE
     active = {
@@ -407,5 +412,38 @@ describe('Phase 1 broker local stores & control socket', () => {
     // Unpaired state raises CONFLICT
     active = undefined
     expect(() => delegating.listUpdates()).toThrow('workspace not paired')
+  })
+
+  it('clears activeExecs on peer disconnect for both MeshPeerRouter and ClientOnlyPeerRouter', async () => {
+    const eventHub = new PeerPoolEventHub()
+    const fakePool = {
+      isOnline: () => true,
+      request: vi.fn(async () => ({})),
+      addEventListener: (listener: Parameters<PeerPoolEventHub['add']>[0]) => eventHub.add(listener),
+    } as never
+    const fakeRuntime = {
+      createSession: () => ({ close: async () => undefined, hasFeature: () => true, negotiated: [] }),
+    } as never
+    const meshRouter = new MeshPeerRouter({
+      selfDeviceId: 'dev-self',
+      runtime: fakeRuntime,
+      getSelfSummary: () => ({ deviceId: 'dev-self', hostname: 'self', os: 'linux', arch: 'x64', version: '1.0.0', status: 'online' }) as never,
+      pool: fakePool,
+      callbacks: {} as never,
+    })
+    const clientRouter = new ClientOnlyPeerRouter()
+    clientRouter.attachPool(fakePool, 'dev-client')
+
+    await meshRouter.startExec('dev-remote', 'exec-1', { execId: 'exec-1', cwd: '/tmp', command: 'echo 1' } as never)
+    await clientRouter.startExec('dev-remote', 'exec-2', { execId: 'exec-2', cwd: '/tmp', command: 'echo 2' } as never)
+    expect(meshRouter.hasActiveExec('dev-remote', 'exec-1')).toBe(true)
+    expect(clientRouter.hasActiveExec('dev-remote', 'exec-2')).toBe(true)
+
+    eventHub.emit('onPeerDisconnected', 'dev-remote', 1)
+    expect(meshRouter.hasActiveExec('dev-remote', 'exec-1')).toBe(false)
+    expect(clientRouter.hasActiveExec('dev-remote', 'exec-2')).toBe(false)
+
+    await meshRouter.close()
+    clientRouter.detachPool()
   })
 })

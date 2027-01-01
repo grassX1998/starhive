@@ -68,7 +68,7 @@ export function formatBatchArchiveToast(
   result: Omit<BatchArchiveMergedResult, 'toastMessage'>,
 ): string {
   if (result.total === 0) return ''
-  const archivedCount = result.archived.length
+  const archivedCount = result.archivedTasks.length
   const gateBlockedCount = result.blocked.filter(item => item.reason === 'blocked').length
   const conflictCount = result.blocked.filter(item => item.reason === 'conflict').length
   const errorCount = result.errors.length
@@ -111,10 +111,17 @@ export async function batchArchiveMerged(
   } = options
 
   const archived: ArchivedChatEntry[] = []
+  const archivedKeys = new Set<string>()
   const archivedTasks: HostAgentTaskDigest[] = []
   const blocked: BatchArchiveBlockedItem[] = []
   const errors: BatchArchiveErrorItem[] = []
   const total = tasks.length
+  const pushArchived = (entry: ArchivedChatEntry): void => {
+    const key = `${entry.nodeId}\u0000${entry.chatId}`
+    if (archivedKeys.has(key)) return
+    archivedKeys.add(key)
+    archived.push(entry)
+  }
 
   for (let i = 0; i < total; i += 1) {
     const task = tasks[i]!
@@ -126,12 +133,23 @@ export async function batchArchiveMerged(
         '归档请求超时',
       )
       if (res.archived) {
+        const taskProjectKey = keyForProject({ deviceId: targetDeviceId, path: task.projectPath })
         archivedTasks.push(task)
-        archived.push({
+        pushArchived({
           nodeId: targetDeviceId,
-          projectKey: keyForProject({ deviceId: targetDeviceId, path: task.projectPath }),
+          projectKey: taskProjectKey,
           chatId: task.chatId,
         })
+        if (
+          res.archivedOwnerPlanChatId !== undefined &&
+          res.archivedOwnerPlanChatId !== task.chatId
+        ) {
+          pushArchived({
+            nodeId: targetDeviceId,
+            projectKey: taskProjectKey,
+            chatId: res.archivedOwnerPlanChatId,
+          })
+        }
       } else {
         blocked.push({
           task,

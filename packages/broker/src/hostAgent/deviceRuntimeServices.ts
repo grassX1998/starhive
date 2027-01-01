@@ -1,9 +1,6 @@
 import {
   isHostAgentRemoteOp,
-  type HostAgentScope,
   type MemoryScopeTarget,
-  type TaskTriggerCategory,
-  type TaskTriggerStatus,
 } from '@starhive/protocol'
 
 import type { ChatManager } from '../chat/manager.js'
@@ -14,7 +11,6 @@ import {
   clearMemoryScopeForOps,
   deleteMemoryTopicForOps,
   inspectMemoryScopes,
-  migrateLegacyMemoryOnce,
   readMemoryTopicForOps,
 } from '../memory/index.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
@@ -35,12 +31,11 @@ import {
 } from './remoteCoordinator.js'
 import { SharedStateBoardCache } from './stateBoardCache.js'
 import { HostAgentStore } from './store.js'
-import { DEVICE_HOST_SCOPE } from './storeHelpers.js'
 import { HostTaskBridge } from './taskBridge.js'
 import { createHostToolsBackend } from './toolsBackend.js'
 import type { TaskTriggerEngine } from './triggerEngine.js'
-import { cancelScopedTriggers, countActiveTriggers, listScopedTriggers } from './triggerRpc.js'
-import { createTriggerEngineForManager, resolveNodeVersionFromRemote } from './triggerWiring.js'
+import { countActiveTriggers } from './triggerRpc.js'
+import { createTriggerEngineForManager, notifyTriggersFromControlEvent, resolveNodeVersionFromRemote } from './triggerWiring.js'
 import type { HostAgentRpcCallerContext } from './types.js'
 
 export interface DeviceRuntimeServicesOptions {
@@ -81,6 +76,9 @@ export class DeviceRuntimeServices {
   private readonly store: HostAgentStore
   private readonly now: () => Date
   private readonly logger: Logger
+  private missionWakeupHandler:
+    | ((missionChatId: string, stageId: string, reason?: string) => Promise<void>)
+    | null = null
 
   constructor(private readonly options: DeviceRuntimeServicesOptions) {
     this.now = options.now ?? (() => new Date())
@@ -89,11 +87,6 @@ export class DeviceRuntimeServices {
 
     this.store = new HostAgentStore(options.brokerRoot)
     this.memoryStore = new HierarchicalMemoryStore(options.brokerRoot, { now: this.now })
-    migrateLegacyMemoryOnce({
-      brokerRoot: options.brokerRoot,
-      managedProjects: listManaged(),
-      now: this.now,
-    })
     this.confirmations = new TaskConfirmationStore(options.brokerRoot)
     this.sharedBoardCache = options.sharedBoardCache ?? new SharedStateBoardCache()
 
@@ -117,7 +110,6 @@ export class DeviceRuntimeServices {
       logger: this.logger,
       listManagedProjects: listManaged,
       confirmations: this.confirmations,
-      countEnabledCrons: () => 0,
       countActiveTriggers: () => countActiveTriggers(triggersRef),
       getExtraActiveChatIds: () => remoteRef?.trackedRemoteChatIds() ?? new Set<string>(),
       checkArchiveOwnership: (meta, origin, actorDeviceId) =>
@@ -133,6 +125,8 @@ export class DeviceRuntimeServices {
       confirmations: this.confirmations,
       listManagedProjects: listManaged,
       publishControlEvent: ev => {
+        if (triggersRef !== null) notifyTriggersFromControlEvent(triggersRef, ev)
+        if (ev.triggerOnly === true) return
         this.options.onWakeControlEvent?.(ev)
       },
       onBoardInvalidated: () => {
@@ -176,7 +170,6 @@ export class DeviceRuntimeServices {
         memoryStore: this.memoryStore,
         confirmations: this.confirmations,
         listManagedProjects: listManaged,
-        getCronBridge: () => null,
         emit: () => undefined,
         now: this.now,
       })
@@ -200,8 +193,18 @@ export class DeviceRuntimeServices {
           })
         }
       },
+      onRemoteTargetReleased: target => {
+        if (target.deviceId !== this.remote.selfDeviceId) {
+          this.remote.tracker.untrackWatched(target.deviceId, target.chatId)
+        }
+      },
       publishWakeControlEvent: ev => {
         this.options.onWakeControlEvent?.(ev)
+      },
+      onWakeMission: async (missionChatId, stageId, reason) => {
+        if (this.missionWakeupHandler !== null) {
+          await this.missionWakeupHandler(missionChatId, stageId, reason)
+        }
       },
       onChanged: () => {
         this.sharedBoardCache.invalidateBoard()
@@ -210,6 +213,13 @@ export class DeviceRuntimeServices {
       logger: this.logger,
     })
     triggersRef = this.triggers
+  }
+
+  /** 绑定 Broker MissionRunner 的 0-Token 唤醒回调（用于 time_gate 定时与 INPLACE_LOCKED 退避触发）。 */
+  setMissionWakeupHandler(
+    handler: (missionChatId: string, stageId: string, reason?: string) => Promise<void>,
+  ): void {
+    this.missionWakeupHandler = handler
   }
 
   getTaskBridge(): HostTaskBridge {
@@ -247,8 +257,7 @@ export class DeviceRuntimeServices {
   /**
    * 分发发往设备级基础设施的 `hostAgent.*` RPC：
    * - `hostAgent.remote.*`：跨节点工作面 Peer RPC（taskCreate / board / diff / archive 等）；
-   * - `hostAgent.memory.*`：设备级分层记忆只读诊断与清理（设置页「记忆目录」）；
-   * - `hostAgent.triggers.{list,cancel}`：设备级 Trigger 查询与取消。
+   * - `hostAgent.memory.*`：设备级分层记忆只读诊断与清理（设置页「记忆目录」）。
    */
   async dispatch(
     op: string,
@@ -280,42 +289,6 @@ export class DeviceRuntimeServices {
         )
       case 'hostAgent.memory.clearScope':
         return clearMemoryScopeForOps(this.memoryStore, body.target as MemoryScopeTarget)
-      case 'hostAgent.triggers.list':
-        return listScopedTriggers(
-          {
-            brokerRoot: this.options.brokerRoot,
-            selfDeviceId: this.remote.selfDeviceId,
-            triggers: this.triggers,
-            assertManagedScope: scope => (scope.kind === 'device' ? DEVICE_HOST_SCOPE : scope),
-          },
-          {
-            ...(body.scope !== undefined ? { scope: body.scope as HostAgentScope } : {}),
-            ...(body.status !== undefined
-              ? { status: body.status as TaskTriggerStatus | 'active' | 'all' }
-              : {}),
-            ...(body.chatId !== undefined ? { chatId: body.chatId as string } : {}),
-            ...(body.ownerChatId !== undefined ? { ownerChatId: body.ownerChatId as string } : {}),
-            ...(body.category !== undefined ? { category: body.category as TaskTriggerCategory } : {}),
-            ...(body.limit !== undefined ? { limit: body.limit as number } : {}),
-          },
-        )
-      case 'hostAgent.triggers.cancel':
-        return cancelScopedTriggers(
-          {
-            brokerRoot: this.options.brokerRoot,
-            selfDeviceId: this.remote.selfDeviceId,
-            triggers: this.triggers,
-            assertManagedScope: scope => (scope.kind === 'device' ? DEVICE_HOST_SCOPE : scope),
-          },
-          {
-            ...(body.scope !== undefined ? { scope: body.scope as HostAgentScope } : {}),
-            ...(body.triggerId !== undefined ? { triggerId: body.triggerId as string } : {}),
-            ...(body.chatId !== undefined ? { chatId: body.chatId as string } : {}),
-            ...(body.ownerChatId !== undefined ? { ownerChatId: body.ownerChatId as string } : {}),
-            ...(body.category !== undefined ? { category: body.category as TaskTriggerCategory } : {}),
-            ...(body.reason !== undefined ? { reason: body.reason as string } : {}),
-          },
-        )
       default:
         throw new BrokerRequestError(
           'UNSUPPORTED_BY_DEVICE',

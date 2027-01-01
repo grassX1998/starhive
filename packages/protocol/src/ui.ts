@@ -111,8 +111,15 @@ export interface UiOpDef {
   response?: z.ZodTypeAny
 }
 
+export type UiOpsMap = typeof uiCoreOps &
+  typeof uiFsGitOps &
+  typeof uiTasksScmOps &
+  typeof uiChatOps &
+  typeof uiHostAgentOps &
+  typeof uiBotOps
+
 /** /ws/ui op 全集。req 由浏览器发起；evt 由 gateway 推送。 */
-export const uiOps = {
+export const uiOps: UiOpsMap = {
   ...uiCoreOps,
   ...uiFsGitOps,
   ...uiTasksScmOps,

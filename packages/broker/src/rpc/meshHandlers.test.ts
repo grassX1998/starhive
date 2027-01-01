@@ -6,7 +6,12 @@ import {
 import { describe, expect, it, vi } from 'vitest'
 
 import { assertPeerRequestAuthorized } from '../mesh/peerAuthz.js'
-import { UpdateInProgressError, UpdateInvalidError } from '../updater.js'
+import {
+  UPDATE_GUARD_REASON_PREFIXES,
+  UpdateGuardError,
+  UpdateInProgressError,
+  UpdateInvalidError,
+} from '../updater.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { dispatchMeshRequest, isMeshRpcOp, type MeshRpcContext } from './meshHandlers.js'
 import { dispatchBrokerRequest, type BrokerDispatchContext } from './router.js'
@@ -16,9 +21,7 @@ const ACTIVE_DEVICES = new Set(['dev-root', 'dev-member'])
 function createWorkspaceStub(): WorkspaceRuntime {
   return {
     canWrite: true,
-    isTrusted: true,
     isMember: (id: string) => ACTIVE_DEVICES.has(id),
-    isTrustedRole: (id: string) => ACTIVE_DEVICES.has(id),
     getRoleOf: (id: string) => (id === 'dev-root' ? 'root' : id === 'dev-member' ? 'member' : 'revoked'),
     getConfig: () => undefined,
   } as unknown as WorkspaceRuntime
@@ -261,27 +264,11 @@ describe('meshHandlers role boundary contract (aligned with peerAuthz)', () => {
     expect(memberCtx.sudoService!.listAudit).toHaveBeenCalledWith(10)
   })
 
-  it('enforces feature negotiation, project scope filtering, updater error mapping, and op classification', async () => {
+  it('enforces project scope filtering, updater error mapping, and op classification', async () => {
     expect(isMeshRpcOp('projects.list')).toBe(true)
     expect(isMeshRpcOp('tailnet.policy.publish', false)).toBe(false)
     expect(isMeshRpcOp('tailnet.policy.publish', true)).toBe(true)
     expect(isMeshRpcOp('unknown.op', true)).toBe(false)
-
-    // 缺少 mesh.v1
-    await expect(
-      dispatchMeshRequest(
-        { t: 'req', id: 'f1', op: 'projects.list', body: {} } as BrokerRequestFrame,
-        createMeshContext({ negotiated: [] }),
-      ),
-    ).rejects.toMatchObject({ code: 'UNSUPPORTED_BY_DEVICE' })
-
-    // 缺少 agentConfig.v8/v6
-    await expect(
-      dispatchMeshRequest(
-        { t: 'req', id: 'f2', op: 'agentConfig.syncSkillSource', body: { sourceId: 's1' } } as BrokerRequestFrame,
-        createMeshContext({ negotiated: ['mesh.v1'] }),
-      ),
-    ).rejects.toMatchObject({ code: 'UNSUPPORTED_BY_DEVICE' })
 
     // projects.list 作用域过滤
     const listRes = (await dispatchMeshRequest(
@@ -320,6 +307,31 @@ describe('meshHandlers role boundary contract (aligned with peerAuthz)', () => {
       } as unknown as MeshRpcContext['updater'],
     })
     await expect(dispatchMeshRequest(updateFrame, ctxInvalid)).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+
+    // broker.directUpdate 守卫错误码与告警日志映射
+    const guardCases = [
+      { code: 'BAD_REQUEST' as const, reason: UPDATE_GUARD_REASON_PREFIXES.DOWNGRADE_REJECTED },
+      { code: 'CONFLICT' as const, reason: UPDATE_GUARD_REASON_PREFIXES.ALREADY_AT_VERSION },
+      { code: 'CONFLICT' as const, reason: UPDATE_GUARD_REASON_PREFIXES.VERSION_MISMATCH },
+      { code: 'CONFLICT' as const, reason: UPDATE_GUARD_REASON_PREFIXES.COOLDOWN_ACTIVE },
+      { code: 'CONFLICT' as const, reason: UPDATE_GUARD_REASON_PREFIXES.CIRCUIT_OPEN },
+    ]
+    for (const { code, reason } of guardCases) {
+      const warn = vi.fn()
+      const guardCtx = createMeshContext({
+        logger: { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() },
+        updater: {
+          startDirect: vi.fn(() => {
+            throw new UpdateGuardError(code, reason, 'guard blocked')
+          }),
+        } as unknown as MeshRpcContext['updater'],
+      })
+      await expect(dispatchMeshRequest(updateFrame, guardCtx)).rejects.toMatchObject({
+        code,
+        message: expect.stringContaining(reason),
+      })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(reason))
+    }
   })
 
   it('fails closed on revoked remote op even when workspace runtime is absent', async () => {
@@ -337,37 +349,19 @@ describe('meshHandlers role boundary contract (aligned with peerAuthz)', () => {
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
   })
 
-  it.each([
-    { role: 'root' as const, deviceId: 'dev-root', allowed: true },
-    { role: 'member' as const, deviceId: 'dev-member', allowed: true },
-    { role: 'revoked' as const, deviceId: 'dev-revoked', allowed: false },
-  ])('enforces role boundary on router broker.update for $role ($deviceId) -> allowed=$allowed', async ({ role, deviceId, allowed }) => {
+  it('rejects retired router broker.update with UNSUPPORTED_BY_DEVICE', async () => {
     const frame = {
       t: 'req',
       id: 'bu-1',
       op: 'broker.update',
       body: { updateId: 'upd-1', version: '2.0.0' },
     } as BrokerRequestFrame
-    const start = vi.fn()
     const routerCtx = {
-      peer: { deviceId, role, isLocal: false },
-      updater: { start },
+      peer: { deviceId: 'dev-root', role: 'root', isLocal: false },
+      updater: { startDirect: vi.fn() },
     } as unknown as BrokerDispatchContext
-    const ws = createWorkspaceStub()
-    const peerAuthzCall = () =>
-      assertPeerRequestAuthorized({
-        frame,
-        peerDeviceId: deviceId,
-        selfDeviceId: 'dev-self',
-        workspace: ws,
-      })
-
-    if (allowed) {
-      expect(peerAuthzCall).not.toThrow()
-      await expect(dispatchBrokerRequest(frame, routerCtx)).resolves.toEqual({})
-      expect(start).toHaveBeenCalledWith({ updateId: 'upd-1', version: '2.0.0' })
-    } else {
-      expect(peerAuthzCall).toThrowError(expect.objectContaining({ code: 'UNAUTHORIZED' }))
-    }
+    await expect(dispatchBrokerRequest(frame, routerCtx)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_BY_DEVICE',
+    })
   })
 })

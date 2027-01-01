@@ -1,5 +1,5 @@
 import type { AdapterEvent } from '../../contracts.js'
-import { contentText } from '../agy/protocol.js'
+import { contentText } from '../shared/acp/acpProtocol.js'
 import { isRecord } from '../shared/parse.js'
 
 const TITLE_FALLBACK_DELAY_MS = 1_200

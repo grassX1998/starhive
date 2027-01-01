@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import type {
+  BrokerEvtBody,
   ProjectInspectResponse,
   TaskApplyCopyResponse,
   TaskArchiveResponse,
@@ -18,6 +19,7 @@ import type {
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createGitManager } from '../git/runner.js'
+import { HostTaskBridge } from '../hostAgent/taskBridge.js'
 import { silentLogger } from '../log.js'
 import { createTaskRuntimePatchResolver } from '../rpc/taskRuntimePatch.js'
 import { createScmManager } from '../scm/manager.js'
@@ -118,6 +120,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
     }
     const gitMgr = createGitManager({ home: brokerRoot, worktreesDir })
     const scmMgr = createScmManager({ brokerRoot, getGit: () => gitMgr })
+    const progressEvents: BrokerEvtBody<'task.setupProgress'>[] = []
     const chat = createChatManager({
       root: brokerRoot,
       home: brokerRoot,
@@ -125,9 +128,13 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       launcher,
       git: gitMgr,
       worktreesDir,
-      sink: { sendEvent: () => true, sendTaskSetupProgress: () => true },
-      tasksAllowed: () => true,
-      systemEnginesAllowed: () => true,
+      sink: {
+        sendEvent: () => true,
+        sendTaskSetupProgress: ev => {
+          progressEvents.push(ev)
+          return true
+        },
+      },
       getProjectTaskDefaults: p => scmMgr.getProjectTaskDefaults(p),
       isProjectScmBound: p => scmMgr.isProjectScmBound(p),
       resolveTaskRuntimePatch: createTaskRuntimePatchResolver({ scm: scmMgr, taskBridge: null }),
@@ -136,6 +143,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       chat,
       gitMgr,
       scmMgr,
+      progressEvents,
       cleanup: async () => {
         await chat.stop()
         for (const h of hosts.values()) h.hardStop()
@@ -170,7 +178,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const created = (await h.chat.dispatch('task.create', {
         opId: 'op-local-1',
         projectPath: repo,
-        engine: 'claude',
+        engine: 'agy',
         workspaceMode: 'auto',
         branch: 'feat/local-ff',
         clientProto: 3,
@@ -219,7 +227,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const created2 = (await h.chat.dispatch('task.create', {
         opId: 'op-local-2',
         projectPath: repo,
-        engine: 'claude',
+        engine: 'agy',
         branch: 'feat/keep-me',
         clientProto: 3,
       })) as TaskCreateResponse
@@ -264,7 +272,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const t1 = (await h.chat.dispatch('task.create', {
         opId: 'op-empty-inplace',
         projectPath: repo,
-        engine: 'claude',
+        engine: 'agy',
         emptyRepoStrategy: 'inplace',
         clientProto: 3,
       })) as TaskCreateResponse
@@ -277,7 +285,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const t2 = (await h.chat.dispatch('task.create', {
         opId: 'op-empty-init',
         projectPath: repo,
-        engine: 'claude',
+        engine: 'agy',
         emptyRepoStrategy: 'init-commit',
         clientProto: 3,
       })) as TaskCreateResponse
@@ -313,7 +321,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const t1 = (await h.chat.dispatch('task.create', {
         opId: 'op-ng-1',
         projectPath: dir,
-        engine: 'claude',
+        engine: 'agy',
         workspaceMode: 'inplace',
         clientProto: 3,
       })) as TaskCreateResponse
@@ -325,7 +333,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
         h.chat.dispatch('task.create', {
           opId: 'op-ng-2',
           projectPath: dir,
-          engine: 'claude',
+          engine: 'agy',
           workspaceMode: 'inplace',
           clientProto: 3,
         }),
@@ -335,7 +343,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const roTask = (await h.chat.dispatch('task.create', {
         opId: 'op-ng-ro',
         projectPath: dir,
-        engine: 'claude',
+        engine: 'agy',
         workspaceMode: 'inplace',
         readonly: true,
         clientProto: 3,
@@ -389,7 +397,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const copyTask = (await h.chat.dispatch('task.create', {
         opId: 'op-ng-copy',
         projectPath: dir,
-        engine: 'claude',
+        engine: 'agy',
         workspaceMode: 'copy',
         clientProto: 3,
       })) as TaskCreateResponse
@@ -505,7 +513,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const planAuto = (await h.chat.dispatch('task.create', {
         opId: 'op-plan-auto',
         projectPath: dir,
-        engine: 'claude',
+        engine: 'agy',
         taskIntent: 'plan',
         clientProto: 3,
       })) as TaskCreateResponse
@@ -516,7 +524,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const planExplicit = (await h.chat.dispatch('task.create', {
         opId: 'op-plan-explicit',
         projectPath: dir,
-        engine: 'claude',
+        engine: 'agy',
         taskIntent: 'plan',
         workspaceMode: 'inplace',
         clientProto: 3,
@@ -527,7 +535,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const exploreTask = (await h.chat.dispatch('task.create', {
         opId: 'op-explore-inplace',
         projectPath: dir,
-        engine: 'claude',
+        engine: 'agy',
         taskIntent: 'explore',
         workspaceMode: 'inplace',
         clientProto: 3,
@@ -541,7 +549,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const writeTask = (await h.chat.dispatch('task.create', {
         opId: 'op-write-inplace',
         projectPath: dir,
-        engine: 'claude',
+        engine: 'agy',
         taskIntent: 'execute',
         workspaceMode: 'inplace',
         clientProto: 3,
@@ -556,7 +564,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const subCopy = (await h.chat.dispatch('task.create', {
         opId: 'op-sub-copy-block',
         projectPath: dir,
-        engine: 'claude',
+        engine: 'agy',
         workspaceMode: 'copy',
         clientProto: 3,
       })) as TaskCreateResponse
@@ -615,7 +623,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const created = (await h.chat.dispatch('task.create', {
         opId: 'op-explore-drifted',
         projectPath: repo,
-        engine: 'claude',
+        engine: 'agy',
         taskIntent: 'explore',
         workspaceMode: 'inplace',
         clientProto: 3,
@@ -683,7 +691,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const created = (await h.chat.dispatch('task.create', {
         opId: 'op-ro-detached-1',
         projectPath: repo,
-        engine: 'claude',
+        engine: 'agy',
         taskIntent: 'explore',
         workspaceMode: 'auto',
         recyclePolicy: 'on_stage_done',
@@ -730,7 +738,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const tainted = (await h.chat.dispatch('task.create', {
         opId: 'op-taint-detached-1',
         projectPath: repo,
-        engine: 'claude',
+        engine: 'agy',
         taskIntent: 'plan',
         workspaceMode: 'auto',
         sourceTrust: 'untrusted',
@@ -779,6 +787,112 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
     }
   })
 
+  it('HostTaskBridge.createTask preserves workspaceMode=auto for explore/plan and triggers readonly detached worktree on behind main dir or cronScout', async () => {
+    const brokerRoot = await makeDir('sh-broker-bridge-ro-')
+    const wtRoot = await makeDir('sh-wt-bridge-ro-')
+    const repo = await makeDir('sh-repo-bridge-ro-')
+    const bare = await makeDir('sh-bare-bridge-ro-')
+    await git(bare, ['init', '--bare', '-b', 'master'])
+    await git(repo, ['init', '-b', 'master'])
+    await writeFile(join(repo, 'version.txt'), 'v0\n')
+    await git(repo, ['add', '.'])
+    await git(repo, ['commit', '-m', 'v0'])
+    await git(repo, ['remote', 'add', 'origin', bare])
+    await git(repo, ['push', '-u', 'origin', 'master'])
+    await git(repo, ['remote', 'set-head', 'origin', 'master'])
+
+    const h = createHarness(brokerRoot, wtRoot)
+    const bridge = new HostTaskBridge({
+      brokerRoot,
+      getChat: () => h.chat,
+      getGit: () => h.gitMgr,
+      getScm: () => h.scmMgr,
+      listManagedProjects: () => [repo],
+      countEnabledCrons: () => 0,
+    })
+
+    try {
+      // 1. Healthy main dir on latest origin/master: interactive plan stays inplace
+      const healthyPlan = await bridge.createTask({
+        projectPath: repo,
+        title: 'Healthy Plan',
+        prompt: 'review design',
+        engine: 'agy',
+        taskIntent: 'plan',
+      })
+      expect(healthyPlan.workspaceMode).toBe('inplace')
+      const healthyMeta = await readChatMeta(brokerRoot, healthyPlan.chatId)
+      expect(healthyMeta?.workspace?.mode).toBe('inplace')
+      expect(healthyMeta?.workspace?.readonly).toBe(true)
+      expect(healthyMeta?.worktree).toBeUndefined()
+      await h.chat.dispatch('task.archive', { chatId: healthyPlan.chatId, force: true })
+
+      // 2. Healthy main dir + cronScout=true (unattended scheduled scout): mounts readonly detached worktree
+      const cronScout = await bridge.createTask({
+        projectPath: repo,
+        title: 'Scheduled Scout',
+        prompt: 'daily code review',
+        engine: 'agy',
+        taskIntent: 'explore',
+        workspaceMode: 'auto',
+        cronScout: true,
+        cronActionMode: 'plan',
+      })
+      expect(cronScout.workspaceMode).toBe('worktree')
+      const cronMeta = await readChatMeta(brokerRoot, cronScout.chatId)
+      expect(cronMeta?.cronScout).toBe(true)
+      expect(cronMeta?.cronActionMode).toBe('plan')
+      expect(cronMeta?.workspace?.readonly).toBe(true)
+      expect(cronMeta?.workspace?.detachedWorktree).toBe(true)
+      expect(cronMeta?.worktree?.detached).toBe(true)
+      await h.chat.dispatch('task.archive', { chatId: cronScout.chatId, force: false })
+
+      // 3. Advance origin/master while main dir stays behind on master (commit v0)
+      const secondClone = await makeDir('sh-repo-bridge-push-')
+      await git(secondClone, ['clone', bare, '.'])
+      await git(secondClone, ['config', 'user.email', 'test@example.com'])
+      await git(secondClone, ['config', 'user.name', 'Test'])
+      await writeFile(join(secondClone, 'version.txt'), 'v2\n')
+      await git(secondClone, ['add', 'version.txt'])
+      await git(secondClone, ['commit', '-m', 'v2'])
+      await git(secondClone, ['push', 'origin', 'master'])
+      await git(repo, ['fetch', 'origin'])
+      const latestOriginSha = (await git(repo, ['rev-parse', 'origin/master'])).trim()
+
+      // Interactive plan via HostTaskBridge on behind main dir -> auto-mounts readonly detached worktree at origin/master
+      const behindPlan = await bridge.createTask({
+        projectPath: repo,
+        title: 'Behind Main Plan',
+        prompt: 'analyze latest code',
+        engine: 'agy',
+        taskIntent: 'plan',
+        workspaceMode: 'auto',
+        readonly: true,
+      })
+      expect(behindPlan.workspaceMode).toBe('worktree')
+      const behindMeta = await readChatMeta(brokerRoot, behindPlan.chatId)
+      expect(behindMeta?.workspace?.detachedWorktree).toBe(true)
+      expect(behindMeta?.workspace?.baseCommitSha).toBe(latestOriginSha)
+      expect(await readFile(join(behindMeta!.worktree!.path, 'version.txt'), 'utf8')).toBe('v2\n')
+      expect(await readFile(join(repo, 'version.txt'), 'utf8')).toBe('v0\n')
+      await h.chat.dispatch('task.archive', { chatId: behindPlan.chatId, force: false })
+
+      // 4. Explicit workspaceMode='inplace' still honors inplace even when behind
+      const explicitInplace = await bridge.createTask({
+        projectPath: repo,
+        title: 'Explicit Inplace',
+        prompt: 'read local checkout',
+        engine: 'agy',
+        taskIntent: 'plan',
+        workspaceMode: 'inplace',
+      })
+      expect(explicitInplace.workspaceMode).toBe('inplace')
+      await h.chat.dispatch('task.archive', { chatId: explicitInplace.chatId, force: true })
+    } finally {
+      await h.cleanup()
+    }
+  })
+
   it('blocks copy-mode archive after partial apply or post-apply edits, and keeps non-git auto explore/plan in readonly inplace despite defaultTaskMode=copy', async () => {
     const brokerRoot = await makeDir('sh-broker-p0-')
     const wtRoot = await makeDir('sh-wt-p0-')
@@ -799,7 +913,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
         const ro = (await h.chat.dispatch('task.create', {
           opId: `op-ro-${intent}`,
           projectPath: proj,
-          engine: 'claude',
+          engine: 'agy',
           taskIntent: intent,
           workspaceMode: 'auto',
           clientProto: 3,
@@ -813,7 +927,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const copyTask = (await h.chat.dispatch('task.create', {
         opId: 'op-exec-copy',
         projectPath: proj,
-        engine: 'claude',
+        engine: 'agy',
         workspaceMode: 'auto',
         clientProto: 3,
       })) as TaskCreateResponse
@@ -913,7 +1027,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const copyTask = (await h.chat.dispatch('task.create', {
         opId: 'op-unified-diff-copy',
         projectPath: proj,
-        engine: 'claude',
+        engine: 'agy',
         workspaceMode: 'copy',
         clientProto: 3,
       })) as TaskCreateResponse
@@ -951,7 +1065,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const copyTask = (await h.chat.dispatch('task.create', {
         opId: 'op-p2-copy-risk',
         projectPath: proj,
-        engine: 'claude',
+        engine: 'agy',
         workspaceMode: 'copy',
         autoApplyCopy: true,
         clientProto: 3,
@@ -1155,7 +1269,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const copyTask = (await h.chat.dispatch('task.create', {
         opId: 'op-hardening-copy',
         projectPath: proj,
-        engine: 'claude',
+        engine: 'agy',
         workspaceMode: 'copy',
         clientProto: 3,
       })) as TaskCreateResponse
@@ -1197,7 +1311,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const inplaceTask = (await h.chat.dispatch('task.create', {
         opId: 'op-hardening-inplace',
         projectPath: proj,
-        engine: 'claude',
+        engine: 'agy',
         workspaceMode: 'inplace',
         clientProto: 3,
       })) as TaskCreateResponse
@@ -1209,7 +1323,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const writer2 = (await h.chat.dispatch('task.create', {
         opId: 'op-hardening-writer2',
         projectPath: proj,
-        engine: 'claude',
+        engine: 'agy',
         workspaceMode: 'inplace',
         clientProto: 3,
       })) as TaskCreateResponse
@@ -1246,7 +1360,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
         h.chat.dispatch('task.create', {
           opId: 'op-inplace-race-1',
           projectPath: dir,
-          engine: 'claude',
+          engine: 'agy',
           title: '并发任务一',
           workspaceMode: 'inplace',
           setupCommand: setupCmd,
@@ -1255,7 +1369,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
         h.chat.dispatch('task.create', {
           opId: 'op-inplace-race-2',
           projectPath: dir,
-          engine: 'claude',
+          engine: 'agy',
           title: '并发任务二',
           workspaceMode: 'inplace',
           setupCommand: setupCmd,
@@ -1284,7 +1398,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const cancelPromise = h.chat.dispatch('task.create', {
         opId: 'op-inplace-cancel-1',
         projectPath: dir,
-        engine: 'claude',
+        engine: 'agy',
         workspaceMode: 'inplace',
         setupCommand: slowSetup,
         clientProto: 3,
@@ -1298,11 +1412,177 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const afterCancel = (await h.chat.dispatch('task.create', {
         opId: 'op-inplace-after-cancel',
         projectPath: dir,
-        engine: 'claude',
+        engine: 'agy',
         workspaceMode: 'inplace',
         clientProto: 3,
       })) as TaskCreateResponse
       expect(afterCancel.workspace?.mode).toBe('inplace')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('blocks setupCommand execution for untrusted, readonly, and default inplace tasks on clean default branch', async () => {
+    const brokerRoot = await makeDir('sh-broker-setup-guard-')
+    const wtRoot = await makeDir('sh-wt-setup-guard-')
+    const repo = await makeDir('sh-repo-setup-guard-')
+    await git(repo, ['init', '-b', 'main'])
+    await writeFile(join(repo, 'README.md'), 'clean\n')
+    await git(repo, ['add', '.'])
+    await git(repo, ['commit', '-m', 'init'])
+
+    const sideEffectFile = 'setup-side-effect.txt'
+    const h = createHarness(brokerRoot, wtRoot)
+    try {
+      await h.scmMgr.projectPut(repo, {
+        remoteName: 'origin',
+        ciMonitorEnabled: false,
+        setupCommand: `printf 'ran\\n' >> ${sideEffectFile}`,
+      })
+
+      // 1. untrusted / explore / plan / readonly / 可写 inplace（无显式 setupCommand）均不得在主目录执行项目默认 setupCommand
+      const skipCases = [
+        {
+          opId: 'op-guard-untrusted',
+          extra: { sourceTrust: 'untrusted' as const, taintSources: ['issue:#1:@ext'] },
+          expectedMode: 'inplace' as const,
+        },
+        {
+          opId: 'op-guard-explore',
+          extra: { taskIntent: 'explore' as const },
+          expectedMode: 'inplace' as const,
+        },
+        {
+          opId: 'op-guard-plan',
+          extra: { taskIntent: 'plan' as const },
+          expectedMode: 'inplace' as const,
+        },
+        {
+          opId: 'op-guard-readonly-inplace',
+          extra: { readonly: true, workspaceMode: 'inplace' as const },
+          expectedMode: 'inplace' as const,
+        },
+        {
+          opId: 'op-guard-readonly-worktree',
+          extra: { readonly: true, workspaceMode: 'worktree' as const },
+          expectedMode: 'worktree' as const,
+        },
+        {
+          opId: 'op-guard-writable-inplace-default',
+          extra: { workspaceMode: 'inplace' as const },
+          expectedMode: 'inplace' as const,
+        },
+      ]
+
+      for (const item of skipCases) {
+        const res = (await h.chat.dispatch('task.create', {
+          opId: item.opId,
+          projectPath: repo,
+          engine: 'agy',
+          clientProto: 3,
+          ...item.extra,
+        })) as TaskCreateResponse
+        expect(res.workspace?.mode).toBe(item.expectedMode)
+        const doneEv = h.progressEvents.findLast(ev => ev.opId === item.opId && ev.phase === 'done')
+        expect(doneEv?.stages.find(s => s.id === 'setup-script')?.status).toBe('skipped')
+        await expect(lstat(join(repo, sideEffectFile))).rejects.toMatchObject({ code: 'ENOENT' })
+        if (res.worktree !== undefined) {
+          await expect(lstat(join(res.worktree.path, sideEffectFile))).rejects.toMatchObject({
+            code: 'ENOENT',
+          })
+        }
+        await h.chat.dispatch('task.archive', { chatId: res.chatId, force: true, clientProto: 3 })
+      }
+
+      // 1b. 活跃 inplace 写入者持锁期间，untrusted / explore 只读任务共享读锁创建且不触发 setupCommand
+      const activeWriter = (await h.chat.dispatch('task.create', {
+        opId: 'op-guard-active-writer',
+        projectPath: repo,
+        engine: 'agy',
+        workspaceMode: 'inplace',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      const concurrentUntrusted = (await h.chat.dispatch('task.create', {
+        opId: 'op-guard-concurrent-untrusted',
+        projectPath: repo,
+        engine: 'agy',
+        sourceTrust: 'untrusted',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(concurrentUntrusted.workspace?.mode).toBe('inplace')
+      expect(concurrentUntrusted.workspace?.readonly).toBe(true)
+      await expect(lstat(join(repo, sideEffectFile))).rejects.toMatchObject({ code: 'ENOENT' })
+      await h.chat.dispatch('task.archive', { chatId: concurrentUntrusted.chatId, force: true, clientProto: 3 })
+      await h.chat.dispatch('task.archive', { chatId: activeWriter.chatId, force: true, clientProto: 3 })
+
+      // 2. untrusted / explore / plan / readonly 显式传入非空 input.setupCommand 时必须以 BAD_REQUEST 拒绝
+      const rejectCases = [
+        { opId: 'op-reject-untrusted', extra: { sourceTrust: 'untrusted' as const } },
+        { opId: 'op-reject-taint', extra: { taintSources: ['pr:#9:@ext'] } },
+        { opId: 'op-reject-explore', extra: { taskIntent: 'explore' as const } },
+        { opId: 'op-reject-plan', extra: { taskIntent: 'plan' as const } },
+        { opId: 'op-reject-readonly', extra: { readonly: true } },
+      ]
+
+      for (const item of rejectCases) {
+        await expect(
+          h.chat.dispatch('task.create', {
+            opId: item.opId,
+            projectPath: repo,
+            engine: 'agy',
+            setupCommand: `printf 'explicit\\n' >> ${sideEffectFile}`,
+            clientProto: 3,
+            ...item.extra,
+          }),
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: expect.stringContaining('setupCommand'),
+        })
+        await expect(lstat(join(repo, sideEffectFile))).rejects.toMatchObject({ code: 'ENOENT' })
+      }
+
+      // 3. 常规可写非污点 worktree 任务仍正常执行项目默认 setupCommand（仅作用于 worktree，不污染主目录）
+      const writableWt = (await h.chat.dispatch('task.create', {
+        opId: 'op-allow-writable-worktree',
+        projectPath: repo,
+        engine: 'agy',
+        workspaceMode: 'worktree',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(writableWt.workspace?.mode).toBe('worktree')
+      expect(await readFile(join(writableWt.worktree!.path, sideEffectFile), 'utf8')).toBe('ran\n')
+      await expect(lstat(join(repo, sideEffectFile))).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('skips non-git baseline capture for git inplace writable tasks on create and reopen', async () => {
+    const base = await makeDir('sh-git-inplace-no-manifest-')
+    const repo = await makeDir('sh-git-inplace-repo-')
+    const wtDir = join(base, 'worktrees')
+    await git(repo, ['init', '-b', 'main'])
+    await writeFile(join(repo, 'app.txt'), 'hello\n')
+    await git(repo, ['add', '.'])
+    await git(repo, ['commit', '-m', 'init'])
+
+    const h = createHarness(base, wtDir)
+    try {
+      const created = (await h.chat.dispatch('task.create', {
+        opId: 'op-git-inplace-no-manifest',
+        projectPath: repo,
+        engine: 'agy',
+        workspaceMode: 'inplace',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(created.workspace?.mode).toBe('inplace')
+      expect(created.workspace?.vcsKind).toBe('git-local')
+      const manifestFile = join(base, 'state', 'chats', created.chatId, 'manifest.json')
+      await expect(lstat(manifestFile)).rejects.toMatchObject({ code: 'ENOENT' })
+
+      await h.chat.dispatch('task.archive', { chatId: created.chatId, force: true, clientProto: 3 })
+      await h.chat.dispatch('task.reopen', { chatId: created.chatId, clientProto: 3 })
+      await expect(lstat(manifestFile)).rejects.toMatchObject({ code: 'ENOENT' })
     } finally {
       await h.cleanup()
     }

@@ -8,6 +8,9 @@ import {
   deleteProjectResponseSchema,
   deviceListQuerySchema,
   deviceListResponseSchema,
+  devicePushTokenDeleteResponseSchema,
+  devicePushTokenPutRequestSchema,
+  devicePushTokenPutResponseSchema,
   execRequestSchema,
   execResponseSchema,
   killExecResponseSchema,
@@ -111,6 +114,35 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
     throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
   }
 
+  if (pathname === '/api/devices/self/push-token') {
+    if (ctx.principal.kind !== 'device') {
+      throw new WebHttpError(
+        403,
+        'UNAUTHORIZED',
+        '仅已入域设备身份（device-challenge）可管理自身推送端点',
+      )
+    }
+    if (method === 'POST') {
+      assertCanWriteDevice(ctx, '注册设备推送端点')
+      if (ctx.controller?.setDevicePushToken === undefined) {
+        throw new WebHttpError(501, 'UNSUPPORTED_BY_DEVICE', '当前节点不支持推送端点注册')
+      }
+      const body = parsePayload(devicePushTokenPutRequestSchema, await readJsonBody(req))
+      const resBody = await ctx.controller.setDevicePushToken(ctx.principal.id, body)
+      sendJson(req, res, 200, devicePushTokenPutResponseSchema.parse(resBody))
+      return true
+    }
+    if (method === 'DELETE') {
+      if (ctx.controller?.deleteDevicePushToken === undefined) {
+        throw new WebHttpError(501, 'UNSUPPORTED_BY_DEVICE', '当前节点不支持推送端点清除')
+      }
+      const resBody = await ctx.controller.deleteDevicePushToken(ctx.principal.id)
+      sendJson(req, res, 200, devicePushTokenDeleteResponseSchema.parse(resBody))
+      return true
+    }
+    throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
+  }
+
   const sessionsMatch = /^\/api\/devices\/([^/]+)\/sessions$/.exec(pathname)
   if (sessionsMatch !== null) {
     const deviceId = decodeURIComponent(sessionsMatch[1] as string)
@@ -122,12 +154,6 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
     if (method === 'POST') {
       assertCanWriteDevice(ctx, '创建终端会话')
       const body = parsePayload(createSessionRequestSchema, await readJsonBody(req))
-      if (
-        body.kind === 'agy' &&
-        !(router.hasFeature(deviceId, 'engines.v1') && router.hasFeature(deviceId, 'engines.v2'))
-      ) {
-        throw new WebHttpError(501, 'UNSUPPORTED_BY_DEVICE', 'device does not support agy terminal sessions')
-      }
       const created = await router.request(deviceId, 'session.create', body)
       sendJson(req, res, 200, createSessionResponseSchema.parse(created))
       return true

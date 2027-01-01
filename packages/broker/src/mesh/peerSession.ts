@@ -2,16 +2,12 @@ import { randomUUID } from 'node:crypto'
 
 import {
   ChatSummaryChangeTracker,
-  hasEnginesV2,
-  hasBotV1,
-  hasMeshV1,
-  hasScmV1,
-  hasTasksV1,
   type BrokerEvtBody,
   type BrokerEvtOp,
   type BrokerFeature,
   type BrokerRequestFrame,
   type EngineStatusMap,
+  type Metrics,
   type PeerProjectItem,
 } from '@starhive/protocol'
 
@@ -46,11 +42,7 @@ import type { TmuxManager } from '../tmux.js'
 import type { Updater } from '../updater.js'
 import { join } from 'node:path'
 
-import {
-  assertPeerRequestAuthorized,
-  createLocalChatMetaResolver,
-  createLocalChatProjectPathResolver,
-} from './peerAuthz.js'
+import { assertPeerRequestAuthorized } from './peerAuthz.js'
 import type { LocalProjectsStore } from './localProjects.js'
 import type { LocalUsageStore } from './localUsage.js'
 
@@ -181,7 +173,7 @@ export class PeerSession {
   }
 
   get chatCapable(): boolean {
-    return this.runtime.deps.chat !== null && this.hasFeature('chat.v2')
+    return this.runtime.deps.chatSupported && this.runtime.deps.chat !== null
   }
 
   writeTerminal(channelId: number, payload: Uint8Array): boolean {
@@ -217,12 +209,6 @@ export class PeerSession {
       peerDeviceId: this.peerDeviceId,
       selfDeviceId: this.runtime.deps.deviceId,
       workspace: ws,
-      ...(brokerRoot !== null
-        ? {
-            resolveChatProjectPath: createLocalChatProjectPathResolver(brokerRoot),
-            resolveChatMeta: createLocalChatMetaResolver(brokerRoot),
-          }
-        : {}),
     })
 
     // mesh.v1 专属 RPC：本地项目、本地用量查询、本地 Web 开关、Tailnet 能力化策略管理、受控 sudo。
@@ -245,6 +231,7 @@ export class PeerSession {
         brokerRoot,
         selfDeviceId: this.runtime.deps.deviceId,
         homeDir: this.runtime.deps.home,
+        logger: this.runtime.deps.logger,
       })
     }
 
@@ -302,15 +289,6 @@ export class PeerSession {
         ...(this.runtime.deps.engineLogin !== undefined
           ? { engineLogin: this.runtime.deps.engineLogin }
           : {}),
-        hasFeature: feature => this.hasFeature(feature),
-        requireFeature: feature => {
-          if (!this.hasFeature(feature)) {
-            throw new BrokerRequestError(
-              'BAD_REQUEST',
-              `op requires negotiated feature ${feature}`,
-            )
-          }
-        },
         requireEngines: () => {
           if (this.runtime.deps.engines === null) {
             throw new BrokerRequestError('INTERNAL', 'engine management requires a broker root')
@@ -440,7 +418,7 @@ export class DeviceRuntime {
         : false
     let delivered = false
     for (const session of this.sessions) {
-      if (session.isClosed || !session.hasFeature('chat.v2')) continue
+      if (session.isClosed) continue
       if (body.subscriptionId !== undefined) {
         if (!session.ownsSubscriptionId(body.subscriptionId)) continue
       } else if (!summaryChanged && !session.ownsChat(body.chatId)) {
@@ -454,7 +432,7 @@ export class DeviceRuntime {
   fanoutTaskSetupProgress(body: BrokerEvtBody<'task.setupProgress'>): boolean {
     let delivered = false
     for (const session of this.sessions) {
-      if (session.isClosed || !hasTasksV1(session.negotiated)) continue
+      if (session.isClosed) continue
       if (session.sendEvent('task.setupProgress', body)) delivered = true
     }
     return delivered
@@ -463,7 +441,7 @@ export class DeviceRuntime {
   fanoutTaskRemoteStatus(body: BrokerEvtBody<'task.remoteStatus'>): boolean {
     let delivered = false
     for (const session of this.sessions) {
-      if (session.isClosed || !hasScmV1(session.negotiated)) continue
+      if (session.isClosed) continue
       if (session.sendEvent('task.remoteStatus', body)) delivered = true
     }
     return delivered
@@ -472,7 +450,7 @@ export class DeviceRuntime {
   fanoutBotEvent(body: BrokerEvtBody<'bot.event'>): boolean {
     let delivered = false
     for (const session of this.sessions) {
-      if (session.isClosed || !hasBotV1(session.negotiated)) continue
+      if (session.isClosed) continue
       if (session.sendEvent('bot.event', body)) delivered = true
     }
     return delivered
@@ -480,14 +458,22 @@ export class DeviceRuntime {
 
   fanoutEnginesStatus(engines: EngineStatusMap): void {
     for (const session of this.sessions) {
-      if (session.isClosed || !session.hasFeature('engines.v1')) continue
+      if (session.isClosed) continue
       session.sendEvent('engines.status', { engines })
+    }
+  }
+
+  fanoutMetrics(metrics: Metrics, terminalReady?: boolean): void {
+    const body = terminalReady !== undefined ? { metrics, terminalReady } : { metrics }
+    for (const session of this.sessions) {
+      if (session.isClosed || session.isLocal) continue
+      session.sendEvent('metrics.update', body)
     }
   }
 
   fanoutProjectsChanged(projects: PeerProjectItem[]): void {
     for (const session of this.sessions) {
-      if (session.isClosed || !hasMeshV1(session.negotiated)) continue
+      if (session.isClosed) continue
       session.sendEvent('projects.changed', { projects })
     }
   }
@@ -495,7 +481,7 @@ export class DeviceRuntime {
   fanoutUpdateProgress(body: BrokerEvtBody<'update.progress'>): boolean {
     let delivered = false
     for (const session of this.sessions) {
-      if (session.isClosed || !hasMeshV1(session.negotiated)) continue
+      if (session.isClosed) continue
       if (session.sendEvent('update.progress', body)) delivered = true
     }
     return delivered
@@ -504,18 +490,10 @@ export class DeviceRuntime {
   fanoutUpdateFailed(body: BrokerEvtBody<'update.failed'>): boolean {
     let delivered = false
     for (const session of this.sessions) {
-      if (session.isClosed || !hasMeshV1(session.negotiated)) continue
+      if (session.isClosed) continue
       if (session.sendEvent('update.failed', body)) delivered = true
     }
     return delivered
-  }
-
-  /** 是否存在任意协商了某特性的活跃会话（供 ChatManager 等设备级能力门控）。 */
-  anySessionHas(predicate: (features: readonly BrokerFeature[]) => boolean): boolean {
-    for (const session of this.sessions) {
-      if (!session.isClosed && predicate(session.negotiated)) return true
-    }
-    return false
   }
 
   /** 聚合全部活跃会话的 exec 计数，供 Updater drain 使用。 */
@@ -534,11 +512,6 @@ export class DeviceRuntime {
     options?: { notify?: boolean },
   ): void {
     for (const session of this.sessions) session.terminal.closeAll(reason, options)
-  }
-
-  /** 检查是否有任意活跃会话支持 engines.v2。 */
-  hasAnyEnginesV2(): boolean {
-    return this.anySessionHas(hasEnginesV2)
   }
 
   async closeAllSessions(): Promise<void> {

@@ -8,13 +8,22 @@ import type {
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
-import { basename } from '../../copy'
 import { formatMissionBadge, MissionBoard } from '../chat/MissionBoard'
+import { formatStageWorkspaceLocation } from '../chat/missionBoardHelpers'
 import { HostMissionStatusSidebar, type MissionStageTarget } from './HostMissionStatusSidebar'
 import previewStyles from './HostTaskPreview.module.css'
 import styles from './HostWorkspace.module.css'
 
 export type { MissionStageTarget }
+
+export interface HostCanvasTaskActionContext {
+  /** 仅主 Turn 运行态（`turnState === 'running'`），用于决定「停止主 Turn」与「插话发送」。 */
+  isRunning: boolean
+  isTurnRunning: boolean
+  hasRunningBgTasks: boolean
+  runningBgCount: number
+  disabled: boolean
+}
 
 export interface HostCanvasMissionPreviewProps {
   deviceId: string
@@ -33,7 +42,7 @@ export interface HostCanvasMissionPreviewProps {
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onMissionChanged?: () => void
   onToast?: (message: string) => void
-  extraHeaderActions?: (ctx: { isRunning: boolean; disabled: boolean }) => ReactNode
+  extraHeaderActions?: (ctx: HostCanvasTaskActionContext) => ReactNode
 }
 
 /** 判断当前任务是否为 L2 编排型 Mission（不运行主对话 LLM，由 MissionRunner 确定性编排阶段子任务）。 */
@@ -173,6 +182,7 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
           resume: '已恢复并继续推进 Mission',
           cancel: '已取消 Mission',
           skip_stage: '已跳过阶段',
+          rerun_verify: '已触发重跑终态验收',
         }
         props.onToast?.(toastMap[action])
       } catch (err) {
@@ -266,9 +276,9 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
           </div>
           <p
             className={previewStyles.missionGoalLine}
-            title={ledger?.goal ?? task.projectPath}
+            title={ledger?.goal ?? formatStageWorkspaceLocation({ projectPath: task.projectPath })}
           >
-            {ledger?.goal ?? basename(task.projectPath)}
+            {ledger?.goal ?? formatStageWorkspaceLocation({ projectPath: task.projectPath })}
           </p>
         </div>
 
@@ -384,7 +394,13 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
           >
             进入主会话 ↗
           </button>
-          {props.extraHeaderActions?.({ isRunning: isActive, disabled })}
+          {props.extraHeaderActions?.({
+            isRunning: isActive,
+            isTurnRunning: isActive,
+            hasRunningBgTasks: false,
+            runningBgCount: 0,
+            disabled,
+          })}
         </div>
 
         {totalStages > 0 ? (

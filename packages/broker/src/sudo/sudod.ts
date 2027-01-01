@@ -1,16 +1,50 @@
-import { spawn, spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { chmodSync, chownSync, existsSync, mkdirSync, unlinkSync } from 'node:fs'
-import { connect, createServer, type Server, type Socket } from 'node:net'
-import { dirname } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs'
+import { createServer, type Server, type Socket } from 'node:net'
+import { homedir } from 'node:os'
+import { dirname, resolve } from 'node:path'
+
+import type { SudoAuditEntry, SudoExecRequest, SudoOsIsolation } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
+import {
+  probeChildMountNamespaceSupport,
+  runPrivilegedChild,
+  type RunPrivilegedChildOptions,
+} from './mountIsolation.js'
+import {
+  appendSudoAuditToFile,
+  DEFAULT_SUDO_MAX_TIMEOUT_MS,
+  DEFAULT_SUDO_TIMEOUT_MS,
+  DEFAULT_SUDOD_AUDIT_PATH,
+  DEFAULT_SUDOD_POLICY_PATH,
+  DEFAULT_SUDOD_SYSTEMD_UNIT_PATH,
+  evaluateSudoPolicy,
+  formatSudoCommand,
+  loadSudoPolicyFromFile,
+  readSudoAuditFromFile,
+  redactSudoText,
+  summarizeSudoPolicy,
+} from './policyAndAudit.js'
+import {
+  collectChildMountMaskDirs,
+  inspectSudodSystemdUnitNeedsRefresh,
+} from './protectedPaths.js'
+import {
+  MAX_SUDOD_LINE_BYTES,
+  resolveSudodSocketPath,
+  SUDOD_AUTH_TOKEN_ENV,
+  verifySudodAuthToken,
+  type SudodExecResult,
+  type SudodRequest,
+  type SudodResponse,
+  type SudodStatusBody,
+} from './sudodClient.js'
 
-export const DEFAULT_SUDOD_SOCKET_PATH = '/run/starhive-sudod/sudod.sock'
-export const MAX_SUDO_OUTPUT_BYTES = 2 * 1024 * 1024
-export const MAX_SUDOD_LINE_BYTES = 1024 * 1024
-const KILL_GRACE_MS = 5_000
-const PING_TIMEOUT_MS = 2_000
+export * from './sudodClient.js'
+export { runPrivilegedChild, type RunPrivilegedChildOptions } from './mountIsolation.js'
+
 const PEERCRED_TIMEOUT_MS = 2_000
 
 const LINUX_PEERCRED_SCRIPT =
@@ -41,191 +75,47 @@ export function resolveSocketPeerUidPosix(socket: Socket): number | null {
   return Number.isSafeInteger(uid) && uid >= 0 ? uid : null
 }
 
-export function resolveSudodSocketPath(override?: string): string {
-  const fromArg = override?.trim()
-  if (fromArg !== undefined && fromArg.length > 0) return fromArg
-  const fromEnv = process.env['STARHIVE_SUDOD_SOCKET']?.trim()
-  if (fromEnv !== undefined && fromEnv.length > 0) return fromEnv
-  return DEFAULT_SUDOD_SOCKET_PATH
-}
-
-export interface SudodExecParams {
-  argv?: string[]
-  shell?: string
-  cwd?: string
-  timeoutMs: number
-}
-
-export interface SudodExecResult {
-  exitCode: number | null
-  signal: string | null
-  stdout: string
-  stderr: string
-  truncated: boolean
-  durationMs: number
-}
-
-interface SudodRequest {
-  id: string
-  op: 'ping' | 'exec'
-  params?: SudodExecParams
-}
-
-interface SudodResponse {
-  id: string
-  ok: boolean
-  body?: unknown
-  error?: string
-}
-
 export interface SudodServerOptions {
   socketPath?: string
   allowedUid?: number
   allowedGid?: number
+  /** Broker 主进程共享认证密钥（未提供时读取 authTokenPath / 环境变量，否则生成随机密钥并 fail-closed）。 */
+  authToken?: string
+  /** root-only 认证密钥文件路径（如 `/etc/starhive-sudod/auth.token`）。 */
+  authTokenPath?: string
+  /** root-only 策略文件路径（默认 `/etc/starhive-sudod/sudo-policy.json`）。 */
+  policyPath?: string
+  /** root-only 审计日志文件路径（默认 `/var/log/starhive-sudod/sudo-audit.jsonl`）。 */
+  auditPath?: string
+  /** Broker 根目录（用于在 root 侧保护 `<brokerRoot>/state`）。 */
+  brokerRoot?: string
+  /** Broker 所属用户 HOME 目录（用于在 root 侧保护 `starhive-net` / `starhive-hub` / auth drop-in）。 */
+  brokerHome?: string
   /** 可选：单行请求缓冲上限（字节，默认 1 MiB）。 */
   maxLineBytes?: number
   /** 可选：连接受理处对端 UID 探测函数（Linux/macOS 默认启用 SO_PEERCRED/LOCAL_PEERCRED 校验）。 */
   resolvePeerUid?: (socket: Socket) => number | null
+  /** 可选：覆盖运行平台（测试用）。 */
+  platform?: NodeJS.Platform
+  /** 可选：覆盖 systemd unit 路径（测试用）。 */
+  unitPath?: string
+  /** Linux 子进程 Mount Namespace 模式：`auto`（Linux root 强制启用）、`required`（强制 Fail-Closed）、`disabled`。 */
+  childMountIsolationMode?: 'auto' | 'required' | 'disabled'
+  /** 测试可注入：覆盖子进程 Mount Namespace 可用性探测。 */
+  probeChildMountIsolation?: () => boolean
+  /** 测试可注入：覆盖 `unshare` 二进制路径。 */
+  unsharePath?: string
+  /** 可选：额外需在子进程 Mount Namespace 中遮蔽的目录。 */
+  extraMountMaskDirs?: readonly string[]
   logger?: Logger
 }
 
 export interface SudodServerHandle {
   readonly socketPath: string
+  readonly authToken: string
+  readonly policyPath: string
+  readonly auditPath: string
   close(): Promise<void>
-}
-
-function buildCleanRootEnv(): NodeJS.ProcessEnv {
-  return {
-    PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-    HOME: '/root',
-    LANG: process.env['LANG'] ?? 'C.UTF-8',
-    LC_ALL: process.env['LC_ALL'] ?? process.env['LANG'] ?? 'C.UTF-8',
-  }
-}
-
-function killProcessGroup(pid: number | undefined, signal: NodeJS.Signals): void {
-  if (pid === undefined || pid <= 0) return
-  try {
-    process.kill(-pid, signal)
-  } catch {
-    try {
-      process.kill(pid, signal)
-    } catch {
-      // 进程已退出。
-    }
-  }
-}
-
-/** 在当前进程直接执行命令（供 sudod 或单测复用，独立进程组 + 输出上限 + 超时强杀）。 */
-export function runPrivilegedChild(
-  params: SudodExecParams,
-  abortSignal?: AbortSignal,
-): Promise<SudodExecResult> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const startedAt = Date.now()
-    let file: string
-    let args: string[]
-    if (params.argv !== undefined && params.argv.length > 0) {
-      file = params.argv[0]!
-      args = params.argv.slice(1)
-    } else if (params.shell !== undefined && params.shell.length > 0) {
-      file = '/bin/sh'
-      args = ['-c', params.shell]
-    } else {
-      rejectPromise(new Error('invalid exec params: argv or shell required'))
-      return
-    }
-
-    const child = spawn(file, args, {
-      cwd: params.cwd,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: true,
-      env: buildCleanRootEnv(),
-    })
-
-    const outChunks: Buffer[] = []
-    const errChunks: Buffer[] = []
-    let outBytes = 0
-    let errBytes = 0
-    let truncated = false
-    let settled = false
-    let killTimer: ReturnType<typeof setTimeout> | null = null
-
-    const triggerKill = (): void => {
-      killProcessGroup(child.pid, 'SIGTERM')
-      killTimer = setTimeout(() => {
-        killProcessGroup(child.pid, 'SIGKILL')
-      }, KILL_GRACE_MS)
-      killTimer.unref()
-    }
-
-    const timeoutHandle = setTimeout(() => {
-      triggerKill()
-    }, Math.max(1_000, params.timeoutMs))
-    timeoutHandle.unref()
-
-    const onAbort = (): void => triggerKill()
-    abortSignal?.addEventListener('abort', onAbort, { once: true })
-
-    const cleanup = (): void => {
-      clearTimeout(timeoutHandle)
-      if (killTimer !== null) clearTimeout(killTimer)
-      abortSignal?.removeEventListener('abort', onAbort)
-    }
-
-    child.stdout?.on('data', (chunk: Buffer) => {
-      if (outBytes >= MAX_SUDO_OUTPUT_BYTES) {
-        truncated = true
-        return
-      }
-      const remaining = MAX_SUDO_OUTPUT_BYTES - outBytes
-      if (chunk.byteLength > remaining) {
-        outChunks.push(chunk.subarray(0, remaining))
-        outBytes = MAX_SUDO_OUTPUT_BYTES
-        truncated = true
-      } else {
-        outChunks.push(chunk)
-        outBytes += chunk.byteLength
-      }
-    })
-
-    child.stderr?.on('data', (chunk: Buffer) => {
-      if (errBytes >= MAX_SUDO_OUTPUT_BYTES) {
-        truncated = true
-        return
-      }
-      const remaining = MAX_SUDO_OUTPUT_BYTES - errBytes
-      if (chunk.byteLength > remaining) {
-        errChunks.push(chunk.subarray(0, remaining))
-        errBytes = MAX_SUDO_OUTPUT_BYTES
-        truncated = true
-      } else {
-        errChunks.push(chunk)
-        errBytes += chunk.byteLength
-      }
-    })
-
-    child.once('error', error => {
-      if (settled) return
-      settled = true
-      cleanup()
-      rejectPromise(error)
-    })
-
-    child.once('close', (code, sig) => {
-      if (settled) return
-      settled = true
-      cleanup()
-      resolvePromise({
-        exitCode: code,
-        signal: sig,
-        stdout: Buffer.concat(outChunks).toString('utf8'),
-        stderr: Buffer.concat(errChunks).toString('utf8'),
-        truncated,
-        durationMs: Math.max(0, Date.now() - startedAt),
-      })
-    })
-  })
 }
 
 function verifySocketPeerUid(
@@ -263,16 +153,102 @@ function verifySocketPeerUid(
   return true
 }
 
+interface SudodRuntimeContext {
+  authToken: string
+  policyPath: string
+  auditPath: string
+  brokerRoot: string
+  brokerHome: string
+  extraSensitiveDirs: string[]
+  platform: NodeJS.Platform
+  unitPath: string
+  enforceChildMountIsolation: boolean
+  childMountNsAvailable: boolean
+  childMountMaskDirs: string[]
+  unsharePath?: string
+  logger: Logger
+}
+
+function resolveOsIsolation(ctx: SudodRuntimeContext): SudoOsIsolation {
+  if (ctx.platform !== 'linux') return 'none'
+  const hasSystemdUnit = existsSync(ctx.unitPath)
+  if (ctx.enforceChildMountIsolation && ctx.childMountNsAvailable) {
+    return 'systemd+child-mntns'
+  }
+  return hasSystemdUnit ? 'systemd-only' : 'none'
+}
+
+function resolveServerAuthToken(options: SudodServerOptions): string {
+  const explicit = options.authToken?.trim()
+  if (explicit !== undefined && explicit.length > 0) return explicit
+  const tokenPath = options.authTokenPath?.trim()
+  if (tokenPath !== undefined && tokenPath.length > 0) {
+    if (!existsSync(tokenPath)) {
+      throw new Error(`sudod auth token file not found: ${tokenPath}`)
+    }
+    const content = readFileSync(tokenPath, 'utf8').trim()
+    if (content.length === 0) {
+      throw new Error(`sudod auth token file is empty: ${tokenPath}`)
+    }
+    return content
+  }
+  const fromEnv = process.env[SUDOD_AUTH_TOKEN_ENV]?.trim()
+  delete process.env[SUDOD_AUTH_TOKEN_ENV]
+  if (fromEnv !== undefined && fromEnv.length > 0) return fromEnv
+  return randomBytes(32).toString('hex')
+}
+
 /**
  * 启动独立系统级特权 Helper Daemon（`starhive-sudod`）。
  * 监听受权 Unix Domain Socket（目录 `0700` + listen 前受限 umask `0177` + `0600` + 属主为授权 Broker 用户），
- * 绕开 Linux `NoNewPrivileges=true` 并消除启动期权限 TOCTOU 窗口。
+ * 强制校验 Broker 认证凭据、在 root 侧执行默认拒绝结构化策略评估、Linux 子进程 Mount Namespace 遮蔽并写入不可跳过审计日志。
  */
 export async function startSudodServer(options: SudodServerOptions = {}): Promise<SudodServerHandle> {
   const socketPath = resolveSudodSocketPath(options.socketPath)
   const logger = options.logger ?? silentLogger
-  const sockDir = dirname(socketPath)
+  const authToken = resolveServerAuthToken(options)
+  const policyPath = resolve(options.policyPath ?? DEFAULT_SUDOD_POLICY_PATH)
+  const auditPath = resolve(options.auditPath ?? DEFAULT_SUDOD_AUDIT_PATH)
+  const brokerRoot = options.brokerRoot?.trim() ? resolve(options.brokerRoot) : ''
+  const brokerHome = options.brokerHome?.trim() ? resolve(options.brokerHome) : homedir()
+  const platform = options.platform ?? process.platform
+  const unitPath = options.unitPath ?? DEFAULT_SUDOD_SYSTEMD_UNIT_PATH
   const isRoot = typeof process.getuid === 'function' && process.getuid() === 0
+  const mode = options.childMountIsolationMode ?? 'auto'
+  const enforceChildMountIsolation =
+    platform === 'linux' && (mode === 'required' || (mode === 'auto' && isRoot))
+  const childMountNsAvailable = enforceChildMountIsolation
+    ? (options.probeChildMountIsolation
+        ? options.probeChildMountIsolation()
+        : probeChildMountNamespaceSupport(platform, options.unsharePath))
+    : false
+  const childMountMaskDirs = collectChildMountMaskDirs({
+    policyPath,
+    auditPath,
+    ...(options.authTokenPath?.trim() ? { authTokenPath: options.authTokenPath } : {}),
+    ...(options.extraMountMaskDirs !== undefined ? { extraMaskDirs: options.extraMountMaskDirs } : {}),
+  })
+  const extraSensitiveDirs = [
+    policyPath,
+    auditPath,
+    ...(options.authTokenPath?.trim() ? [resolve(options.authTokenPath)] : []),
+  ]
+  const runtimeCtx: SudodRuntimeContext = {
+    authToken,
+    policyPath,
+    auditPath,
+    brokerRoot,
+    brokerHome,
+    extraSensitiveDirs,
+    platform,
+    unitPath,
+    enforceChildMountIsolation,
+    childMountNsAvailable,
+    childMountMaskDirs,
+    ...(options.unsharePath !== undefined ? { unsharePath: options.unsharePath } : {}),
+    logger,
+  }
+  const sockDir = dirname(socketPath)
 
   mkdirSync(sockDir, { recursive: true, mode: 0o700 })
   try {
@@ -298,9 +274,7 @@ export async function startSudodServer(options: SudodServerOptions = {}): Promis
   const maxLineBytes = Math.max(1, options.maxLineBytes ?? MAX_SUDOD_LINE_BYTES)
   const peerUidResolver =
     options.resolvePeerUid ??
-    (process.platform === 'linux' || process.platform === 'darwin'
-      ? resolveSocketPeerUidPosix
-      : undefined)
+    (platform === 'linux' || platform === 'darwin' ? resolveSocketPeerUidPosix : undefined)
 
   const sockets = new Set<Socket>()
   const server: Server = createServer(socket => {
@@ -343,13 +317,12 @@ export async function startSudodServer(options: SudodServerOptions = {}): Promis
         bufBytes = Buffer.byteLength(buf, 'utf8')
         nl = buf.indexOf('\n')
         if (line.length === 0) continue
-        void handleSudodLine(line, socket, abort.signal, logger)
+        void handleSudodLine(line, socket, abort.signal, runtimeCtx)
       }
     })
   })
 
   await new Promise<void>((resolveListen, rejectListen) => {
-    // listen 前临时收紧 umask 为 0o177，保证 socket 文件一经创建即为 0o600，消除 listen→chmod TOCTOU。
     const prevUmask = typeof process.umask === 'function' ? process.umask(0o177) : undefined
     const restoreUmask = (): void => {
       if (prevUmask !== undefined && typeof process.umask === 'function') {
@@ -382,6 +355,9 @@ export async function startSudodServer(options: SudodServerOptions = {}): Promis
 
   return {
     socketPath,
+    authToken,
+    policyPath,
+    auditPath,
     async close(): Promise<void> {
       for (const sock of sockets) {
         try {
@@ -401,11 +377,19 @@ export async function startSudodServer(options: SudodServerOptions = {}): Promis
   }
 }
 
+function safeAppendSudodAudit(ctx: SudodRuntimeContext, entry: SudoAuditEntry): void {
+  try {
+    appendSudoAuditToFile(ctx.auditPath, entry)
+  } catch (err) {
+    ctx.logger.warn(`sudod audit write failed: ${(err as Error).message}`)
+  }
+}
+
 async function handleSudodLine(
   line: string,
   socket: Socket,
   abortSignal: AbortSignal,
-  logger: Logger,
+  ctx: SudodRuntimeContext,
 ): Promise<void> {
   let req: SudodRequest
   try {
@@ -415,6 +399,33 @@ async function handleSudodLine(
     return
   }
   const id = typeof req.id === 'string' ? req.id : ''
+  if (!verifySudodAuthToken(req.authToken, ctx.authToken)) {
+    const reason = 'sudod 认证失败：缺少或无效的 Broker 认证凭据'
+    ctx.logger.warn(`sudod audit: rejected unauthenticated UDS request (op=${String(req.op)})`)
+    const cmd =
+      req.op === 'exec' && req.params !== undefined
+        ? formatSudoCommand({
+            ...(req.params.argv !== undefined ? { argv: req.params.argv } : {}),
+            ...(req.params.shell !== undefined ? { shell: req.params.shell } : {}),
+          })
+        : `sudod:${String(req.op)}`
+    safeAppendSudodAudit(ctx, {
+      id: randomUUID(),
+      ts: new Date().toISOString(),
+      source: req.meta?.source === 'remote' ? 'remote' : 'local',
+      callerDeviceId: 'unauthenticated-uds',
+      callerRole: 'unknown',
+      backend: 'sudod',
+      command: cmd,
+      decision: 'denied',
+      denialCode: 'SUDOD_AUTH_FAILED',
+      error: reason,
+    })
+    sendSudodResponse(socket, { id, ok: false, code: 'UNAUTHORIZED', error: reason })
+    socket.destroy()
+    return
+  }
+
   try {
     if (req.op === 'ping') {
       sendSudodResponse(socket, {
@@ -424,15 +435,131 @@ async function handleSudodLine(
       })
       return
     }
+    if (req.op === 'status') {
+      const policy = loadSudoPolicyFromFile(ctx.policyPath)
+      const policySummary = summarizeSudoPolicy(policy)
+      const body: SudodStatusBody = {
+        enabled: policy.enabled,
+        allowRemote: policy.allowRemote,
+        osIsolation: resolveOsIsolation(ctx),
+        unitNeedsRefresh: inspectSudodSystemdUnitNeedsRefresh(ctx.unitPath, ctx.platform),
+        legacyUnrestrictedRemoteBlocked: policySummary.legacyUnrestrictedRemoteBlocked,
+        policySummary,
+      }
+      sendSudodResponse(socket, { id, ok: true, body })
+      return
+    }
+    if (req.op === 'audit') {
+      const entries = readSudoAuditFromFile(ctx.auditPath, req.limit ?? 20)
+      sendSudodResponse(socket, { id, ok: true, body: { entries } })
+      return
+    }
     if (req.op === 'exec' && req.params !== undefined) {
-      const result = await runPrivilegedChild(req.params, abortSignal)
-      sendSudodResponse(socket, { id, ok: true, body: result })
+      const policy = loadSudoPolicyFromFile(ctx.policyPath)
+      const execReq: SudoExecRequest = {
+        ...(req.params.argv !== undefined ? { argv: req.params.argv } : {}),
+        ...(req.params.shell !== undefined ? { shell: req.params.shell } : {}),
+        ...(req.params.cwd !== undefined ? { cwd: req.params.cwd } : {}),
+        ...(req.meta?.reason !== undefined ? { reason: req.meta.reason } : {}),
+      }
+      const isRemote = req.meta?.source === 'remote'
+      const source: 'local' | 'remote' = isRemote ? 'remote' : 'local'
+      const auditId = req.meta?.auditId?.trim() || randomUUID()
+      const ts = new Date().toISOString()
+      const callerDeviceId = req.meta?.callerDeviceId?.trim() || 'direct-uds'
+      const callerRole = req.meta?.callerRole?.trim() || 'unknown'
+      const command = formatSudoCommand(execReq)
+      const baseAudit = {
+        id: auditId,
+        ts,
+        source,
+        callerDeviceId,
+        callerRole,
+        backend: 'sudod' as const,
+        command,
+        ...(req.params.cwd !== undefined ? { cwd: req.params.cwd } : {}),
+        ...(req.meta?.reason !== undefined ? { reason: req.meta.reason } : {}),
+      }
+      const evalRes = evaluateSudoPolicy(
+        policy,
+        execReq,
+        isRemote,
+        ctx.brokerRoot,
+        ctx.brokerHome,
+        ctx.extraSensitiveDirs,
+        ctx.platform,
+      )
+      if (!evalRes.allowed) {
+        const reason = evalRes.reason ?? '策略拒绝'
+        safeAppendSudodAudit(ctx, {
+          ...baseAudit,
+          decision: 'denied',
+          ...(evalRes.denialCode !== undefined ? { denialCode: evalRes.denialCode } : {}),
+          error: reason,
+        })
+        sendSudodResponse(socket, { id, ok: false, code: 'UNAUTHORIZED', error: reason })
+        return
+      }
+
+      const wantChildMntNs = isRemote ? true : policy.childMountIsolation !== false
+      let childOpts: RunPrivilegedChildOptions | undefined
+      if (ctx.enforceChildMountIsolation && wantChildMntNs) {
+        if (!ctx.childMountNsAvailable) {
+          if (isRemote) {
+            const reason =
+              '安全护栏拒绝：宿主机无法创建子进程 Mount Namespace 遮蔽 /etc/starhive-sudod 与 /var/log/starhive-sudod，按 Fail-Closed 拒绝远程 sudo.exec（请检查 util-linux unshare 与内核 mount namespace 权限）'
+            safeAppendSudodAudit(ctx, {
+              ...baseAudit,
+              decision: 'denied',
+              denialCode: 'MOUNT_ISOLATION_UNAVAILABLE',
+              error: reason,
+            })
+            sendSudodResponse(socket, { id, ok: false, code: 'UNAUTHORIZED', error: reason })
+            return
+          }
+          ctx.logger.warn('sudod: child mount namespace unavailable for local exec; continuing without child mntns')
+        } else {
+          childOpts = {
+            mountMaskDirs: ctx.childMountMaskDirs,
+            ...(ctx.unsharePath !== undefined ? { unsharePath: ctx.unsharePath } : {}),
+          }
+        }
+      }
+
+      const defaultTimeout = policy.defaultTimeoutMs ?? DEFAULT_SUDO_TIMEOUT_MS
+      const maxTimeout = Math.max(defaultTimeout, policy.maxTimeoutMs ?? DEFAULT_SUDO_MAX_TIMEOUT_MS)
+      const timeoutMs = Math.min(maxTimeout, Math.max(1_000, req.params.timeoutMs || defaultTimeout))
+      try {
+        const raw = await runPrivilegedChild({ ...req.params, timeoutMs }, abortSignal, childOpts)
+        const result: SudodExecResult = {
+          ...raw,
+          stdout: redactSudoText(raw.stdout),
+          stderr: redactSudoText(raw.stderr),
+        }
+        safeAppendSudodAudit(ctx, {
+          ...baseAudit,
+          decision: 'allowed',
+          ...(evalRes.matchedRule !== undefined ? { matchedRule: evalRes.matchedRule } : {}),
+          exitCode: result.exitCode,
+          signal: result.signal,
+          durationMs: result.durationMs,
+        })
+        sendSudodResponse(socket, { id, ok: true, body: result })
+      } catch (err) {
+        safeAppendSudodAudit(ctx, {
+          ...baseAudit,
+          decision: 'allowed',
+          ...(evalRes.matchedRule !== undefined ? { matchedRule: evalRes.matchedRule } : {}),
+          error: (err as Error).message,
+        })
+        throw err
+      }
       return
     }
     sendSudodResponse(socket, { id, ok: false, error: `unsupported sudod op: ${String(req.op)}` })
   } catch (error) {
-    logger.warn(`sudod request failed: ${(error as Error).message}`)
-    sendSudodResponse(socket, { id, ok: false, error: (error as Error).message })
+    ctx.logger.warn(`sudod request failed: ${(error as Error).message}`)
+    sendSudodResponse(socket, { id, ok: false, code: 'INTERNAL', error: (error as Error).message })
   }
 }
 
@@ -443,82 +570,4 @@ function sendSudodResponse(socket: Socket, res: SudodResponse): void {
   } catch {
     // ignore write after close
   }
-}
-
-function callSudod(
-  socketPath: string,
-  req: SudodRequest,
-  timeoutMs: number,
-): Promise<SudodResponse> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const socket = connect(socketPath)
-    let buf = ''
-    let settled = false
-
-    const timer = setTimeout(() => {
-      if (settled) return
-      settled = true
-      socket.destroy()
-      rejectPromise(new Error(`sudod request timed out after ${timeoutMs}ms`))
-    }, timeoutMs)
-    timer.unref()
-
-    const done = (fn: () => void): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      socket.end()
-      fn()
-    }
-
-    socket.setEncoding('utf8')
-    socket.once('error', error => {
-      done(() => rejectPromise(error))
-    })
-    socket.once('connect', () => {
-      socket.write(`${JSON.stringify(req)}\n`)
-    })
-    socket.on('data', (chunk: string) => {
-      buf += chunk
-      const nl = buf.indexOf('\n')
-      if (nl === -1) return
-      const line = buf.slice(0, nl).trim()
-      try {
-        const res = JSON.parse(line) as SudodResponse
-        done(() => resolvePromise(res))
-      } catch (error) {
-        done(() => rejectPromise(error))
-      }
-    })
-    socket.once('close', () => {
-      if (!settled) {
-        done(() => rejectPromise(new Error('sudod socket closed before response')))
-      }
-    })
-  })
-}
-
-export async function pingSudod(socketPath: string): Promise<boolean> {
-  if (!existsSync(socketPath)) return false
-  try {
-    const res = await callSudod(socketPath, { id: randomUUID(), op: 'ping' }, PING_TIMEOUT_MS)
-    return res.ok
-  } catch {
-    return false
-  }
-}
-
-export async function execViaSudod(
-  socketPath: string,
-  params: SudodExecParams,
-): Promise<SudodExecResult> {
-  const res = await callSudod(
-    socketPath,
-    { id: randomUUID(), op: 'exec', params },
-    params.timeoutMs + KILL_GRACE_MS + 3_000,
-  )
-  if (!res.ok) {
-    throw new Error(res.error ?? 'sudod exec failed')
-  }
-  return res.body as SudodExecResult
 }

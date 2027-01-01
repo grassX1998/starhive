@@ -2,42 +2,76 @@ import type { HostAgentUsage } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { describeError } from '../agentConfig/modelTest.js'
+import { buildAnthropicPayload, buildOpenAiPayload } from './llmPayload.js'
 import {
   openHostLlmStreamResponse,
   redactHostLlmMessage,
   resolveHostLlmSecrets,
 } from './llmTransport.js'
 import {
+  DEFAULT_FIRST_BYTE_TIMEOUT_MS,
+  DEFAULT_IDLE_TIMEOUT_MS,
+  DEFAULT_TOTAL_TIMEOUT_MS,
   createStreamAbortGuard,
+  isStreamTimeoutError,
   iterateSseLines,
+  type IterateSseLinesHooks,
   type StreamAbortGuard,
+  type StreamAbortSource,
 } from './sseStream.js'
 import {
   HostLlmError,
   logToolContractAnomaly,
+  responseMetaToDiagnosticFields,
   type HostLlmErrorOptions,
 } from './toolContractGuard.js'
 import type {
-  LlmMessage,
+  LlmResponseMeta,
   LlmStreamRequest,
   LlmStreamResponse,
   LlmToolCall,
-  LlmToolDefinition,
 } from './types.js'
 
-const DEFAULT_MAX_TOKENS = 8192
-const DEFAULT_TIMEOUT_MS = 120_000
+/** 单次流式调用已持续超过此阈值仍超时（如长思考后中途静默）时不再自动重试，避免白耗多轮时间。 */
+export const LONG_TIMEOUT_NO_RETRY_MS = 180_000
 
-export { HostLlmError, type HostLlmErrorOptions }
+export {
+  DEFAULT_FIRST_BYTE_TIMEOUT_MS,
+  DEFAULT_IDLE_TIMEOUT_MS,
+  DEFAULT_TOTAL_TIMEOUT_MS,
+  HostLlmError,
+  type HostLlmErrorOptions,
+}
 
 export type HostLlmFetch = typeof fetch
 
-/** Anthropic Messages API 请求体中的 content 块（序列化用，仅内部使用）。 */
-type AnthropicContentBlock = Record<string, unknown>
+interface StreamTelemetry {
+  startedAtMs: number
+  firstFrameMs?: number
+  lastFrameAtMs?: number
+  lastChunkAtMs?: number
+  receivedBytes: number
+  receivedFrames: number
+  textChars: number
+  reasoningChars: number
+  activeToolsCount: number
+}
 
-interface AnthropicMessage {
-  role: 'user' | 'assistant'
-  content: string | AnthropicContentBlock[]
+function createTelemetryHooks(telemetry: StreamTelemetry): IterateSseLinesHooks {
+  return {
+    onChunkBytes: byteLength => {
+      telemetry.receivedBytes += byteLength
+      telemetry.lastChunkAtMs = Date.now()
+    },
+    onFrame: () => {
+      const now = Date.now()
+      telemetry.receivedFrames += 1
+      if (telemetry.firstFrameMs === undefined) {
+        telemetry.firstFrameMs = Math.max(0, now - telemetry.startedAtMs)
+      }
+      telemetry.lastFrameAtMs = now
+    },
+  }
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -60,126 +94,35 @@ function describeErrorWithCause(error: unknown): string {
 
 function assertHttpEndpointUrl(endpointUrl: string): void {
   let parsed: URL
-  try {
-    parsed = new URL(endpointUrl)
-  } catch {
-    throw new HostLlmError(`无效的 LLM 端点 URL`)
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new HostLlmError(`不受支持的 LLM 端点协议：${parsed.protocol}`)
-  }
+  try { parsed = new URL(endpointUrl) } catch { throw new HostLlmError(`无效的 LLM 端点 URL`) }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new HostLlmError(`不受支持的 LLM 端点协议：${parsed.protocol}`)
 }
 
 function parseToolInputJson(raw: string, toolName: string): Record<string, unknown> {
   const trimmed = raw.trim()
   if (trimmed.length === 0) return {}
   let parsed: unknown
-  try {
-    parsed = JSON.parse(trimmed)
-  } catch {
-    throw new HostLlmError(`LLM 流提前中断或参数损坏：工具 "${toolName}" 的参数不是合法 JSON`)
+  try { parsed = JSON.parse(trimmed) } catch {
+    throw new HostLlmError(`LLM 流提前中断或参数损坏：工具 "${toolName}" 的参数不是合法 JSON`, {
+      code: 'upstream_eof',
+      retryable: true,
+    })
   }
-  if (!isPlainObject(parsed)) {
-    throw new HostLlmError(`LLM 工具调用参数非法：工具 "${toolName}" 的参数必须为 JSON 对象`)
-  }
+  if (!isPlainObject(parsed)) throw new HostLlmError(`LLM 工具调用参数非法：工具 "${toolName}" 的参数必须为 JSON 对象`)
   return parsed
 }
 
-function appendAnthropicUserContent(
-  out: AnthropicMessage[],
-  content: string | AnthropicContentBlock[],
-): void {
-  const last = out[out.length - 1]
-  if (last === undefined || last.role !== 'user') {
-    out.push({ role: 'user', content })
-    return
-  }
-  // 相邻 user 消息合并，避免违反 Anthropic 的 user/assistant 交替约束（如 tool_result 后紧跟插话）。
-  const prev: AnthropicContentBlock[] =
-    typeof last.content === 'string' ? [{ type: 'text', text: last.content }] : last.content
-  const next: AnthropicContentBlock[] =
-    typeof content === 'string' ? [{ type: 'text', text: content }] : content
-  last.content = [...prev, ...next]
+function hasResponseMeta(meta: LlmResponseMeta): boolean {
+  return (
+    meta.responseModel !== undefined ||
+    meta.responseId !== undefined ||
+    meta.clientRequestId !== undefined ||
+    meta.diagnosticHeaders !== undefined
+  )
 }
 
-function attachAnthropicCacheControl(target: AnthropicMessage): void {
-  if (typeof target.content === 'string') {
-    target.content = [{ type: 'text', text: target.content, cache_control: { type: 'ephemeral' } }]
-  } else if (target.content.length > 0) {
-    const lastIdx = target.content.length - 1
-    target.content = [
-      ...target.content.slice(0, lastIdx),
-      { ...target.content[lastIdx]!, cache_control: { type: 'ephemeral' } },
-    ]
-  }
-}
-
-function buildAnthropicMessages(messages: readonly LlmMessage[]): unknown[] {
-  const out: AnthropicMessage[] = []
-  let compressedBreakpointIdx = -1
-  for (const msg of messages) {
-    if (msg.role === 'user') {
-      if (msg.images !== undefined && msg.images.length > 0) {
-        const blocks: AnthropicContentBlock[] = msg.images.map(img => ({
-          type: 'image',
-          source: { type: 'base64', media_type: img.mimeType, data: img.base64Data },
-        }))
-        if (msg.content.trim().length > 0) {
-          blocks.push({ type: 'text', text: msg.content })
-        }
-        appendAnthropicUserContent(out, blocks)
-      } else {
-        appendAnthropicUserContent(out, msg.content.length > 0 ? msg.content : ' ')
-      }
-      if (msg.cacheBreakpoint) compressedBreakpointIdx = out.length - 1
-    } else if (msg.role === 'user_tool_results') {
-      appendAnthropicUserContent(
-        out,
-        msg.results.map(result => ({
-          type: 'tool_result',
-          tool_use_id: result.callId,
-          content: result.content.length > 0 ? result.content : '(empty)',
-          ...(result.isError ? { is_error: true } : {}),
-        })),
-      )
-    } else {
-      const blocks: AnthropicContentBlock[] = []
-      if (msg.text.length > 0) {
-        blocks.push({ type: 'text', text: msg.text })
-      }
-      for (const call of msg.toolCalls) {
-        blocks.push({
-          type: 'tool_use',
-          id: call.callId,
-          name: call.name,
-          input: call.input,
-        })
-      }
-      if (blocks.length === 0) {
-        blocks.push({ type: 'text', text: '(no output)' })
-      }
-      out.push({ role: 'assistant', content: blocks })
-      if (msg.cacheBreakpoint) compressedBreakpointIdx = out.length - 1
-    }
-  }
-  // Anthropic 最多支持 4 个断点：system + tools + 压缩段末尾 + 倒数第二条稳定消息
-  const penultimateIdx = out.length >= 2 ? out.length - 2 : -1
-  if (compressedBreakpointIdx >= 0 && compressedBreakpointIdx < out.length - 1 && compressedBreakpointIdx !== penultimateIdx) {
-    attachAnthropicCacheControl(out[compressedBreakpointIdx]!)
-  }
-  if (penultimateIdx >= 0) {
-    attachAnthropicCacheControl(out[penultimateIdx]!)
-  }
-  return out
-}
-
-function buildAnthropicTools(tools: readonly LlmToolDefinition[]): unknown[] {
-  return tools.map((tool, index) => ({
-    name: tool.name,
-    description: tool.description,
-    input_schema: tool.inputSchema,
-    ...(index === tools.length - 1 ? { cache_control: { type: 'ephemeral' } } : {}),
-  }))
+function snapshotResponseMeta(meta: LlmResponseMeta): LlmResponseMeta | undefined {
+  return hasResponseMeta(meta) ? { ...meta } : undefined
 }
 
 async function streamAnthropic(
@@ -187,28 +130,12 @@ async function streamAnthropic(
   req: LlmStreamRequest,
   fetchImpl: HostLlmFetch | undefined,
   guard: StreamAbortGuard,
-  timeoutMs: number,
+  connectTimeoutMs: number,
   secrets: readonly string[],
+  metaSink: LlmResponseMeta,
+  telemetry: StreamTelemetry,
 ): Promise<LlmStreamResponse> {
-  const payload: Record<string, unknown> = {
-    model: route.model,
-    max_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS,
-    stream: true,
-    ...(req.systemPrefix.trim().length > 0
-      ? {
-          system: [
-            {
-              type: 'text',
-              text: req.systemPrefix,
-              cache_control: { type: 'ephemeral' },
-            },
-          ],
-        }
-      : {}),
-    messages: buildAnthropicMessages(req.messages),
-    ...(req.tools.length > 0 ? { tools: buildAnthropicTools(req.tools) } : {}),
-    ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-  }
+  const payload = buildAnthropicPayload(route, req)
 
   const response = await openHostLlmStreamResponse(
     route,
@@ -221,8 +148,13 @@ async function streamAnthropic(
     req,
     fetchImpl,
     guard,
-    timeoutMs,
+    connectTimeoutMs,
+    secrets,
   )
+  if (response.diagnosticHeaders !== undefined) {
+    metaSink.diagnosticHeaders = response.diagnosticHeaders
+    req.onResponseMeta?.({ ...metaSink })
+  }
 
   try {
     if (!response.ok || response.body === null) {
@@ -260,7 +192,7 @@ async function streamAnthropic(
     })
   }
 
-  for await (const frame of iterateSseLines(response.body, guard)) {
+  for await (const frame of iterateSseLines(response.body, guard, createTelemetryHooks(telemetry))) {
     if (frame.data === '[DONE]') {
       sawTerminal = true
       break
@@ -276,6 +208,11 @@ async function streamAnthropic(
     const eventType = typeof parsed.type === 'string' ? parsed.type : frame.event
     if (eventType === 'message_start') {
       const msg = isPlainObject(parsed.message) ? parsed.message : undefined
+      const msgModel = nonEmptyTrimmed(msg?.model)
+      const msgId = nonEmptyTrimmed(msg?.id)
+      if (msgModel !== null) metaSink.responseModel = msgModel
+      if (msgId !== null) metaSink.responseId = msgId
+      if (msgModel !== null || msgId !== null) req.onResponseMeta?.({ ...metaSink })
       const u = isPlainObject(msg?.usage) ? msg.usage : undefined
       if (u !== undefined) {
         if (typeof u.input_tokens === 'number') usage.inputTokens = u.input_tokens
@@ -297,8 +234,10 @@ async function streamAnthropic(
             ? JSON.stringify(block.input)
             : ''
         activeTools.set(index, { callId, name, initialJson, deltaJson: '' })
+        telemetry.activeToolsCount = activeTools.size
       } else if (block?.type === 'text' && typeof block.text === 'string' && block.text.length > 0) {
         text += block.text
+        telemetry.textChars = text.length
         req.onTextDelta?.(block.text)
       } else if (
         block?.type === 'thinking' &&
@@ -306,6 +245,7 @@ async function streamAnthropic(
         block.thinking.length > 0
       ) {
         reasoning += block.thinking
+        telemetry.reasoningChars = reasoning.length
         req.onReasoningDelta?.(block.thinking)
       }
     } else if (eventType === 'content_block_delta') {
@@ -313,9 +253,11 @@ async function streamAnthropic(
       const delta = isPlainObject(parsed.delta) ? parsed.delta : undefined
       if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
         text += delta.text
+        telemetry.textChars = text.length
         req.onTextDelta?.(delta.text)
       } else if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
         reasoning += delta.thinking
+        telemetry.reasoningChars = reasoning.length
         req.onReasoningDelta?.(delta.thinking)
       } else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
         const current = activeTools.get(index)
@@ -328,6 +270,7 @@ async function streamAnthropic(
       const tool = activeTools.get(index)
       if (tool !== undefined) {
         activeTools.delete(index)
+        telemetry.activeToolsCount = activeTools.size
         finalizeTool(tool)
       }
     } else if (eventType === 'message_delta') {
@@ -341,12 +284,12 @@ async function streamAnthropic(
       }
       const u = isPlainObject(parsed.usage) ? parsed.usage : undefined
       if (u !== undefined) {
-        if (typeof u.input_tokens === 'number') usage.inputTokens = u.input_tokens
+        if (typeof u.input_tokens === 'number' && u.input_tokens > 0) usage.inputTokens = u.input_tokens
         if (typeof u.output_tokens === 'number') usage.outputTokens = u.output_tokens
-        if (typeof u.cache_read_input_tokens === 'number') {
+        if (typeof u.cache_read_input_tokens === 'number' && (u.cache_read_input_tokens > 0 || usage.cacheReadTokens === undefined)) {
           usage.cacheReadTokens = u.cache_read_input_tokens
         }
-        if (typeof u.cache_creation_input_tokens === 'number') {
+        if (typeof u.cache_creation_input_tokens === 'number' && (u.cache_creation_input_tokens > 0 || usage.cacheWriteTokens === undefined)) {
           usage.cacheWriteTokens = u.cache_creation_input_tokens
         }
       }
@@ -359,75 +302,36 @@ async function streamAnthropic(
     }
   }
 
+  if (guard.signal.aborted) {
+    throw guard.abortReason()
+  }
   if (activeTools.size > 0) {
-    throw new HostLlmError('LLM 流提前中断：存在未闭合的工具调用块')
+    throw new HostLlmError('LLM 流提前中断：存在未闭合的工具调用块', {
+      code: 'upstream_eof',
+      retryable: true,
+    })
   }
   if (!sawTerminal) {
-    throw new HostLlmError('LLM 流提前中断：未收到 Anthropic 终结信号（message_stop/stop_reason）')
+    throw new HostLlmError('LLM 流提前中断：未收到 Anthropic 终结信号（message_stop/stop_reason）', {
+      code: 'upstream_eof',
+      retryable: true,
+    })
   }
   if (stopReason === 'unknown') {
     stopReason = finishedTools.length > 0 ? 'tool_use' : 'end_turn'
   }
+  const responseMeta = snapshotResponseMeta(metaSink)
   return {
     text,
     ...(reasoning.trim().length > 0 ? { reasoning } : {}),
     toolCalls: finishedTools,
     stopReason,
     usage,
+    ...(responseMeta !== undefined ? { responseMeta } : {}),
   }
   } finally {
     response.dispose()
   }
-}
-
-function buildOpenAiMessages(systemPrefix: string, messages: readonly LlmMessage[]): unknown[] {
-  const out: unknown[] =
-    systemPrefix.trim().length > 0 ? [{ role: 'system', content: systemPrefix }] : []
-  for (const msg of messages) {
-    if (msg.role === 'user') {
-      if (msg.images !== undefined && msg.images.length > 0) {
-        const parts: unknown[] = []
-        if (msg.content.trim().length > 0) {
-          parts.push({ type: 'text', text: msg.content })
-        }
-        for (const img of msg.images) {
-          parts.push({
-            type: 'image_url',
-            image_url: { url: `data:${img.mimeType};base64,${img.base64Data}` },
-          })
-        }
-        out.push({ role: 'user', content: parts })
-      } else {
-        out.push({ role: 'user', content: msg.content })
-      }
-    } else if (msg.role === 'user_tool_results') {
-      for (const result of msg.results) {
-        out.push({
-          role: 'tool',
-          tool_call_id: result.callId,
-          content: result.content,
-        })
-      }
-    } else {
-      const entry: Record<string, unknown> = {
-        role: 'assistant',
-        content:
-          msg.text.length > 0 ? msg.text : msg.toolCalls.length > 0 ? null : '(no output)',
-      }
-      if (msg.toolCalls.length > 0) {
-        entry.tool_calls = msg.toolCalls.map(call => ({
-          id: call.callId,
-          type: 'function',
-          function: {
-            name: call.name,
-            arguments: call.rawInputJson,
-          },
-        }))
-      }
-      out.push(entry)
-    }
-  }
-  return out
 }
 
 async function streamOpenAiChat(
@@ -435,29 +339,12 @@ async function streamOpenAiChat(
   req: LlmStreamRequest,
   fetchImpl: HostLlmFetch | undefined,
   guard: StreamAbortGuard,
-  timeoutMs: number,
+  connectTimeoutMs: number,
   secrets: readonly string[],
+  metaSink: LlmResponseMeta,
+  telemetry: StreamTelemetry,
 ): Promise<LlmStreamResponse> {
-  const payload: Record<string, unknown> = {
-    model: route.model,
-    max_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS,
-    stream: true,
-    stream_options: { include_usage: true },
-    messages: buildOpenAiMessages(req.systemPrefix, req.messages),
-    ...(req.tools.length > 0
-      ? {
-          tools: req.tools.map(tool => ({
-            type: 'function',
-            function: {
-              name: tool.name,
-              description: tool.description,
-              parameters: tool.inputSchema,
-            },
-          })),
-        }
-      : {}),
-    ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
-  }
+  const payload = buildOpenAiPayload(route, req)
 
   const response = await openHostLlmStreamResponse(
     route,
@@ -469,8 +356,13 @@ async function streamOpenAiChat(
     req,
     fetchImpl,
     guard,
-    timeoutMs,
+    connectTimeoutMs,
+    secrets,
   )
+  if (response.diagnosticHeaders !== undefined) {
+    metaSink.diagnosticHeaders = response.diagnosticHeaders
+    req.onResponseMeta?.({ ...metaSink })
+  }
 
   try {
     if (!response.ok || response.body === null) {
@@ -488,7 +380,7 @@ async function streamOpenAiChat(
   const usage: HostAgentUsage = { inputTokens: 0, outputTokens: 0 }
   const toolAcc = new Map<number, { callId: string; name: string; rawJson: string }>()
 
-  for await (const frame of iterateSseLines(response.body, guard)) {
+  for await (const frame of iterateSseLines(response.body, guard, createTelemetryHooks(telemetry))) {
     if (frame.data === '[DONE]') {
       sawTerminal = true
       break
@@ -501,6 +393,19 @@ async function streamOpenAiChat(
     }
     if (!isPlainObject(parsedRaw)) continue
     const parsed = parsedRaw
+
+    const chunkModel = nonEmptyTrimmed(parsed.model)
+    const chunkId = nonEmptyTrimmed(parsed.id)
+    let metaChanged = false
+    if (chunkModel !== null && metaSink.responseModel !== chunkModel) {
+      metaSink.responseModel = chunkModel
+      metaChanged = true
+    }
+    if (chunkId !== null && metaSink.responseId !== chunkId) {
+      metaSink.responseId = chunkId
+      metaChanged = true
+    }
+    if (metaChanged) req.onResponseMeta?.({ ...metaSink })
 
     if (parsed.error !== undefined) {
       const errObj = isPlainObject(parsed.error) ? parsed.error : undefined
@@ -518,11 +423,9 @@ async function streamOpenAiChat(
       if (typeof u.prompt_tokens === 'number') usage.inputTokens = u.prompt_tokens
       if (typeof u.completion_tokens === 'number') usage.outputTokens = u.completion_tokens
       const details = isPlainObject(u.prompt_tokens_details) ? u.prompt_tokens_details : undefined
-      if (typeof details?.cached_tokens === 'number') {
-        usage.cacheReadTokens = details.cached_tokens
-      } else if (typeof u.prompt_cache_hit_tokens === 'number') {
-        usage.cacheReadTokens = u.prompt_cache_hit_tokens
-      }
+      const cached = [details?.cached_tokens, u.prompt_cache_hit_tokens, u.cached_tokens, u.cache_read_input_tokens]
+        .find((v): v is number => typeof v === 'number')
+      if (cached !== undefined) usage.cacheReadTokens = cached
     }
     const choices = Array.isArray(parsed.choices) ? parsed.choices : undefined
     const choice = choices !== undefined && isPlainObject(choices[0]) ? choices[0] : undefined
@@ -543,10 +446,12 @@ async function streamOpenAiChat(
           : ''
     if (reasoningChunk.length > 0) {
       reasoning += reasoningChunk
+      telemetry.reasoningChars = reasoning.length
       req.onReasoningDelta?.(reasoningChunk)
     }
     if (typeof delta?.content === 'string' && delta.content.length > 0) {
       text += delta.content
+      telemetry.textChars = text.length
       req.onTextDelta?.(delta.content)
     }
     const deltaCalls = Array.isArray(delta?.tool_calls) ? delta.tool_calls : undefined
@@ -566,12 +471,19 @@ async function streamOpenAiChat(
         if (typeof fn?.name === 'string') current.name += fn.name
         if (typeof fn?.arguments === 'string') current.rawJson += fn.arguments
         toolAcc.set(index, current)
+        telemetry.activeToolsCount = toolAcc.size
       }
     }
   }
 
+  if (guard.signal.aborted) {
+    throw guard.abortReason()
+  }
   if (!sawTerminal) {
-    throw new HostLlmError('LLM 流提前中断：未收到 OpenAI 终结信号（finish_reason/[DONE]）')
+    throw new HostLlmError('LLM 流提前中断：未收到 OpenAI 终结信号（finish_reason/[DONE]）', {
+      code: 'upstream_eof',
+      retryable: true,
+    })
   }
 
   const finishedTools: LlmToolCall[] = [...toolAcc.entries()]
@@ -579,7 +491,10 @@ async function streamOpenAiChat(
     .map(([index, item]) => {
       const name = nonEmptyTrimmed(item.name)
       if (name === null) {
-        throw new HostLlmError('LLM 流提前中断：工具调用缺少工具名称')
+        throw new HostLlmError('LLM 流提前中断：工具调用缺少工具名称', {
+          code: 'upstream_eof',
+          retryable: true,
+        })
       }
       const rawInputJson = item.rawJson.trim().length > 0 ? item.rawJson : '{}'
       return {
@@ -589,15 +504,18 @@ async function streamOpenAiChat(
         rawInputJson,
       }
     })
+  telemetry.activeToolsCount = 0
   if (stopReason === 'unknown') {
     stopReason = finishedTools.length > 0 ? 'tool_use' : 'end_turn'
   }
+  const responseMeta = snapshotResponseMeta(metaSink)
   return {
     text,
     ...(reasoning.trim().length > 0 ? { reasoning } : {}),
     toolCalls: finishedTools,
     stopReason,
     usage,
+    ...(responseMeta !== undefined ? { responseMeta } : {}),
   }
   } finally {
     response.dispose()
@@ -614,16 +532,51 @@ export async function streamHostLlm(
   req: LlmStreamRequest,
   fetchImpl?: HostLlmFetch,
 ): Promise<LlmStreamResponse> {
-  const timeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  const guard = createStreamAbortGuard(req.signal, timeoutMs)
+  const guard = createStreamAbortGuard(req.signal, {
+    ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+    ...(req.firstByteTimeoutMs !== undefined ? { firstByteTimeoutMs: req.firstByteTimeoutMs } : {}),
+    ...(req.idleTimeoutMs !== undefined ? { idleTimeoutMs: req.idleTimeoutMs } : {}),
+    ...(req.totalTimeoutMs !== undefined ? { totalTimeoutMs: req.totalTimeoutMs } : {}),
+  })
+  const connectTimeoutMs = Math.min(guard.timeouts.firstByteTimeoutMs, guard.timeouts.totalTimeoutMs)
   const secrets = resolveHostLlmSecrets(route, req.proxyEnv)
+  const trimmedReqId = req.clientRequestId?.trim()
+  const metaSink: LlmResponseMeta =
+    trimmedReqId !== undefined && trimmedReqId.length > 0 ? { clientRequestId: trimmedReqId } : {}
+  if (metaSink.clientRequestId !== undefined) req.onResponseMeta?.({ ...metaSink })
+  const telemetry: StreamTelemetry = {
+    startedAtMs: Date.now(),
+    receivedBytes: 0,
+    receivedFrames: 0,
+    textChars: 0,
+    reasoningChars: 0,
+    activeToolsCount: 0,
+  }
 
   try {
     assertHttpEndpointUrl(route.endpointUrl)
     if (route.protocol === 'anthropic-messages') {
-      return await streamAnthropic(route, req, fetchImpl, guard, timeoutMs, secrets)
+      return await streamAnthropic(
+        route,
+        req,
+        fetchImpl,
+        guard,
+        connectTimeoutMs,
+        secrets,
+        metaSink,
+        telemetry,
+      )
     }
-    return await streamOpenAiChat(route, req, fetchImpl, guard, timeoutMs, secrets)
+    return await streamOpenAiChat(
+      route,
+      req,
+      fetchImpl,
+      guard,
+      connectTimeoutMs,
+      secrets,
+      metaSink,
+      telemetry,
+    )
   } catch (error) {
     const safeMsg = redactHostLlmMessage(describeErrorWithCause(error), secrets)
     if (req.signal?.aborted) {
@@ -631,6 +584,21 @@ export async function streamHostLlm(
       abortErr.name = 'AbortError'
       throw abortErr
     }
+    const nowMs = Date.now()
+    const elapsedMs = Math.max(0, nowMs - telemetry.startedAtMs)
+    const lastActivityAtMs = telemetry.lastFrameAtMs ?? telemetry.lastChunkAtMs
+    const lastFrameAgeMs =
+      lastActivityAtMs !== undefined ? Math.max(0, nowMs - lastActivityAtMs) : undefined
+    const timeoutKind =
+      guard.getTimeoutKind() ?? (isStreamTimeoutError(error) ? error.timeoutKind : undefined)
+    const abortSource: StreamAbortSource =
+      timeoutKind !== undefined
+        ? timeoutKind
+        : guard.getAbortSource() === 'user_abort'
+          ? 'user_abort'
+          : error instanceof HostLlmError && error.code === 'upstream_eof'
+            ? 'upstream_eof'
+            : 'transport_error'
     logToolContractAnomaly(req.logger, {
       providerId: route.providerId,
       model: route.model,
@@ -641,8 +609,32 @@ export async function streamHostLlm(
       cacheReadTokens: 0,
       stopReason: 'unknown',
       reason: 'llm_stream_error',
+      ...responseMetaToDiagnosticFields(metaSink),
+      ...(req.omitToolCacheControl === true ? { omittedToolCacheControl: true } : {}),
+      elapsedMs,
+      ...(telemetry.firstFrameMs !== undefined ? { firstFrameMs: telemetry.firstFrameMs } : {}),
+      ...(lastFrameAgeMs !== undefined ? { lastFrameAgeMs } : {}),
+      receivedBytes: telemetry.receivedBytes,
+      receivedFrames: telemetry.receivedFrames,
+      textChars: telemetry.textChars,
+      reasoningChars: telemetry.reasoningChars,
+      activeToolsCount: telemetry.activeToolsCount,
+      guardTimedOut: guard.isTimedOut(),
+      abortSource,
+      errorMessage: safeMsg.slice(0, 500),
     })
     if (error instanceof HostLlmError) throw error
+    if (timeoutKind !== undefined) {
+      const isLongTimeout = elapsedMs >= LONG_TIMEOUT_NO_RETRY_MS
+      const retryable = timeoutKind !== 'total_timeout' && !isLongTimeout
+      const finalMsg =
+        timeoutKind === 'total_timeout'
+          ? `${safeMsg}（单步推理耗时过长，已停止自动重试；建议精简任务范围或切换模型）`
+          : !retryable
+            ? `${safeMsg}（本步已耗时 ${Math.max(1, Math.round(elapsedMs / 1000))}s，已停止自动重试）`
+            : safeMsg
+      throw new HostLlmError(finalMsg, { code: timeoutKind, retryable })
+    }
     throw new HostLlmError(safeMsg)
   } finally {
     guard.dispose()

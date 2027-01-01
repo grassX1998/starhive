@@ -1,46 +1,70 @@
-import { readdir, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, readdir, readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
 
 import {
+  CHAT_ATTACHMENT_DIR,
   metaString,
   parseFrontmatter,
-  type ChatCatalogMcp,
   type ChatCatalogSkill,
   type ChatMention,
   type ChatMode,
-  type ChatQuestion,
-  type ChatToolDetail,
-  type ChatToolStatus,
 } from '@starhive/protocol'
 
 import { AGY_FORCE_FILE_STORAGE_ENV } from '../../../shared/agyAuth.js'
-import type { AcpMcpServer, SendPayload } from '../../contracts.js'
+import type { SendPayload } from '../../contracts.js'
+import { buildAcpMcpCatalog } from '../shared/acp/acpMcp.js'
+import {
+  ACP_DIFF_CONTEXT_LINES,
+  ACP_DIFF_LINE_LIMIT,
+  ACP_MAX_DIFF_PATCH_CHARS,
+  ACP_OUTPUT_LIMIT,
+  ACP_SUMMARY_LIMIT,
+  bgPrimitivePresentation,
+  type AcpPendingQuestion,
+  type DiffSummary,
+  type PendingPermission,
+  type ToolPresentation,
+  type ToolState,
+} from '../shared/acp/acpProtocol.js'
 import { isRecord, stringField } from '../shared/parse.js'
 import {
   formatPrompt,
   readImageBlocks,
   resolveTaskDeliveryBrief,
+  resolveTaskDetachedReadonlyNote,
   resolveTaskInplaceBranchWarning,
   resolveTaskNonGitWorkspaceNote,
   resolveTaskProjectMemoryBrief,
 } from '../shared/prompt.js'
 export { parseAgyTranscriptEntries, readAgyChildHistory } from './childHistory.js'
+export {
+  ACP_DIFF_CONTEXT_LINES as DIFF_CONTEXT_LINES,
+  ACP_DIFF_LINE_LIMIT as DIFF_LINE_LIMIT,
+  ACP_MAX_DIFF_PATCH_CHARS as MAX_DIFF_PATCH_CHARS,
+  ACP_OUTPUT_LIMIT as OUTPUT_LIMIT,
+  ACP_SUMMARY_LIMIT as SUMMARY_LIMIT,
+  bgPrimitivePresentation,
+  buildAcpMcpCatalog as buildAgyMcpCatalog,
+  type AcpPendingQuestion as AgyPendingQuestion,
+  type DiffSummary,
+  type PendingPermission,
+  type ToolPresentation,
+  type ToolState,
+}
 
-export const AGY_ARGS = ['acp']
+export const AGY_ARGS = ['acp', '--disable-telemetry'] as const
 export const CLIENT_INFO = { name: 'starhive', version: '0.1.0' } as const
 export const PROTOCOL_VERSION = 1
 export const REQUEST_TIMEOUT_MS = 30_000
 /** `session/new` / `session/resume` 涉及上游鉴权、模型目录拉取与 MCP 启动，给予更宽裕超时。 */
 export const SESSION_INIT_TIMEOUT_MS = 90_000
 export const INTERRUPT_TIMEOUT_MS = 10_000
+/** 分级中断第二阶段硬超时（毫秒）：避免多子代理慢清理略超 10s 即强杀整个 agy acp 进程。 */
+export const INTERRUPT_HARD_TIMEOUT_MS = 20_000
 export const CLOSE_GRACE_MS = 2_000
 export const SIGTERM_GRACE_MS = 1_000
 export const STDERR_TAIL_CHARS = 4_096
-export const SUMMARY_LIMIT = 200
-export const OUTPUT_LIMIT = 256 * 1024
-export const DIFF_LINE_LIMIT = 2_000
-export const DIFF_CONTEXT_LINES = 3
-export const MAX_DIFF_PATCH_CHARS = 8_192
 
 /** 已公布的原生模式（A6）；`auto` 需要 OS 终端沙箱，不公布。 */
 export const AGY_NATIVE_MODES = ['default', 'accept-edits', 'plan'] as const
@@ -69,40 +93,12 @@ export const AGY_FEATURES = [
   'mcpStatus',
   'subagents',
   'childHistory',
+  'stopTask',
   'export',
 ] as const
 export const QUEUE_PREVIEW_LIMIT = 500
 /** 首个非空白字符 `/` 前插入的零宽空格：agy 不再把它当作命令展开（实测）。 */
 export const AGY_SLASH_ESCAPE = '\u200b'
-
-export interface PendingPermission {
-  id: string | number
-  allowOptionId: string | undefined
-  rejectOptionId: string | undefined
-}
-
-export interface AgyPendingQuestion {
-  toolCallId: string
-  questions: ChatQuestion[]
-}
-
-export interface ToolState {
-  name: string
-  kind: string
-  title: string
-  rawInput: Record<string, unknown>
-  path: string | undefined
-  /** 工具首次出现时间（用于计算 durationMs）。 */
-  startedAt: number
-  /** 若为子代理工具，指向父 `invoke_subagent` 的工具 ID。 */
-  parentId?: string
-  /** 若为子代理工具，指向其子会话 ID。 */
-  childConvId?: string
-  /** `send_message` 工具是否已记录过唤醒子代理的基线（避免后续更新重复触发）。 */
-  sentMessageToChild?: boolean
-  /** 已上报的状态（同状态的重复 update 不再发 tool_call）。 */
-  reported: ChatToolStatus | undefined
-}
 
 export interface ActiveTurn {
   turnId: string
@@ -117,6 +113,8 @@ export interface ActiveTurn {
   promptGen: number
   /** 本轮已触发的自动重试/续跑次数。 */
   autoRetryCount: number
+  /** 是否为 agy 后台 Reactive Wakeup 触发的合成 Turn（无对应 session/prompt 请求）。 */
+  syntheticWakeup?: boolean
   /** 自动续跑退避等待中的取消控制器；interrupt / steer / close 时立即中止。 */
   retryAbort?: AbortController
   /** steer 写入窗口内，旧世代若抢先结算则暂存结果，写入失败回退时补发收尾。 */
@@ -124,19 +122,6 @@ export interface ActiveTurn {
     prevGen: number
     outcome?: { result: unknown; error: Error | undefined }
   }
-}
-
-export interface DiffSummary {
-  path: string
-  added: number
-  removed: number
-  patch: string
-}
-
-export interface ToolPresentation {
-  summary: string
-  kind?: string
-  detail?: ChatToolDetail
 }
 
 export function isAgyMode(mode: string): mode is ChatMode {
@@ -237,15 +222,6 @@ export async function scanAgyDirectorySkills(configDir: string): Promise<ChatCat
   return skills
 }
 
-/** 将会话注入的 ACP MCP 配置转为 catalog.mcp 状态列表。 */
-export function buildAgyMcpCatalog(servers: readonly AcpMcpServer[] | undefined): ChatCatalogMcp[] {
-  if (servers === undefined || servers.length === 0) return []
-  return servers.slice(0, 256).map(server => ({
-    name: server.name.slice(0, 128),
-    state: 'connected' as const,
-  }))
-}
-
 /** 从 invoke_subagent 的工具输出中提取子会话 conversationId（用作 childRef）。 */
 export function extractAgySubagentRef(rawOutput: unknown, outputText: string | undefined): string | undefined {
   if (isRecord(rawOutput)) {
@@ -285,6 +261,7 @@ export function composeAgyInstructions(
     const deliveryMode = taskEnv.STARHIVE_TASK_DELIVERY_MODE
     const branch = taskEnv.STARHIVE_TASK_BRANCH ?? ''
     const baseBranch = taskEnv.STARHIVE_TASK_BASE_BRANCH ?? ''
+    const detachedReadonlyNote = resolveTaskDetachedReadonlyNote(taskEnv)
     if (taskIntent === 'explore') {
       parts.push(
         `当前为 Starhive 只读调研 Task 会话（STARHIVE_TASK_MODE=1，STARHIVE_TASK_INTENT=explore，只读模式；请仅调研分析并输出结论，禁止修改交付、执行 push 或创建 PR；如需单阶段落地修改，可调用 request_workspace_promotion 申请隔离工作区晋升）。`,
@@ -296,6 +273,10 @@ export function composeAgyInstructions(
     } else if (taskIntent === 'plan') {
       parts.push(
         `当前为 Starhive 方案设计 Task 会话（STARHIVE_TASK_MODE=1，STARHIVE_TASK_INTENT=plan，无 PR 或本地合并流程；请完成调研与方案设计，禁止执行 push 或创建 PR；方案定稿后单阶段可调用 request_workspace_promotion 申请隔离工作区晋升，多阶段可调用 propose_mission 提议 Mission 并使用 get_managed_mission / update_mission_stages / control_mission 持续监护）。`,
+      )
+    } else if (detachedReadonlyNote !== undefined) {
+      parts.push(
+        `当前为 Starhive 只读游离 Git Worktree 会话（STARHIVE_TASK_MODE=1，无 PR 或本地合并流程；切勿执行 git commit / git push 或创建 PR）。`,
       )
     } else if (wsMode !== 'worktree' || deliveryMode === 'none') {
       const nonGitNote = resolveTaskNonGitWorkspaceNote(taskEnv)
@@ -319,13 +300,11 @@ export function composeAgyInstructions(
       const policyMode = taskEnv.STARHIVE_TASK_DELIVERY_POLICY_MODE
       const promptFlag = taskEnv.STARHIVE_TASK_DELIVERY_PROMPT === '1' ? '开启' : '关闭'
       const policySummary =
-        taskIntent === 'plan'
-          ? '意图阶段：plan（方案设计阶段，交付策略暂挂为 manual，允许写计划文档、禁止直交 PR；等待热切为 execute 后再交付）'
-          : policyMode === 'autopilot'
-            ? '交付策略：autopilot（免审批直交，仅外部触发命中高危路径时降级 Draft）'
-            : policyMode === 'manual'
-              ? '交付策略：manual（仅汇报完成，不自动建 PR）'
-              : `收尾交付确认：${promptFlag}`
+        policyMode === 'autopilot'
+          ? '交付策略：autopilot（免审批直交，仅外部触发命中高危路径时降级 Draft）'
+          : policyMode === 'manual'
+            ? '交付策略：manual（仅汇报完成，不自动建 PR）'
+            : `收尾交付确认：${promptFlag}`
       parts.push(
         `当前为 Starhive Task Worktree 会话（STARHIVE_TASK_MODE=1，分支：${branch} → ${baseBranch}，${policySummary}）。`,
       )
@@ -335,6 +314,7 @@ export function composeAgyInstructions(
       })
       if (deliveryBrief !== undefined) parts.push(deliveryBrief)
     }
+    if (detachedReadonlyNote !== undefined) parts.push(detachedReadonlyNote)
     const branchWarning = resolveTaskInplaceBranchWarning(taskEnv)
     if (branchWarning !== undefined) parts.push(branchWarning)
     const projectMemoryBrief = resolveTaskProjectMemoryBrief({
@@ -395,13 +375,73 @@ export function formatAgyRpcTimeoutError(
   return new Error(redact(`${err.message}：${detail.slice(-1000)}`))
 }
 
+/**
+ * 计算 agy 启动参数与会话初始化需放行的附加目录：
+ * - 隔离配置目录 `configDir`（若非空）；
+ * - 本机用户上传附件缓存目录 `~/.cache/starhive/chat-attachments`（保障只读读取通用附件，绝不放开 `<root>/state/`）。
+ */
+export function resolveAgyAdditionalDirs(
+  configDir: string,
+  home: string = homedir(),
+): string[] {
+  const dirs: string[] = []
+  const pushUnique = (dir: string): void => {
+    const trimmed = dir.trim()
+    if (trimmed.length === 0) return
+    const normalized = resolve(trimmed)
+    if (!dirs.includes(normalized)) dirs.push(normalized)
+  }
+  if (configDir.trim().length > 0) pushUnique(configDir)
+  pushUnique(resolve(home, CHAT_ATTACHMENT_DIR))
+  return dirs
+}
+
+/** 确保本机附件缓存目录存在并构造 `agy acp --disable-telemetry --add-dir ... [--log-file ...]` 启动参数列表。 */
+export async function buildAgyLaunchArgs(
+  configDir: string,
+  home: string = homedir(),
+  options?: { logFilePath?: string },
+): Promise<string[]> {
+  const attachmentDir = resolve(home, CHAT_ATTACHMENT_DIR)
+  await mkdir(attachmentDir, { recursive: true, mode: 0o700 }).catch(() => undefined)
+  const args: string[] = [...AGY_ARGS]
+  for (const dir of resolveAgyAdditionalDirs(configDir, home)) {
+    args.push('--add-dir', dir)
+  }
+  if (options?.logFilePath !== undefined && options.logFilePath.length > 0) {
+    args.push('--log-file', options.logFilePath)
+  }
+  return args
+}
+
+/** 构造 ACP `session/new` 与 `session/resume` 的 `additionalDirectories` 字段。 */
+export function buildAgyAdditionalDirsParam(
+  configDir: string,
+  env?: Readonly<Record<string, string>>,
+): { additionalDirectories?: string[] } {
+  const home = env?.HOME ?? process.env.HOME ?? homedir()
+  const dirs = resolveAgyAdditionalDirs(configDir, home)
+  return dirs.length > 0 ? { additionalDirectories: dirs } : {}
+}
+
 /** 构造 ACP `session/prompt` 载荷块（文本 + 图片附件），空载荷抛错。 */
 export async function buildAgyPromptBlocks(payload: SendPayload): Promise<unknown[]> {
   const attachments = payload.attachments ?? []
   const prompt: unknown[] = []
   const text = buildAgySendText(payload)
   if (text.length > 0) prompt.push({ type: 'text', text })
-  prompt.push(...(await readImageBlocks(attachments, 'acp')))
+  prompt.push(...(await readImageBlocks(attachments)))
   if (prompt.length === 0) throw new Error('agy prompt is empty')
   return prompt
 }
+
+export {
+  classifyAgyBgTask,
+  extractAgyBgTaskId,
+  hasAgyOneshotTimerFiredInTranscript,
+  hasExplicitAgyTerminalEvidence,
+  isAgyAsyncBgLaunch,
+  isAgyPotentialCrossTurnBgTool,
+  parseActiveBgTaskList,
+  type AgyBgTaskCategory,
+} from './bgTaskHelpers.js'

@@ -20,16 +20,18 @@ export const STARHIVE_TAILNET_OPS_SKILL: SystemSkillDefinition = {
   - \`GET /api/tailnet/policy\`（\`tailnet.policy.get\`）
   - \`POST /api/tailnet/policy/validate\`（\`tailnet.policy.validate\`）
   - \`POST /api/tailnet/policy/simulate\`（\`tailnet.policy.simulate\`）
-  - \`POST /api/tailnet/policy/publish\` / \`PUT /api/tailnet/policy\`（须带 \`expectedRevision\`；遇外部漂移 \`driftDetected\` 时不可盲目传 \`forceOverrideDrift: true\`）
+  - \`POST /api/tailnet/policy/publish\` / \`PUT /api/tailnet/policy\`（须带 \`expectedRevision\`；遇 \`driftDetected\` 时不可盲目传 \`forceOverrideDrift: true\`，覆盖前建议附带 \`expectedLivePolicySha256\` 防并发变更；\`revision=0\` 首次纳管若模型完整覆盖现网未纳管规则可无损直通升至 \`v1\`）
   - \`POST /api/tailnet/policy/rollback\`（回滚历史版本）
+  - 跨节点 Peer RPC \`tailnet.issueClientPreAuthKey\`（任意活跃 \`root\`/\`member\` 生成配对码时路由至 \`tailnet-admin\` 签发一次性、不可复用、TTL ≤ 15m 且强制绑定 \`tag:starhive-client\` 的 \`preAuthKey\` 与控制面引导元数据；原始 API key 永不离机，失败静默降级）
 - **运维脚本**：\`node scripts/install-net.mjs {init | relay add <alias> ... | policy migrate-db | macos}\`（幂等，支持 \`--dry-run\`）
 
 ## 2. ACL / 端口放行标准流程
 
 1. **检查策略模式**：确认 Headscale 为 \`policy.mode=database\`；若仍为 \`file\`，先用 \`node scripts/install-net.mjs policy migrate-db --dry-run\` 演练再迁移。
 2. **只读校验与模拟**：通过 \`GET /api/tailnet/policy\` 读取当前基线，使用 \`validate\` 与 \`simulate\` 验证目标 \`nodePolicies.exposures\` / \`globalRules\` / \`routes\`。
-3. **5 条不可覆盖系统基线**：
+3. **6 条不可覆盖系统基线**：
    - \`mesh-p2p\`：\`tag:starhive-device -> tag:starhive-device:8445, tag:starhive-hub:8445\`
+   - \`client-minimal\`：\`tag:starhive-client -> tag:starhive-device:8443,8445, tag:starhive-hub:8443,8445\`（客户端最小权限，禁横向访问其他端口）
    - \`admin-guard\`：\`tag:starhive-admin -> *:*\`（防管理员自锁）
    - \`relay-minimal\`：\`tag:starhive-relay -> icmp\`（严禁放宽中继横向 TCP/UDP）
    - \`device-hub\` / \`hub-manage\`（兼容基线）
@@ -40,14 +42,14 @@ export const STARHIVE_TAILNET_OPS_SKILL: SystemSkillDefinition = {
 - **代理隔离**：宿主机存在代理环境变量时，访问内网或 Tailnet（\`100.64.0.0/10\`）\`curl\` 必须加 \`--noproxy '*'\`。
 - **\`net-front\` 边界**：仅放行 \`GET /key\`、\`GET /health\`、\`HEAD /machine/ping-response\`、\`GET /bootstrap/*\` 与 \`POST /ts2021\`（Upgrade），其余路径（含 \`/api/*\`）一律 404；改动 \`controlFront.ts\` 须重启 \`starhive-net-front.service\`。
 - **DERP 修改**：一律通过 \`scripts/install-net.mjs\` 维护 \`derp.yaml\`（键名全小写，IP 自签证书带 \`certname: sha256-raw:<DER sha256>\`）。
-- **新设备入网**：优先通过 Web「工作区与角色」配对码（\`starhive-pair-v1\`）或 \`/bootstrap/join.sh\`（接入码 \`sh1.<base64>\`）；macOS 升级 \`TAILSCALE_VERSION\` 后须重跑 \`node scripts/install-net.mjs macos\`。
-- **Tailscale 版本强对齐（红线）**：全集群统一钉扎 \`1.104.4\`（见 \`scripts/net/constants.mjs\` \`TAILSCALE_VERSION\` 与 \`scripts/install-win.ps1\` \`$ExpectedTailscaleVersion\`）；严禁混用 \`1.106.x\`（默认后量子 \`hybrid\` WireGuard 握手会导致 \`Received invalid initiation message\` 全量丢包）。Linux 由 \`join.sh\` 安装钉扎版 \`/usr/local/bin/tailscaled\`，Windows 安装对应官方 MSI。
+- **新设备与 Android 入网**：优先通过 Web「工作区与角色」配对码（\`starhive-pair-v2\`，兼容 \`v1\`，含 \`lanEndpoints\` 与可选 \`tn\` 引导载荷）或 \`/bootstrap/join.sh\`（接入码 \`sh1.<base64>\`）。Android 内嵌纯用户态 Go \`tsnet\` AAR（零 \`VpnService\` 冲突），局域网直连优先、跨网经 SPKI 钉扎拉取 \`/bootstrap/ca.crt\`（校验 \`SHA-256 == tn.ca\`）后走本机回环代理隧道回连 \`:8443\`/\`:8445\`；排障核查 \`tailnet-admin\` 在线态、\`client-minimal\` ACL 与 \`net-front\` \`/bootstrap/ca.crt\`。macOS 升级 \`TAILSCALE_VERSION\` 后须重跑 \`node scripts/install-net.mjs macos\`。
+- **Tailscale 版本强对齐（红线）**：全集群统一钉扎 \`1.104.4\`（见 \`scripts/net/constants.mjs\` \`TAILSCALE_VERSION\`、\`scripts/install-win.ps1\` \`$ExpectedTailscaleVersion\` 与 \`apps/android/tsnet-go/go.mod\`）；严禁混用 \`1.106.x\`（默认后量子 \`hybrid\` WireGuard 握手会导致 \`Received invalid initiation message\` 全量丢包）。Linux 由 \`join.sh\` 安装钉扎版 \`/usr/local/bin/tailscaled\`，Windows 安装对应官方 MSI，Android 升级后须重跑 \`node apps/android/scripts/build-tsnet-aar.mjs\`。
 
 ## 4. 安全红线
 
-- 严禁读取或回显 \`~/.local/share/starhive-net/headscale-api-key\`、CA 私钥或中继 SSH 私钥。
+- 严禁读取或回显 \`~/.local/share/starhive-net/headscale-api-key\`、一次性 \`preAuthKey\`、CA 私钥或中继 SSH 私钥。
 - 严禁审批前缀 \`< /8\` 或与 \`100.64.0.0/10\`、\`127.0.0.0/8\`、\`169.254.0.0/16\`、\`fd7a:115c:a1e0::/48\` 重叠的危险子网路由。
-- 严禁手写 HuJSON 注释进 \`acl.json\` 或覆盖系统保留标签（\`tag:starhive-{hub,device,admin,relay}\`）。
+- 严禁手写 HuJSON 注释进 \`acl.json\` 或覆盖系统保留标签（\`tag:starhive-{hub,device,admin,relay,client}\`）。
 `,
   renderBrief(): string {
     return ''
@@ -76,12 +78,12 @@ export const STARHIVE_NODE_GOVERNANCE_SKILL: SystemSkillDefinition = {
 - **成员与入域（\`starhive-broker\` CLI）**：
   - \`workspace status\` / \`workspace members\` / \`workspace invite\` / \`workspace revoke <deviceId>\`
   - 离线成员包：\`workspace export-member <deviceId> --out <bundle.json> [--force]\`（既有 \`deviceId\` 默认拒绝覆写，传 \`--force\` 须在 Root 节点走 \`WorkspaceRootKey\` 轮换公钥）与 \`workspace apply-bundle <bundle.json> [--force] [--enable-web]\`
-  - Web API：\`/api/workspace/{status,invites,join-requests/:id/approve|reject,members/:id/revoke}\`（审批统一签发 \`member\`）
+  - Web API：\`/api/workspace/{status,invites,join-requests/:id/approve|reject,members/:id/revoke}\`（审批统一签发 \`member\`；配对码 \`starhive-pair-v2\` 含 \`lanEndpoints\` 并按需经 \`tailnet.issueClientPreAuthKey\` 附带 \`tag:starhive-client\` 一次性引导载荷）
 - **节点本地 Web 热启停（不中断 tmux 会话）**：
   - \`node ~/.local/share/starhive-broker2/current/main.mjs web {enable [--bind loopback|tailnet] [--port 8443] | disable | status | open}\`
 - **托管项目注册**：Bot 控制面 \`register_project(projectPath, name?, initGit?, deviceId?)\` 或 \`POST /api/projects\`；路径须真实存在且位于 \`$HOME\` 或 \`STARHIVE_ALLOWED_PROJECT_ROOTS\` 下，禁止 \`/\`、\`$HOME\` 自身、系统目录、\`.ssh\`/\`.config\` 与 \`<brokerRoot>\`。
-- **诊断与自更新**：\`GET /api/gateway\`（版本/角色/写权限）、\`GET /api/releases/github\`、\`PUT /api/releases/{source,auto-update}\`、\`POST /api/releases/sync\`、\`GET/POST /api/updates\`。
-- **Vibe Onboarding（创世 \`Starhive Bot\` 纳管）**：开放 \`/api/onboarding/{ssh-credential,probe,deploy,discover,incubate}\`；临时 SSH 密码/私钥严禁落盘、严禁进 \`transcript.jsonl\` 或日志，仅通过内存态一次性 \`SSH_ASKPASS\` 消费即毁；签发 \`0600\` 一次性 Member Bundle 入域后立即清理远端与本地临时包。
+- **诊断与自更新**：\`GET /api/gateway\`（版本/角色/写权限）、\`GET /api/releases/github\`、\`PUT /api/releases/{source,auto-update}\`、\`POST /api/releases/sync\`、\`GET/POST /api/updates\`；Broker 就绪 60s 后（及每 24h）自动清理 \`releases/\` 旧版，默认保留最新 5 版（\`STARHIVE_RELEASES_KEEP\` 覆盖，\`0\` 禁用）并保护 \`current\`/运行进程/回滚指针。
+- **Vibe Onboarding（创世 \`Starhive Bot\` 纳管）**：开放 \`/api/onboarding/{ssh-credential,probe,deploy,discover,incubate}\`（其中 \`ssh-credential\`/\`probe\`/\`deploy\` 与带 \`sshTarget\` 的 \`discover\` 仅限 Root 会话）；临时 SSH 密码/私钥严禁落盘、严禁进 \`transcript.jsonl\` 或日志，仅通过内存态一次性 \`SSH_ASKPASS\` 消费即毁；签发 \`0600\` 一次性 Member Bundle 入域后立即清理远端与本地临时包。
 - **跨节点遥测汇聚（\`telemetry.pullClusters\`）**：活跃节点按 \`BotDefinition.telemetrySubscriptions\`（\`platform_engine\`/\`infra_ops\`/\`project_domain\`）增量拉取遥测聚类（单包 ≤ 8KB）并路由至归属 Bot 宿主；标记为 \`sourceTrust: 'untrusted'\` 的观测强制围栏隔离并仅入聚合观测（\`bot.rpc\` \`telemetry.{list,promoteToPlan,dismiss}\`），人工确认后再升级 Plan Task 或全网静默忽略。
 
 ## 3. 服务托管与安全红线
@@ -108,10 +110,10 @@ export const STARHIVE_AGENT_CRON_CONFIG_SKILL: SystemSkillDefinition = {
 
 ## 1. 引擎、AgentConfig 与渲染边界
 
-- **引擎分类**：5 个引擎——系统引擎 \`agy\`（默认，走 Manifest 自更新与本机订阅登录态）与 4 个托管引擎 \`claude\` / \`codex\` / \`opencode\` / \`dsh\`（DeepSeek Harness，走 \`dsh --profile acp\` 标准 ACP over stdio；均支持 Provider 绑定或本机订阅登录态）。
-- **核心配置域**（NS2 \`agent.config\`，活跃 \`root\`/\`member\` 节点可写）：\`providers\`（凭据仅存 \`SecretRef\`）、\`engineAuth\`（\`provider\` / \`subscription\`）、\`instructions\`、\`skills\`、\`skillSources\`、\`mcp\`、\`builtinSkills\`、\`opencode.permissionMode\`（\`auto\`/\`ask\`）、\`hostAgent.defaultModel\`、\`deviceOverrides\`。
+- **引擎与自动热更新**：3 个对称引擎（\`agy\` / \`codex\` / \`dsh\`）；\`agy\` 与 \`dsh\` 共享 ACP stdio 底座，\`dsh\` 支持隔离前缀 \`npm-package\` 与 \`latest\`/\`next\`/\`alpha\` 通道。开启 \`engineUpdate.autoUpdate\` 自动检查并经 \`retain\`/\`release\` 零中断热切。
+- **核心配置域**（NS2 \`agent.config\`，活跃 \`root\`/\`member\` 节点可写）：\`engines\`（启停/鉴权/默认模型）、\`engineUpdate\`、\`providers\`（扁平模型目录 + \`SecretRef\`）、\`hostAgent\`（\`defaultModel\` / \`dreamModel\`）、\`instructions\`、\`skills\`、\`skillSources\`、\`mcp\`、\`deviceOverrides\`。
 - **关键接口**：\`GET/PUT /api/agent-config\`、\`POST /api/agent-config/model-test\`（连通性测试）、\`POST /api/agent-config/skill-sources/:id/sync\`、\`/api/devices/:id/engines*\`；Bot 控制面 \`list_skill_sources\` / \`manage_skill_source\`。
-- **渲染目录与防双份注入**：渲染产物位于 \`<root>/state/agent-config/<rev>/<engine>/\`；**严禁**在 \`CODEX_HOME\`、\`<rev>/agy/\`、\`<rev>/opencode/\` 或 \`<rev>/dsh/\` 下手写 \`AGENTS.md\`（Codex 走 \`model_instructions_file\`、Agy 走 ACP \`systemPrompt.append\`、OpenCode 走 \`opencode.json.instructions -> instructions.md\`、DSH 走 \`instructions.md + starhive.patch.yml\`，重复写入会导致全局指令双份加载）。
+- **渲染目录与防双份注入**：渲染产物位于 \`<root>/state/agent-config/<rev>/<engine>/\`；**严禁**在 \`CODEX_HOME\`、\`<rev>/agy/\` 或 \`<rev>/dsh/\` 下手写 \`AGENTS.md\`（Codex 走 \`model_instructions_file\`、Agy 走 ACP \`systemPrompt.append\`、DSH 走 \`instructions.md + starhive.patch.yml\`，重复写入会导致全局指令双份加载）。
 - **Skills 订阅源红线**：URL 仅允许 \`https://\`、\`ssh://\` 或 \`user@host:path\`（禁 \`file://\`、\`http://\`、\`ext::\`、内嵌密码）；拉取强制禁 symlinks/hooks/submodules；外部 Skill 名称禁止与内置 \`SYSTEM_SKILLS\` 冲突。
 
 ## 2. Unified Flow（定时 × 事件统一自动化）与执行策略
@@ -148,31 +150,31 @@ export const STARHIVE_SUDO_OPS_SKILL: SystemSkillDefinition = {
 Agent 会话中 \`PATH\` 已自动注入受限桥接命令 \`starhive-sudo\`（经本机 UDS + 会话 Token 与 Broker 通信，不暴露任何底层凭据）：
 
 - **探测状态（只读）**：
-  - \`starhive-sudo status [--node <deviceId|hostname>] [--json]\`
+  - \`starhive-sudo status [--node <deviceId|hostname>] [--json]\`（含 \`osIsolation\`、\`unitNeedsRefresh\` 与 \`legacyUnrestrictedRemoteBlocked\`）
   - \`starhive-sudo nodes [--json]\`（列出本机与域内在线节点、角色与在线态）
 - **本机受控特权执行**（优先 \`-- <argv...>\` 无 shell 注入）：
   - \`starhive-sudo exec [--cwd <dir>] [--timeout <sec>] [--reason "<why>"] [--json] -- <cmd> [args...]\`
   - 需管道/重定向时显式使用：\`starhive-sudo exec --shell "<script>" [--cwd <dir>] [--timeout <sec>] [--json]\`
-- **远程特权执行（活跃入域节点且非 Subtask）**：
-  - \`starhive-sudo exec --node <deviceId|hostname> [--cwd <dir>] [--timeout <sec>] [--reason "<why>"] [--json] -- <cmd> [args...]\`
+- **远程特权执行（活跃入域节点、非 Subtask，且目标节点须显式配置远程白名单）**：
+  - \`starhive-sudo exec --node <deviceId|hostname> [--timeout <sec>] [--reason "<why>"] [--json] -- <cmd> [args...]\`
 - **审计日志查询（只读）**：
   - \`starhive-sudo audit [--node <deviceId|hostname>] [--limit 20] [--json]\`
 - **节点管理员一次性初始化 / 卸载**（须在目标节点交互终端由管理员以 \`sudo\` 运行）：
-  - \`sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo setup [--local-only] [--backend auto|sudod|sudoers]\`
-  - \`sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo uninstall\`
+  - 仅本机（默认 Default Deny，\`allowRemote: false\`）：\`sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo setup\`
+  - 开启受控远程只读诊断白名单：\`sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo setup --allow-remote --remote-profile readonly-diag\`
+  - 开启指定服务远程启停：\`sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo setup --allow-remote --remote-profile service-ops --remote-service tailscaled.service\`
+  - 卸载：\`sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo uninstall\`
 
-## 2. 权限边界与诊断排查
+## 2. 权限边界、默认拒绝与平台内核隔离
 
-- **访问门禁**：远程 \`sudo.exec\` / \`sudo.audit\` 仅对活跃入域节点（\`root\` / \`member\`）放行；未入域/已吊销节点与跨项目 Subtask 一律被拒绝（403）。
-- **节点自治 Opt-in**：每台节点通过 \`<root>/state/sudo-policy.json\` 独立控制 \`enabled\`（默认 \`false\`）与 \`allowRemote\`（可切为仅本机）；未开启时提示管理员在目标节点执行 \`sudo setup\`。
-- **Linux \`NoNewPrivileges=true\` 兼容**：优先走独立系统级 Helper Daemon（\`starhive-sudod\`，UDS 通信），未安装时自动回退 \`sudo -n\`；若 \`status\` 显示 \`noNewPrivilegesBlocked: true\`，须安装 \`starhive-sudod\`。
-- **不可跳过审计**：所有允许与被拒绝的 \`sudo\` 调用均脱敏落盘至目标节点 \`<root>/state/sudo-audit.jsonl\`。
+- **严格 Default Deny 与结构化白名单**：\`allowRemote\` 默认 \`false\`；即使开启 \`allowRemote: true\`，未配置 \`remoteProfile\`（\`readonly-diag\` / \`service-ops\` / \`custom\`）或 \`remoteRules\` 的存量节点升级后立即 Fail-Closed 拒绝远程 \`sudo.exec\`。远程一律禁止 \`--shell\`、未转义通配符、切目录/逃逸旗标（\`-C\`/\`--root\`/\`--file\` 等）及默认自定义 \`cwd\`；\`service-ops\` 硬禁止 \`starhive-sudod\` / \`com.starhive.sudod\`。
+- **后端与平台防线边界**：\`sudoers\`（\`sudo -n\`）回退后端强制仅限本机调用（拒绝一切远程 \`sudo.exec\`）；Linux \`starhive-sudod\` 实施「systemd Unit \`InaccessiblePaths=\`/\`ReadOnlyPaths=-/etc/starhive-sudod\` + 子进程独立 Mount Namespace 遮蔽 \`/etc/starhive-sudod\` 与 \`/var/log/starhive-sudod\`」双层内核隔离（远程若无法创建子进程 mount ns 按 Fail-Closed 拒绝）；macOS \`sudod\` 在 \`status\` 如实上报 \`osIsolation: 'none'\`，禁止远程白名单放行通用 Shell/解释器/归档/文件工具，并通过 \`STARHIVE_SUDOD_AUTH_TOKEN_FILE\` 注入认证凭据。
+- **单元漂移诊断与刷新**：若 \`status\` 返回 \`unitNeedsRefresh: true\`，在目标节点幂等重跑 \`sudo setup\` 升级 systemd unit（保留原有 \`auth.token\`）。
 
 ## 3. 安全红线
 
 - **高危操作先确认**：执行破坏性或系统级变更前，必须先通过原生问题卡列出目标节点、精确命令与影响范围，获得确认后再执行。
-- **严禁读取或回显敏感凭据**：禁止借 \`sudo\` 读取 \`<root>/state/\`、\`/etc/shadow\`、SSH 私钥、Headscale API key 或 release 签名私钥。
-- **优先无 shell 直传**：非必要不使用 \`--shell\`，避免命令拼接注入；严禁使用 \`pkill -f\` 等模糊杀进程命令。
+- **多基址敏感路径硬拦截**：禁止借 \`sudo\` 访问 \`<root>/state/\`、\`/etc/starhive-sudod\`、\`/var/log/starhive-sudod\`、\`starhive-sudod.service*\`、\`10-sudod-auth.conf\`、\`/etc/sudoers*\`、\`starhive-net\`、\`starhive-hub\` 或其祖先目录（含隐式 \`/\` 基址相对路径校验）；严禁使用 \`pkill -f\` 等模糊杀进程命令。
 `,
   renderBrief(): string {
     return ''

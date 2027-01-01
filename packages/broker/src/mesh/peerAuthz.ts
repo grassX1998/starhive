@@ -1,14 +1,10 @@
-import { readFileSync } from 'node:fs'
-
 import {
   WORKSPACE_BOTS_REGISTRY_KEY,
   botRegistryRecordSchema,
-  chatIdSchema,
   type BotDefinition,
   type BrokerRequestFrame,
 } from '@starhive/protocol'
 
-import { chatPaths } from '../chat/storage/paths.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 
@@ -26,58 +22,6 @@ function readSignedBotRegistry(workspace: WorkspaceRuntime): Record<string, BotD
 }
 
 type BotDelegationAction = 'delegate' | 'delegationCallback'
-
-function extractBotDelegationAction(op: string, body: unknown): BotDelegationAction | undefined {
-  if (op !== 'bot.rpc' || body === null || typeof body !== 'object') return undefined
-  const action = (body as { action?: unknown }).action
-  if (action === 'delegate' || action === 'delegationCallback') return action
-  return undefined
-}
-
-export interface LocalChatAuthMeta {
-  projectPath?: string
-  archived?: boolean
-  closedAt?: string
-}
-
-/** 构造本地 chat 鉴权元数据解析器（供入站 mTLS PeerSession 读取 projectPath/archived/closedAt）。 */
-export function createLocalChatMetaResolver(
-  brokerRoot: string,
-): (chatId: string) => LocalChatAuthMeta | undefined {
-  return (chatId: string): LocalChatAuthMeta | undefined => {
-    if (!chatIdSchema.safeParse(chatId).success) return undefined
-    try {
-      const raw = readFileSync(chatPaths(brokerRoot, chatId).metaPath, 'utf8')
-      const parsed = JSON.parse(raw) as Record<string, unknown>
-      const projectPath =
-        typeof parsed.projectPath === 'string' && parsed.projectPath.trim().length > 0
-          ? parsed.projectPath.trim()
-          : typeof parsed.cwd === 'string' && parsed.cwd.trim().length > 0
-            ? parsed.cwd.trim()
-            : undefined
-      const archived = typeof parsed.archived === 'boolean' ? parsed.archived : undefined
-      const closedAt =
-        typeof parsed.closedAt === 'string' && parsed.closedAt.trim().length > 0
-          ? parsed.closedAt.trim()
-          : undefined
-      return {
-        ...(projectPath !== undefined ? { projectPath } : {}),
-        ...(archived !== undefined ? { archived } : {}),
-        ...(closedAt !== undefined ? { closedAt } : {}),
-      }
-    } catch {
-      return undefined
-    }
-  }
-}
-
-/** 构造本地 chat 元数据归属解析器（供入站 mTLS PeerSession 解析 chatId 对应的真实 projectPath/cwd）。 */
-export function createLocalChatProjectPathResolver(
-  brokerRoot: string,
-): (chatId: string) => string | undefined {
-  const resolveMeta = createLocalChatMetaResolver(brokerRoot)
-  return (chatId: string): string | undefined => resolveMeta(chatId)?.projectPath
-}
 
 /**
  * 基于 NS2 签名注册表的 Bot 身份绑定校验：
@@ -144,23 +88,16 @@ export function assertPeerRequestAuthorized(input: {
   peerDeviceId: string
   selfDeviceId: string
   workspace: WorkspaceRuntime | null
-  resolveChatProjectPath?: (chatId: string) => string | undefined
-  resolveChatMeta?: (chatId: string) => LocalChatAuthMeta | undefined
-  nowMs?: () => number
-}): BotDefinition | undefined {
+}): void {
   const { frame, peerDeviceId, selfDeviceId, workspace } = input
 
   if (workspace !== null) {
     const peerRole =
       typeof workspace.getRoleOf === 'function'
         ? workspace.getRoleOf(peerDeviceId)
-        : typeof workspace.isMember === 'function'
-          ? workspace.isMember(peerDeviceId)
-            ? 'member'
-            : 'unknown'
-          : workspace.isTrustedRole(peerDeviceId)
-            ? 'member'
-            : 'unknown'
+        : workspace.isMember(peerDeviceId)
+          ? 'member'
+          : 'unknown'
 
     const isRemote = peerDeviceId !== selfDeviceId
     if (isRemote && (peerRole === 'revoked' || peerRole === 'unknown')) {
@@ -194,6 +131,4 @@ export function assertPeerRequestAuthorized(input: {
       )
     }
   }
-
-  return undefined
 }

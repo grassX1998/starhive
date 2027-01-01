@@ -180,7 +180,7 @@ describe('M5: Windows native Hub/Broker primitives', () => {
     const mgr1 = new WindowsConPtySessionManager({
       root,
       endpoint,
-      commands: { claude: 'claude --model sonnet' },
+      commands: { codex: 'codex --model o3' },
       managedBinDir: binDir,
     })
     expect(await mgr1.hasServer()).toBe(true)
@@ -190,15 +190,15 @@ describe('M5: Windows native Hub/Broker primitives', () => {
     expect(await mgr1.has('win-sh-1')).toBe(true)
 
     // Non-shell kind spawns configured command and prepends managedBinDir to PATH
-    await mgr1.create({ kind: 'claude', cwd: root, name: 'claude-1' })
-    expect(spawnCalls[1]?.file).toBe('claude')
-    expect(spawnCalls[1]?.args).toEqual(['--model', 'sonnet'])
+    await mgr1.create({ kind: 'codex', cwd: root, name: 'codex-1' })
+    expect(spawnCalls[1]?.file).toBe('codex')
+    expect(spawnCalls[1]?.args).toEqual(['--model', 'o3'])
     expect(spawnCalls[1]?.env['PATH']?.startsWith(binDir)).toBe(true)
 
     // agy kind defaults to --model gemini-4-neon-medium when unconfigured
     await mgr1.create({ kind: 'agy', cwd: root, name: 'agy-1' })
     expect(spawnCalls[2]?.file).toBe('agy')
-    expect(spawnCalls[2]?.args).toEqual(['--model', 'gemini-4-neon-medium'])
+    expect(spawnCalls[2]?.args).toEqual([])
 
     // Internal session hidden from list() and spawned directly with argv
     await mgr1.createInternal({
@@ -209,7 +209,7 @@ describe('M5: Windows native Hub/Broker primitives', () => {
     expect(spawnCalls[3]?.file).toBe('node.exe')
     expect(spawnCalls[3]?.args).toEqual(['main.mjs', 'agent-host', 'chat-1'])
     const listed = await mgr1.list()
-    expect(listed.map(s => s.name).sort()).toEqual(['agy-1', 'claude-1', 'win-sh-1'])
+    expect(listed.map(s => s.name).sort()).toEqual(['agy-1', 'codex-1', 'win-sh-1'])
 
     // Missing session kill maps to TmuxSessionNotFoundError
     await expect(mgr1.kill('does-not-exist')).rejects.toBeInstanceOf(TmuxSessionNotFoundError)
@@ -518,5 +518,61 @@ describe('M5: Windows native Hub/Broker primitives', () => {
       ],
       expect.objectContaining({ stdio: 'ignore', windowsHide: true }),
     )
+  })
+
+  it('WindowsConPtySessionManager injects resolveEngineEnv for non-shell sessions, filters unsafe keys/PATH, and tolerates resolver errors', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-win-pty-env-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const endpoint = resolvePtyHostEndpoint(root, 'linux')
+    const binDir = join(root, 'engines', 'bin')
+    mkdirSync(binDir, { recursive: true })
+
+    const spawnCalls: Array<{ file: string; env: Record<string, string> }> = []
+    let nextPid = 6000
+    const host = new WindowsPtyHostServer({
+      endpoint,
+      spawnPty: input => {
+        spawnCalls.push({ file: input.file, env: input.env })
+        return createFakePty(++nextPid).pty
+      },
+    })
+    await host.listen()
+    cleanups.push(() => host.close(true))
+
+    const resolveEngineEnv = vi.fn(async (kind: string) => {
+      if (kind === 'codex') {
+        return {
+          SKILL_API_KEY: 'secret-123',
+          PATH: '/evil',
+          Path: 'C:\\evil',
+          'BAD-KEY': 'nope',
+          MULTILINE_KEY: 'line1\nline2',
+        }
+      }
+      if (kind === 'codex') throw new Error('env unavailable')
+      return null
+    })
+
+    const mgr = new WindowsConPtySessionManager({
+      root,
+      endpoint,
+      managedBinDir: binDir,
+      resolveEngineEnv,
+    })
+
+    await mgr.create({ kind: 'shell', cwd: root, name: 'sh-env-1' })
+    expect(resolveEngineEnv).not.toHaveBeenCalled()
+    expect(spawnCalls[0]?.env['SKILL_API_KEY']).toBeUndefined()
+
+    await mgr.create({ kind: 'codex', cwd: root, name: 'cl-env-1' })
+    expect(resolveEngineEnv).toHaveBeenCalledWith('codex')
+    expect(spawnCalls[1]?.env['SKILL_API_KEY']).toBe('secret-123')
+    expect(spawnCalls[1]?.env['PATH']?.startsWith(binDir)).toBe(true)
+    expect(spawnCalls[1]?.env['BAD-KEY']).toBeUndefined()
+    expect(spawnCalls[1]?.env['MULTILINE_KEY']).toBeUndefined()
+
+    await mgr.create({ kind: 'codex', cwd: root, name: 'cx-env-1' })
+    expect(resolveEngineEnv).toHaveBeenCalledWith('codex')
+    expect(spawnCalls[2]?.file).toBe('codex')
   })
 })

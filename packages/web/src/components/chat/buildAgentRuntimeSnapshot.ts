@@ -5,7 +5,12 @@ import { extractAgentPlan } from '../../state/chat/agentPlan'
 import type { AgentRuntimeSnapshot, SubagentActivityStats } from '../../state/chat/types'
 import { chatTitle, type ChatItem, type ChatState, type ChatToolItem } from '../../state/chatStore'
 import { isExplicitBackgroundTool, isSubagentTool } from './BackgroundTasksBar'
-import { EFFORT_LABEL, GROUPED_EFFORT_LABEL, groupModelCatalog } from './composerUtils'
+import {
+  EFFORT_LABEL,
+  GROUPED_EFFORT_LABEL,
+  groupModelCatalog,
+  isOrchestratorModelId,
+} from './composerUtils'
 import { summarizeSubagentChildren } from './toolKind'
 
 const QUESTION_TOOL_NAMES = new Set([
@@ -50,6 +55,7 @@ export function buildAgentRuntimeSnapshot({
   const subagents: ChatToolItem[] = []
   const bgTasks: ChatToolItem[] = []
   const childrenByParent = new Map<string, ChatToolItem[]>()
+  const seenRunningSubagentRefs = new Set<string>()
   let runningSubagents = 0
   let runningBgTasks = 0
 
@@ -67,7 +73,12 @@ export function buildAgentRuntimeSnapshot({
     const isRunning = item.status === 'running' || item.status === 'started'
     if (isSubagentTool(item, v3Ready)) {
       subagents.push(item)
-      if (isRunning) runningSubagents += 1
+      if (isRunning) {
+        if (item.childRef === undefined || !seenRunningSubagentRefs.has(item.childRef)) {
+          if (item.childRef !== undefined) seenRunningSubagentRefs.add(item.childRef)
+          runningSubagents += 1
+        }
+      }
     } else if (isExplicitBackgroundTool(item) || (isRunning && state.turnState !== 'running')) {
       bgTasks.push(item)
       if (isRunning) runningBgTasks += 1
@@ -75,8 +86,17 @@ export function buildAgentRuntimeSnapshot({
   }
 
   const subagentStats: Record<string, SubagentActivityStats> = {}
+  const subagentByToolId = new Map(subagents.map(item => [item.toolId, item]))
   for (const [parentId, children] of childrenByParent) {
-    subagentStats[parentId] = summarizeSubagentChildren(children)
+    subagentStats[parentId] = summarizeSubagentChildren(children, subagentByToolId.get(parentId)?.detail)
+  }
+  for (const sub of subagents) {
+    if (subagentStats[sub.toolId] !== undefined) continue
+    const detailStepCount =
+      sub.detail !== undefined && 'stepCount' in sub.detail ? (sub.detail.stepCount ?? 0) : 0
+    if (detailStepCount > 0) {
+      subagentStats[sub.toolId] = summarizeSubagentChildren([], sub.detail)
+    }
   }
 
   const models = catalog?.models ?? []
@@ -86,7 +106,9 @@ export function buildAgentRuntimeSnapshot({
     activeModelId === undefined ? undefined : models.find(m => m.id === activeModelId)
   const grouped = activeModelId === undefined ? undefined : byModelId.get(activeModelId)
   const modelLabel = grouped?.group.label ?? modelMeta?.label ?? activeModelId
-  const effortRaw = grouped?.effort ?? state.model?.effort ?? state.model?.variant
+  const effortRaw = isOrchestratorModelId(activeModelId)
+    ? undefined
+    : (grouped?.effort ?? state.model?.effort ?? state.model?.variant)
   const effortLabel =
     effortRaw === undefined
       ? undefined

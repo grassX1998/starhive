@@ -68,7 +68,7 @@ export interface CachedPeerOverview {
   projects: ClusterProjectItem[]
 }
 
-export function isTrustedRole(role: PeerEffectiveRole): boolean {
+export function isMemberRole(role: PeerEffectiveRole): boolean {
   return role === 'root' || role === 'member'
 }
 

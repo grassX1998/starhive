@@ -23,6 +23,7 @@ import { readCopyBaseManifest } from './storage/copyWorkspace.js'
 import { readNonGitManifest } from './storage/nonGitSnapshot.js'
 import { acquireInplaceLease, checkInplaceWriteConflict } from './storage/workspaceLease.js'
 import { handleTaskPromoteWorkspaceOp } from './managerParts/taskPromoteOps.js'
+import { handleTaskRespondPromotionOp } from './managerParts/taskPromotionResponseOp.js'
 import { buildHandoffPrompt } from './managerParts/taskPromoteHandoff.js'
 import { handleRequestWorkspacePromotion } from './subtaskPlanMission.js'
 import type { ChatManagerOpsContext, ChatRuntime } from './managerParts/types.js'
@@ -156,7 +157,6 @@ async function makePromoteFixture(opts: {
     setupScriptTimeoutMs: 10_000,
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
     now: () => new Date('2026-12-15T02:00:00.000Z'),
-    tasksAllowed: () => true,
     git,
     launcher,
     listSummaryCache: new Map(),
@@ -726,7 +726,7 @@ describe('task.promoteWorkspace', () => {
     await ensureChatDir(fx.root, secondChatId)
     await writeChatMeta(fx.root, {
       chatId: secondChatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: nonGitDir,
       projectPath: nonGitDir,
       mode: 'plan',
@@ -822,5 +822,169 @@ describe('task.promoteWorkspace', () => {
     })) as { targetMode: string }
     expect(explicitRes.targetMode).toBe('inplace-write')
     expect(await readCopyBaseManifest(fx.root, fx.chatId)).toBeNull()
+  })
+
+  it('defers patch migration until after old host stops and reverse-migrates or preserves worktree on rollback', async () => {
+    // 1. 顺序校验 + 回滚反向迁回成功：主目录保留用户已跟踪修改与未跟踪文件
+    const repoA = await createTempGitRepo()
+    await writeFile(join(repoA, 'app.ts'), 'export const v = 42\n', 'utf8')
+    await writeFile(join(repoA, 'draft.txt'), 'unsaved-note\n', 'utf8')
+    const fxA = await makePromoteFixture({
+      projectPath: repoA,
+      metaPatch: {
+        workspace: { mode: 'inplace', rootPath: repoA, vcsKind: 'git-local', readonly: false },
+      },
+    })
+    const order: string[] = []
+    const origStop = fxA.launcher.stop
+    fxA.launcher.stop = vi.fn(async () => {
+      order.push('stop')
+      return origStop()
+    })
+    const realMigrateA = fxA.git.migrateUncommittedToWorktree!.bind(fxA.git)
+    let migrateCallsA = 0
+    fxA.git.migrateUncommittedToWorktree = vi.fn(async input => {
+      migrateCallsA += 1
+      order.push(`migrate:${migrateCallsA}`)
+      const res = await realMigrateA(input)
+      if (migrateCallsA === 1) {
+        // 触发 Step 5 patchChatMeta 返回 null，从而进入 rollbackCreatedWorkspace
+        await rm(chatPaths(fxA.root, fxA.chatId).metaPath, { force: true })
+      }
+      return res
+    })
+
+    await expect(
+      handleTaskPromoteWorkspaceOp(fxA.ctx, {
+        chatId: fxA.chatId,
+        targetMode: 'worktree',
+        carryUncommitted: 'patch',
+      }),
+    ).rejects.toMatchObject({ code: 'INTERNAL' })
+
+    expect(order).toEqual(['stop', 'migrate:1', 'migrate:2'])
+    expect(await readFile(join(repoA, 'app.ts'), 'utf8')).toBe('export const v = 42\n')
+    expect(await readFile(join(repoA, 'draft.txt'), 'utf8')).toBe('unsaved-note\n')
+
+    // 2. 反向迁回失败时禁止 force 删除新 Worktree，保留用户改动并在错误消息中告知路径
+    const repoB = await createTempGitRepo()
+    await writeFile(join(repoB, 'app.ts'), 'export const v = 99\n', 'utf8')
+    await writeFile(join(repoB, 'notes.txt'), 'keep-me\n', 'utf8')
+    const fxB = await makePromoteFixture({
+      projectPath: repoB,
+      metaPatch: {
+        workspace: { mode: 'inplace', rootPath: repoB, vcsKind: 'git-local', readonly: false },
+      },
+    })
+    const realMigrateB = fxB.git.migrateUncommittedToWorktree!.bind(fxB.git)
+    const removeSpy = vi.spyOn(fxB.git, 'worktreeRemove')
+    const branchDeleteSpy = vi.spyOn(fxB.git, 'branchDelete')
+    let createdWtPath = ''
+    let migrateCallsB = 0
+    fxB.git.migrateUncommittedToWorktree = vi.fn(async input => {
+      migrateCallsB += 1
+      if (migrateCallsB === 1) {
+        createdWtPath = input.targetWorktreePath
+        const res = await realMigrateB(input)
+        await rm(chatPaths(fxB.root, fxB.chatId).metaPath, { force: true })
+        return res
+      }
+      throw new Error('reverse apply conflict')
+    })
+
+    let caughtErr: unknown
+    try {
+      await handleTaskPromoteWorkspaceOp(fxB.ctx, {
+        chatId: fxB.chatId,
+        targetMode: 'worktree',
+        carryUncommitted: 'patch',
+      })
+    } catch (err) {
+      caughtErr = err
+    }
+    expect(caughtErr).toMatchObject({
+      code: 'INTERNAL',
+      message: expect.stringContaining(createdWtPath),
+    })
+    expect(removeSpy).not.toHaveBeenCalled()
+    expect(branchDeleteSpy).not.toHaveBeenCalled()
+    expect((await stat(createdWtPath)).isDirectory()).toBe(true)
+    expect(await readFile(join(createdWtPath, 'app.ts'), 'utf8')).toBe('export const v = 99\n')
+    expect(await readFile(join(createdWtPath, 'notes.txt'), 'utf8')).toBe('keep-me\n')
+  })
+
+  it('allows task.promoteWorkspace when pendingPromotion exists (no CHAT_BUSY) and handles task.respondPromotion dismiss/reject', async () => {
+    const repo = await createTempGitRepo()
+    const fx = await makePromoteFixture({
+      projectPath: repo,
+      metaPatch: {
+        taskIntent: 'plan',
+        workspace: { mode: 'inplace', rootPath: repo, vcsKind: 'git-local', readonly: true },
+      },
+    })
+    const emitted: ChatStreamEvent[] = []
+    fx.ctx.appendAndEmitEvent = async (chatId, event) => {
+      const log = await readChatLog(fx.root, chatId)
+      const seq = log.lastSeq + 1
+      await appendChatEvent(fx.root, chatId, seq, event)
+      emitted.push(event)
+      return seq
+    }
+
+    // 1. 写入两条晋升请求，分别测 reject + note（转发至子任务）与 dismiss（仅关闭不发消息）
+    await fx.ctx.appendAndEmitEvent(fx.chatId, {
+      type: 'workspace_promotion_req',
+      requestId: 'prom_reject1',
+      targetMode: 'worktree',
+      reason: '初步方案申请晋升',
+      requestedAt: '2026-12-31T00:00:00.000Z',
+    })
+    const rejectRes = await handleTaskRespondPromotionOp(fx.ctx, {
+      chatId: fx.chatId,
+      requestId: 'prom_reject1',
+      action: 'reject',
+      note: '请先补充回滚与边界说明',
+    })
+    expect(rejectRes).toMatchObject({
+      responded: true,
+      requestId: 'prom_reject1',
+      action: 'reject',
+      forwarded: true,
+    })
+    expect(
+      fx.hostCalls.some(
+        c =>
+          c.op === 'send' &&
+          JSON.stringify(c.body).includes('请先补充回滚与边界说明'),
+      ),
+    ).toBe(true)
+
+    // 重复响应幂等放行
+    const dupRes = await handleTaskRespondPromotionOp(fx.ctx, {
+      chatId: fx.chatId,
+      requestId: 'prom_reject1',
+      action: 'dismiss',
+    })
+    expect(dupRes.forwarded).toBe(false)
+
+    // 2. 再发一条 pendingPromotion，验证 task.promoteWorkspace 不会被误判 CHAT_BUSY 且自动附带 requestId
+    await fx.ctx.appendAndEmitEvent(fx.chatId, {
+      type: 'workspace_promotion_req',
+      requestId: 'prom_approve1',
+      targetMode: 'worktree',
+      reason: '最终定稿申请晋升',
+      requestedAt: '2026-12-31T00:01:00.000Z',
+    })
+    const promoted = await handleTaskPromoteWorkspaceOp(fx.ctx, {
+      chatId: fx.chatId,
+      targetMode: 'worktree',
+    })
+    expect(promoted.promoted).toBe(true)
+    const log = await readChatLog(fx.root, fx.chatId)
+    const promotedEvent = log.events.find(e => e.event.type === 'workspace_promoted')
+    expect(promotedEvent?.event).toMatchObject({
+      type: 'workspace_promoted',
+      requestId: 'prom_approve1',
+    })
   })
 })

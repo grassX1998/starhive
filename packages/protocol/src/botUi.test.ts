@@ -14,6 +14,7 @@ import {
   botUiRpcPayloadSchemas,
   botUiRpcResponseSchemas,
   hostAgentStreamEventSchema,
+  STARHIVE_BOT_UI_SKILL,
 } from './index.js'
 
 describe('botUi protocol schemas', () => {
@@ -213,5 +214,21 @@ describe('botUi protocol schemas', () => {
       at: '2026-12-16T08:00:00.000Z',
     })
     expect(dataEvt.type).toBe('ui_data_changed')
+  })
+
+  it('documents hostState.meta.devices and folded tasks contract in STARHIVE_BOT_UI_SKILL', () => {
+    const body = STARHIVE_BOT_UI_SKILL.body
+    expect(body).toContain('hostState.meta.devices[]')
+    expect(body).toContain('status: "online" | "offline"')
+    expect(body).toContain('tailnet.dnsName')
+    expect(body).toContain('无 `role` 字段')
+    expect(body).toContain('cpuPercent?')
+    expect(body).toContain('data/*.json')
+    expect(body).toContain('topLevelTasks')
+    expect(body).toContain('rawTasks')
+    expect(body).toContain('taskCounts')
+    expect(body).toContain('boundMission')
+    expect(body).toContain('stageChildren')
+    expect(body).toContain('defaultFace')
   })
 })

@@ -44,7 +44,6 @@ function buildToolsFor(
     taskBridge: {} as never,
     now: () => new Date('2026-12-15T10:00:00.000Z'),
     listManagedProjects: () => managedProjects,
-    getCronBridge: () => null,
     emit: vi.fn(),
     ...(botContext !== undefined ? { botContext } : {}),
   })

@@ -36,7 +36,7 @@ const CatalogSheet = lazyWithRecovery(() =>
 import { UnifiedChatSurface } from '../chatSurface'
 import { ChatComposer, type ComposerSendOptions } from './ChatComposer'
 import { ChatInteractionDock } from './ChatInteractionDock'
-import type { PendingChatImage } from './chatImages'
+import type { PendingChatAttachment } from './chatAttachments'
 import { ChatViewBanners, chatErrorText, type ChatCatalogStatus, type ChatStallControl } from './ChatViewBanners'
 import {
   CLOSED_REPLAY_FEATURES,
@@ -47,7 +47,9 @@ import {
   resolveChatModes,
 } from './chatViewHelpers'
 import type { DelegationTaskTarget } from './DelegationToolCard'
+import type { FileAttachmentCardTarget } from './FileAttachmentCard'
 import { MessageList } from './MessageList'
+import type { InlinePromotionActions } from '../hostAgent/promotionDecisionActions'
 import type { PlanDecision } from './PlanCard'
 import type { ProposalDecision } from './ProposalCard'
 import type { BlobLoader } from './ToolBlobOutput'
@@ -75,12 +77,13 @@ export interface ChatViewProps {
   /** 曾经断线、现已重连但仍在对账。 */
   reconnected?: boolean
   attachments: readonly ChatAttachment[]
-  /** 待发送的粘贴图片；省略时输入区不接收图片粘贴。 */
-  images?: readonly PendingChatImage[]
+  /** 待发送的上传附件/图片；省略时输入区不接收文件上传。 */
+  images?: readonly PendingChatAttachment[]
   onPasteImages?: (files: File[]) => void
   onRemoveImage?: (id: string) => void
   /** 按设备路径加载历史消息里的图片（返回可用作 img src 的 URL）。 */
   loadImage?: (path: string, mimeType: string) => Promise<string>
+  onDownloadAttachment?: (target: FileAttachmentCardTarget) => Promise<void> | void
   submittingApproval: string | null
   /** chat.v3：正在提交的问题 / 提案 / 计划请求。 */
   submittingQuestion?: string | null
@@ -106,6 +109,7 @@ export interface ChatViewProps {
   onDecideProposal?: (requestId: string, decision: ProposalDecision) => void
   /** chat.v3 第三批：计划审阅。 */
   onDecidePlan?: (requestId: string, decision: PlanDecision) => void
+  promotionActions?: InlinePromotionActions
   /** chat.v3 第三批：用户消息锚点操作（fork / rewindFiles / forkAndRewind / revert）。 */
   onUserAction?: (item: ChatUserItem, action: ChatMessageAction) => void
   /** chat.v3 第三批：撤销 OpenCode 暂存回退。 */
@@ -176,7 +180,9 @@ export interface ChatViewProps {
 export function ChatView(props: ChatViewProps): ReactNode {
   const { state } = props
   const v3 = props.v3 === true
-  const closedChat = state.summary?.closedAt !== undefined
+  const retiredEngine = state.summary?.retiredEngine
+  const closedChat = state.summary?.closedAt !== undefined || retiredEngine !== undefined
+  const readOnlyChat = props.subtaskReadOnly !== undefined || retiredEngine !== undefined
   const features = catalogFeatureSet(props.catalog, v3)
   const listV3 = v3 || closedChat
   const listFeatures = v3 ? features : closedChat ? CLOSED_REPLAY_FEATURES : features
@@ -420,11 +426,11 @@ export function ChatView(props: ChatViewProps): ReactNode {
                   ? { onOpenProject: props.onOpenProject }
                   : {})}
                 loadImage={props.loadImage} imageCacheScope={state.deviceId}
+                {...(props.onDownloadAttachment !== undefined ? { onDownloadAttachment: props.onDownloadAttachment } : {})}
                 {...(listV3 && props.loadBlob !== undefined ? { loadBlob: props.loadBlob } : {})}
                 {...(focusTarget === undefined ? {} : { focusTarget })}
-                v3={listV3}
-                features={listFeatures}
-              />
+                {...(!inChildView && props.promotionActions !== undefined ? { promotionActions: props.promotionActions } : {})}
+                v3={listV3} features={listFeatures} />
             </>
           )}
           {unsupportedPlan ? (
@@ -549,42 +555,35 @@ export function ChatView(props: ChatViewProps): ReactNode {
         {...(props.onOpenChildSession === undefined
           ? {}
           : { onOpenChildSession: props.onOpenChildSession })}
-        canStopTask={
-          v3 &&
-          features.has('stopTask') &&
-          props.subtaskReadOnly === undefined &&
-          props.onStopTask !== undefined
-        }
-        {...(props.stoppingToolIds === undefined
-          ? {}
-          : { stoppingToolIds: props.stoppingToolIds })}
+        canStopTask={v3 && features.has('stopTask') && !readOnlyChat && props.onStopTask !== undefined}
+        {...(props.stoppingToolIds === undefined ? {} : { stoppingToolIds: props.stoppingToolIds })}
         {...(props.onStopTask === undefined ? {} : { onStopTask: props.onStopTask })}
         onFocusTool={focusTool}
         {...(props.onAnswer === undefined ? {} : { onAnswer: props.onAnswer })}
-        {...(props.onCancelQuestion === undefined
-          ? {}
-          : { onCancelQuestion: props.onCancelQuestion })}
-        {...(props.onDecideProposal === undefined
-          ? {}
-          : { onDecideProposal: props.onDecideProposal })}
+        {...(props.onCancelQuestion === undefined ? {} : { onCancelQuestion: props.onCancelQuestion })}
+        {...(props.onDecideProposal === undefined ? {} : { onDecideProposal: props.onDecideProposal })}
         {...(props.onDecidePlan === undefined ? {} : { onDecidePlan: props.onDecidePlan })}
         onDecide={props.onDecide}
         onOpenDiff={props.onOpenDiff}
       />}
       footer={
-        props.subtaskReadOnly !== undefined ? (
+        retiredEngine !== undefined ? (
+          <div className="subtask-ro-bar" role="status" aria-label={`已下线引擎 ${retiredEngine} 只读历史对话`}>
+            <Icon name="info" />
+            <div className="subtask-ro-copy">
+              <strong>该引擎（{retiredEngine}）已下线，历史对话仅支持只读查看</strong>
+              <span className="muted small">可继续浏览历史消息与改动记录；如需继续开发，请使用 Antigravity / Codex / DeepSeek Harness 新建对话。</span>
+            </div>
+          </div>
+        ) : props.subtaskReadOnly !== undefined ? (
           <div className="subtask-ro-bar" role="status" aria-label="严格只读跨项目 Subtask">
             <Icon name="worktree" />
             <div className="subtask-ro-copy">
               <strong>严格只读 Subtask（由 {props.subtaskReadOnly.parentProjectName} 托管）</strong>
-              <span className="muted small">
-                仅用于追踪进展与审阅变更；如需调整，请回到父 Task 对话下达指令。
-              </span>
+              <span className="muted small">仅用于追踪进展与审阅变更；如需调整，请回到父 Task 对话下达指令。</span>
             </div>
             {props.subtaskReadOnly.onOpenParent !== undefined ? (
-              <button type="button" className="btn sm" onClick={props.subtaskReadOnly.onOpenParent}>
-                返回父 Task
-              </button>
+              <button type="button" className="btn sm" onClick={props.subtaskReadOnly.onOpenParent}>返回父 Task</button>
             ) : null}
           </div>
         ) : (

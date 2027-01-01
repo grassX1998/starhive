@@ -1,15 +1,14 @@
 import { getEventListeners } from 'node:events'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import type { BrokerFeature } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { enrollDevice } from '../../enroll.js'
-import { FakeGateway } from '../../fake-gateway.js'
-import { createBroker, type Broker } from '../../index.js'
 import { silentLogger } from '../../log.js'
-import { disposeTmuxServer, uniqueTmuxSocket, waitFor } from '../../test-helpers.js'
+import { createZeroHubTestNode, type ZeroHubTestNode } from '../../test/zeroHubTestHarness.js'
+import { waitFor } from '../../test-helpers.js'
 import { startAgentHost, type AgentHostHandle } from '../agent-host.js'
 import { planRecoveryExpirations } from '../approvals.js'
 import { AsyncQueue } from '../async-queue.js'
@@ -33,6 +32,7 @@ import {
 import { ADAPTER_INIT_OP_TIMEOUT_MS, resolveHostOpTimeoutMs } from '../wire.js'
 import { delayWithAbort, formatRuntimeUnavailableMessage, startErrorKind } from './helpers.js'
 import { connectHostSocketOnce } from './ipcDispatch.js'
+import { HostSendAndControlOps } from './sendAndControl.js'
 import { buildOpSnapshot } from './snapshotAndLog.js'
 import {
   deliverHelloHandshake,
@@ -53,7 +53,7 @@ const runtimeProvider: AgentRuntimeProvider = {
   },
 }
 
-const FEATURES = ['chat.v2', 'chat.v3', 'agentConfig.v1', 'engines.v1', 'engines.v2']
+const FEATURES: BrokerFeature[] = ['chat.v2', 'chat.v3', 'agentConfig.v1', 'engines.v1', 'engines.v2']
 
 class CustomLauncher implements AgentHostLauncher {
   readonly hosts = new Map<string, AgentHostHandle>()
@@ -85,49 +85,29 @@ class CustomLauncher implements AgentHostLauncher {
   }
 }
 
-const brokers: Broker[] = []
-const gateways: FakeGateway[] = []
+const nodes: ZeroHubTestNode[] = []
 const dirs: string[] = []
-const sockets: string[] = []
 const launchers: CustomLauncher[] = []
 
 async function setupWithFactory(adapterFactory: () => EngineAdapter) {
-  const gateway = new FakeGateway({ features: FEATURES })
-  gateways.push(gateway)
-  const url = await gateway.start()
-  const root = await mkdtemp(join(tmpdir(), 'starhive-host-recovery-'))
-  const home = await mkdtemp(join(tmpdir(), 'starhive-host-home-'))
-  dirs.push(root, home)
-  const tmuxSocket = uniqueTmuxSocket('sh2rec')
-  sockets.push(tmuxSocket)
-  await enrollDevice({ gatewayUrl: url, token: gateway.token, root })
   const launcher = new CustomLauncher(adapterFactory)
   launchers.push(launcher)
-  const broker = createBroker({
-    root,
-    home,
-    tmuxSocket,
-    logger: silentLogger,
-    toolsDetector: async () => ({ codex: false, claude: false, opencode: false }),
-    tailnetDetector: async () => null,
+  const node = await createZeroHubTestNode({
+    prefix: 'starhive-host-recovery-',
     chatSupported: true,
     chat: { runtimeProvider, launcher },
-    timeouts: { reconnectMinMs: 60, reconnectMaxMs: 500, requestTimeoutMs: 10_000 },
+    negotiated: FEATURES,
+    timeouts: { requestTimeoutMs: 10_000 },
   })
-  brokers.push(broker)
-  await broker.start()
-  const connection = await gateway.waitForConnection(0, 5_000)
-  await connection.waitForHello(5_000)
-  return { root, home, connection }
+  nodes.push(node)
+  return { root: node.root, home: node.home, connection: node.peer }
 }
 
 afterEach(async () => {
   for (const launcher of launchers.splice(0)) {
     for (const chatId of [...launcher.hosts.keys()]) await launcher.stop(chatId)
   }
-  for (const broker of brokers.splice(0)) await broker.stop().catch(() => undefined)
-  for (const gateway of gateways.splice(0)) await gateway.stop().catch(() => undefined)
-  for (const socket of sockets.splice(0)) await disposeTmuxServer(socket)
+  for (const node of nodes.splice(0)) await node.dispose()
   for (const dir of dirs.splice(0)) {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
@@ -148,7 +128,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
       const attempt = ++attempts
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'agy',
+        engine: 'dsh',
         async start(_options: EngineStartOptions) {
           if (attempt === 1) {
             throw new Error('agy session/new 超时：proxy CONNECT timeout')
@@ -173,7 +153,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
 
     const { chatId } = (await connection.request('chat.create', {
-      engine: 'agy',
+      engine: 'dsh',
       cwd: home,
     })) as { chatId: string }
 
@@ -222,7 +202,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const { root, home, connection } = await setupWithFactory(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'agy',
+        engine: 'dsh',
         async start() {
           startEntered()
           await new Promise<void>((resolve, reject) => {
@@ -246,7 +226,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
 
     const { chatId } = (await connection.request('chat.create', {
-      engine: 'agy',
+      engine: 'dsh',
       cwd: home,
     })) as { chatId: string }
 
@@ -299,7 +279,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const launcher = new CustomLauncher(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'agy',
+        engine: 'dsh',
         async start() {
           startEntered()
           await new Promise<void>(resolve => {
@@ -327,13 +307,12 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
       launcher,
       sink: { sendEvent: () => true },
       logger: silentLogger,
-      systemEnginesAllowed: () => true,
       hostOpTimeoutMs: 250,
     })
 
     try {
       const { chatId } = (await manager.dispatch('chat.create', {
-        engine: 'agy',
+        engine: 'dsh',
         cwd: root,
       })) as { chatId: string }
 
@@ -361,7 +340,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const { home, connection } = await setupWithFactory(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'agy',
+        engine: 'dsh',
         async start(opts: EngineStartOptions) {
           startSignal = opts.signal
           startEntered()
@@ -383,7 +362,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
 
     const { chatId } = (await connection.request('chat.create', {
-      engine: 'agy',
+      engine: 'dsh',
       cwd: home,
     })) as { chatId: string }
     await startedPromise
@@ -399,7 +378,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const chatId = 'repair000001'
     await writeChatMeta(root, {
       chatId,
-      engine: 'agy',
+      engine: 'dsh',
       cwd: root,
       mode: 'default',
       createdAt: '2026-12-03T00:00:00.000Z',
@@ -466,7 +445,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const chatId = 'snap00000001'
     const meta = {
       chatId,
-      engine: 'agy' as const,
+      engine: 'dsh' as const,
       cwd: root,
       mode: 'default',
       createdAt: '2026-12-03T00:00:00.000Z',
@@ -545,7 +524,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const launcher = new CustomLauncher(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'claude',
+        engine: 'dsh',
         async start() {},
         async send() {},
         async interrupt() {},
@@ -568,7 +547,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
     try {
       const created = (await manager1.dispatch('chat.create', {
-        engine: 'claude',
+        engine: 'dsh',
         cwd: root,
         mode: 'default',
       })) as { chatId: string }
@@ -585,7 +564,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const startFailLauncher = new CustomLauncher(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'claude',
+        engine: 'dsh',
         async start() {
           throw new Error('dsh engine exited (code 1): invalid patch')
         },
@@ -610,7 +589,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
     try {
       const created = (await manager2.dispatch('chat.create', {
-        engine: 'claude',
+        engine: 'dsh',
         cwd: root,
         mode: 'default',
       })) as { chatId: string }
@@ -624,6 +603,58 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
       await manager2.stop()
     }
   })
+
+  it.each(['queue', 'steer', 'interrupt'] as const)(
+    'adapter === null 时 opSend(delivery=%s) 返回 SERVICE_UNAVAILABLE 真实原因而非 UNSUPPORTED_BY_DEVICE',
+    async delivery => {
+      const root = await mkdtemp(join(tmpdir(), 'starhive-unavail-delivery-'))
+      dirs.push(root)
+      const chatId = 'unavail00001'
+      const meta = {
+        chatId,
+        engine: 'agy' as const,
+        cwd: root,
+        mode: 'default',
+        createdAt: '2026-12-29T07:05:00.000Z',
+        updatedAt: '2026-12-29T07:05:00.000Z',
+        configRev: 109,
+        baseSeq: 0,
+        hostInstances: [],
+        pendingNativeConfirms: [],
+      }
+      const state = reconstructChat(meta, [])
+      let catalogCalls = 0
+      const ops = new HostSendAndControlOps({
+        root,
+        chatId,
+        logger: silentLogger,
+        events: {
+          ensureAdapterCatalog: async () => {
+            catalogCalls += 1
+          },
+          getCatalog: () => ({ features: [] }),
+        } as unknown as import('./adapterEvents.js').HostAdapterEventHandler,
+        getMeta: () => meta,
+        getState: () => state,
+        getAdapter: () => null,
+        getUnavailableReason: () => '缺少模型服务密钥',
+        persistMetaInBarrier: async () => undefined,
+        record: async () => undefined,
+      })
+
+      await expect(
+        ops.opSend({
+          clientMessageId: `msg-${delivery}`,
+          delivery,
+          input: { kind: 'prompt', text: 'hello' },
+        }),
+      ).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: '引擎运行时不可用：缺少模型服务密钥',
+      })
+      expect(catalogCalls).toBe(0)
+    },
+  )
 
   it('hello 握手等待异步 sendHostRuntime 落定后再放行发送，且断连时不误 resolve waiters', async () => {
     const root = await mkdtemp(join(tmpdir(), 'starhive-hello-race-'))
@@ -650,7 +681,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const launcher = new CustomLauncher(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'claude',
+        engine: 'dsh',
         async start() {},
         async send(payload: SendPayload) {
           sentTexts.push(payload.text)
@@ -675,7 +706,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
     try {
       const created = (await manager.dispatch('chat.create', {
-        engine: 'claude',
+        engine: 'dsh',
         cwd: root,
         mode: 'default',
       })) as { chatId: string }
@@ -690,7 +721,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     // 验证 sendHostRuntime 挂起期间若 socket 提前断开，deliverHelloHandshake 不会误调用 resolveWaiters
     await writeChatMeta(root, {
       chatId: 'race00000001',
-      engine: 'claude',
+      engine: 'dsh',
       cwd: root,
       mode: 'default',
       createdAt: '2026-12-03T00:00:00.000Z',
@@ -810,7 +841,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const seedRunningChat = async (chatId: string) => {
       await writeChatMeta(root, {
         chatId,
-        engine: 'agy',
+        engine: 'dsh',
         cwd: root,
         mode: 'default',
         createdAt: '2026-12-03T00:00:00.000Z',
@@ -918,5 +949,72 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     } finally {
       await manager.stop()
     }
+  })
+
+  it('deliverHelloHandshake deterministically backfills knownTurnStates and hydrates running activity from disk', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-hello-hydrate-'))
+    dirs.push(root)
+    const chatId = 'hellohyd0001'
+    const startedIso = '2026-12-03T07:30:00.000Z'
+    const lastFlushedMs = Date.parse('2026-12-03T07:43:00.000Z')
+    const reconnectNowMs = Date.parse('2026-12-03T08:10:00.000Z')
+
+    await writeChatMeta(root, {
+      chatId,
+      engine: 'agy',
+      cwd: root,
+      mode: 'bypassPermissions',
+      createdAt: startedIso,
+      updatedAt: startedIso,
+      configRev: 1,
+      baseSeq: 0,
+      hostInstances: [{ instance: 'alivehost', startedAt: startedIso }],
+      pendingNativeConfirms: [],
+    })
+    await appendChatEvent(root, chatId, 1, { type: 'turn_state', state: 'running', turnId: 't-1' })
+    await appendChatEvent(root, chatId, 2, {
+      type: 'tool_call',
+      id: 'tc-1',
+      name: 'run_command',
+      status: 'running',
+      summary: 'npx playwright --version',
+    })
+    await utimes(join(root, 'state', 'chats', chatId, 'events.jsonl'), new Date(lastFlushedMs), new Date(lastFlushedMs))
+
+    const runtime = createChatRuntime(chatId)
+    const fakeSocket = {} as never
+    runtime.socket = fakeSocket
+    runtime.connected = true
+    const knownTurnStates = new Map<string, 'idle' | 'running' | 'interrupted'>()
+    const sentMessages: unknown[] = []
+    let resolved = 0
+
+    await deliverHelloHandshake(
+      {
+        options: {
+          root,
+          home: root,
+          runtimeProvider,
+          launcher: { async ensure() {}, async stop() {}, async isAlive() { return true } },
+          sink: { sendEvent: () => true },
+        },
+        logger: silentLogger,
+        now: () => new Date(reconnectNowMs),
+        sendHostMessage: (_rt, msg) => { sentMessages.push(msg); return true },
+        emit: () => undefined,
+        knownTurnStates,
+      },
+      runtime,
+      fakeSocket,
+      () => { resolved += 1 },
+    )
+
+    expect(resolved).toBe(1)
+    expect(knownTurnStates.get(chatId)).toBe('running')
+    expect(runtime.runningSinceMs).toBe(Date.parse(startedIso))
+    expect(runtime.lastActivityAtMs).toBe(lastFlushedMs)
+    expect(runtime.currentTurnId).toBe('t2')
+    expect(runtime.activeToolSummary).toContain('npx playwright --version')
+    expect(sentMessages.some(m => typeof m === 'object' && m !== null && (m as { t?: string }).t === 'welcome')).toBe(true)
   })
 })

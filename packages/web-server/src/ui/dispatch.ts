@@ -1,22 +1,10 @@
 import {
-  hasBotV1,
-  hasEnginesV2,
-  hasImageAttachment,
-  hasScmV1,
-  hasTasksV1,
-  hasTasksV2,
-  isChatV3OnlyOp,
-  isScmV1OnlyOp,
-  isSystemEngine,
-  isTasksV1DiffBaseBody,
-  isTasksV1OnlyOp,
-  isTasksV2OnlyOp,
   protocolError,
   type BotDefinition,
   type BrokerReqOp,
   type BrokerResBody,
-  type ChatAttachment,
   type DeviceSummary,
+  type EngineName,
   type HostAgentSummary,
   type ProtocolError,
   type ResumeResponse,
@@ -41,6 +29,7 @@ export interface UiDispatchContext {
   listUpdates: (ids?: readonly string[]) => UpdateRecord[]
   resolveBot?: (botId: string) => BotDefinition | undefined
   listBots?: () => BotDefinition[]
+  setBotDefaultEngine?: (botId: string, defaultEngine: EngineName | null) => Promise<BotDefinition>
   logger: WebLogger
   terminals: UiTerminalManager
   subscriptions: UiSubscriptionManager
@@ -59,6 +48,28 @@ function assertUiWriteAllowed(conn: UiConnection, op: string): void {
   if (isReadOnlyUiConnection(conn)) {
     throw protocolError('UNAUTHORIZED', `当前节点不是活跃入域成员，无权执行 ${op}`)
   }
+}
+
+/** 由 gateway 本地终结处理、不走通用 `forwardOp` 透传的 UI 请求 op。 */
+type LocalHandledUiOp =
+  | 'devices.subscribe'
+  | 'resume'
+  | 'term.open'
+  | 'term.resize'
+  | 'term.close'
+  | 'fs.watch'
+  | 'fs.unwatch'
+  | 'chat.subscribe'
+  | 'chat.unsubscribe'
+  | 'bot.rpc'
+  | 'bot.listSummaries'
+  | 'bot.setDefaultEngine'
+
+type ForwardedUiRequestFrame = Exclude<UiRequestFrame, { op: LocalHandledUiOp }>
+
+/** 首连/前台探活（`devices.subscribe`）与断线重连（`resume`）后，补推权威 Bot 列表。 */
+export function shouldPushBotsSnapshot(op: UiRequestFrame['op'], _conn?: UiConnection): boolean {
+  return op === 'devices.subscribe' || op === 'resume'
 }
 
 export async function dispatchUiRequest(
@@ -106,45 +117,43 @@ export async function dispatchUiRequest(
     }
     case 'fs.watch': {
       assertUiWriteAllowed(conn, frame.op)
-      const body = frame.body as unknown as { deviceId: string; path: string }
-      const watchId = await ctx.subscriptions.openWatch(conn, body.deviceId, body.path)
+      const watchId = await ctx.subscriptions.openWatch(conn, frame.body.deviceId, frame.body.path)
       return { watchId }
     }
     case 'fs.unwatch': {
       assertUiWriteAllowed(conn, frame.op)
-      const body = frame.body as unknown as { deviceId: string; watchId: string }
-      ctx.subscriptions.releaseWatch(conn, watchKey(body.deviceId, body.watchId), true)
+      ctx.subscriptions.releaseWatch(conn, watchKey(frame.body.deviceId, frame.body.watchId), true)
       return {}
     }
     case 'chat.subscribe': {
       assertUiWriteAllowed(conn, frame.op)
-      const body = frame.body as unknown as {
-        deviceId: string
-        chatId: string
-        fromSeq: number
-      }
-      if (!conn.features.has('chat.v2')) return {}
-      const subscribed = await ctx.subscriptions.subscribeChat(
+      return ctx.subscriptions.subscribeChat(
         conn,
-        body.deviceId,
-        body.chatId,
-        body.fromSeq,
+        frame.body.deviceId,
+        frame.body.chatId,
+        frame.body.fromSeq,
       )
-      return subscribed as UiResBody<'chat.subscribe'>
     }
     case 'chat.unsubscribe': {
       assertUiWriteAllowed(conn, frame.op)
-      const body = frame.body as unknown as { deviceId: string; chatId: string }
-      ctx.subscriptions.unsubscribeChat(conn, body.deviceId, body.chatId)
+      ctx.subscriptions.unsubscribeChat(conn, frame.body.deviceId, frame.body.chatId)
       return {}
     }
     case 'bot.rpc': {
       assertUiWriteAllowed(conn, frame.op)
-      if (!hasBotV1(conn.features)) {
-        throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate bot.v1 for bot.rpc')
-      }
       const { botId, action, payload } = frame.body
       const bot = ctx.resolveBot?.(botId)
+      if (action === 'unsubscribe') {
+        if (
+          bot === undefined ||
+          bot.archived === true ||
+          !ctx.router.isOnline(bot.hostDeviceId)
+        ) {
+          ctx.subscriptions.releaseBotLocal(conn, botId)
+          return {}
+        }
+        return ctx.subscriptions.unsubscribeBot(conn, bot.hostDeviceId, botId, payload)
+      }
       if (bot === undefined || bot.archived === true) {
         throw protocolError('NOT_FOUND', `未找到活跃 Bot "${botId}"`)
       }
@@ -152,8 +161,8 @@ export async function dispatchUiRequest(
       if (!ctx.router.isOnline(hostDeviceId)) {
         throw protocolError('BROKER_DISCONNECTED', `Bot "${bot.name}" 的宿主设备 (${hostDeviceId}) 当前离线`)
       }
-      if (!ctx.router.hasFeature(hostDeviceId, 'bot.v1')) {
-        throw protocolError('UNSUPPORTED_BY_DEVICE', `宿主设备 ${hostDeviceId} 尚未支持 bot.v1`)
+      if (action === 'subscribe') {
+        return ctx.subscriptions.subscribeBot(conn, hostDeviceId, botId, payload)
       }
       return ctx.router.request(hostDeviceId, 'bot.rpc', {
         botId,
@@ -162,9 +171,6 @@ export async function dispatchUiRequest(
       })
     }
     case 'bot.listSummaries': {
-      if (!hasBotV1(conn.features)) {
-        throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate bot.v1 for bot.listSummaries')
-      }
       const bots = (ctx.listBots?.() ?? []).filter(b => b.archived !== true)
       const byHost = new Map<string, BotDefinition[]>()
       for (const bot of bots) {
@@ -176,7 +182,7 @@ export async function dispatchUiRequest(
       const offlineBotIds: string[] = []
       await Promise.all(
         [...byHost.entries()].map(async ([hostId, hostBots]) => {
-          if (!ctx.router.isOnline(hostId) || !ctx.router.hasFeature(hostId, 'bot.v1')) {
+          if (!ctx.router.isOnline(hostId)) {
             for (const b of hostBots) offlineBotIds.push(b.id)
             return
           }
@@ -192,6 +198,14 @@ export async function dispatchUiRequest(
         }),
       )
       return { summaries, offlineBotIds }
+    }
+    case 'bot.setDefaultEngine': {
+      assertUiWriteAllowed(conn, frame.op)
+      if (ctx.setBotDefaultEngine === undefined) {
+        throw protocolError('UNSUPPORTED_BY_DEVICE', 'bot.setDefaultEngine is unavailable on this node')
+      }
+      const bot = await ctx.setBotDefaultEngine(frame.body.botId, frame.body.defaultEngine)
+      return { bot }
     }
     default: {
       return handleForwardedOp(ctx, conn, frame)
@@ -247,14 +261,6 @@ async function handleResume(
         deviceId: chat.deviceId,
         chatId: chat.chatId,
         error: protocolError('UNAUTHORIZED', '当前节点不是活跃入域成员，无权执行 chat.subscribe'),
-      })
-      continue
-    }
-    if (!conn.features.has('chat.v2')) {
-      failedChats.push({
-        deviceId: chat.deviceId,
-        chatId: chat.chatId,
-        error: protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate chat.v2'),
       })
       continue
     }
@@ -317,133 +323,27 @@ async function handleResume(
     ...(wantsChats ? { chats } : {}),
     ...(wantsChats && failedChats.length > 0 ? { failedChats } : {}),
   }
-  return response as unknown as UiResBody<'resume'>
-}
-
-function assertForwardedOpFeatures(
-  ctx: UiDispatchContext,
-  conn: UiConnection,
-  op: UiRequestFrame['op'],
-  deviceId: string,
-  body: Record<string, unknown>,
-): void {
-  if (isChatV3OnlyOp(op) || (op === 'chat.list' && 'includeArchived' in body)) {
-    if (!conn.features.has('chat.v3')) {
-      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate chat.v3 for ${op}`)
-    }
-    if (ctx.router.isOnline(deviceId) && !ctx.router.hasFeature(deviceId, 'chat.v3')) {
-      throw protocolError(
-        'UNSUPPORTED_BY_DEVICE',
-        `device ${deviceId} does not support chat.v3 (broker too old)`,
-      )
-    }
-  }
-  if (isTasksV1OnlyOp(op) || (op === 'git.diffBase' && isTasksV1DiffBaseBody(body))) {
-    if (!hasTasksV1(conn.features)) {
-      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate tasks.v1 for ${op}`)
-    }
-    if (
-      ctx.router.isOnline(deviceId) &&
-      (!ctx.router.hasFeature(deviceId, 'tasks.v1') || !ctx.router.hasFeature(deviceId, 'chat.v3'))
-    ) {
-      throw protocolError(
-        'UNSUPPORTED_BY_DEVICE',
-        `device ${deviceId} does not support tasks.v1 (broker too old)`,
-      )
-    }
-  }
-  if (isTasksV2OnlyOp(op)) {
-    if (!hasTasksV2(conn.features)) {
-      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate tasks.v2 for ${op}`)
-    }
-    if (
-      ctx.router.isOnline(deviceId) &&
-      (!ctx.router.hasFeature(deviceId, 'tasks.v2') ||
-        !ctx.router.hasFeature(deviceId, 'tasks.v1') ||
-        !ctx.router.hasFeature(deviceId, 'chat.v3'))
-    ) {
-      throw protocolError(
-        'UNSUPPORTED_BY_DEVICE',
-        `device ${deviceId} does not support tasks.v2 (broker too old)`,
-      )
-    }
-  }
-  if (isScmV1OnlyOp(op)) {
-    if (!hasScmV1(conn.features)) {
-      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate scm.v1 for ${op}`)
-    }
-    if (ctx.router.isOnline(deviceId) && !ctx.router.hasFeature(deviceId, 'scm.v1')) {
-      throw protocolError(
-        'UNSUPPORTED_BY_DEVICE',
-        `device ${deviceId} does not support scm.v1 (broker too old)`,
-      )
-    }
-  }
-  if (op.startsWith('hostAgent.') && !op.startsWith('hostAgent.memory.')) {
-    throw protocolError(
-      'PROTOCOL_UNSUPPORTED',
-      `${op} 已随单机 Host Agent 退场，请改用 bot.rpc 访问 bot:starhive 或 Scenario Bot`,
-    )
-  }
-  if (
-    (op === 'chat.create' || op === 'task.create') &&
-    isSystemEngine((body as { engine?: string }).engine ?? '')
-  ) {
-    if (!hasEnginesV2(conn.features)) {
-      throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate engines.v2')
-    }
-    if (ctx.router.isOnline(deviceId) && !ctx.router.hasEnginesV2(deviceId)) {
-      throw protocolError(
-        'UNSUPPORTED_BY_DEVICE',
-        `device ${deviceId} does not support system engines (broker too old)`,
-      )
-    }
-  }
-  if (
-    op === 'chat.send' &&
-    (hasImageAttachment((body as { attachments?: ChatAttachment[] }).attachments) ||
-      hasImageAttachment(
-        (body as { input?: { attachments?: ChatAttachment[] } }).input?.attachments,
-      )) &&
-    ctx.router.isOnline(deviceId) &&
-    !ctx.router.hasFeature(deviceId, 'chat.images.v1')
-  ) {
-    throw protocolError(
-      'UNSUPPORTED_BY_DEVICE',
-      `device ${deviceId} does not support image attachments (broker too old)`,
-    )
-  }
-  if (
-    op === 'task.create' &&
-    hasImageAttachment(
-      (body as { initialInput?: { attachments?: ChatAttachment[] } }).initialInput?.attachments,
-    ) &&
-    ctx.router.isOnline(deviceId) &&
-    !ctx.router.hasFeature(deviceId, 'chat.images.v1')
-  ) {
-    throw protocolError(
-      'UNSUPPORTED_BY_DEVICE',
-      `device ${deviceId} does not support image attachments (broker too old)`,
-    )
-  }
+  return response
 }
 
 async function handleForwardedOp(
   ctx: UiDispatchContext,
   conn: UiConnection,
-  frame: UiRequestFrame,
+  frame: ForwardedUiRequestFrame,
 ): Promise<UiResBody<typeof frame.op>> {
   assertUiWriteAllowed(conn, frame.op)
+  if (frame.op.startsWith('hostAgent.') && !frame.op.startsWith('hostAgent.memory.')) {
+    throw protocolError(
+      'PROTOCOL_UNSUPPORTED',
+      `${frame.op} 已随单机 Host Agent 退场，请改用 bot.rpc 访问 bot:starhive 或 Scenario Bot`,
+    )
+  }
   if (capabilityForOp(frame.op) === undefined) {
     throw protocolError('BAD_REQUEST', `ui op ${frame.op} is not implemented yet`)
   }
-  const { deviceId, ...body } = frame.body as unknown as {
-    deviceId: string
-    [field: string]: unknown
-  }
-  assertForwardedOpFeatures(ctx, conn, frame.op, deviceId, body)
+  const { deviceId, ...body } = frame.body
 
-  const result = await ctx.forwardOp(conn, deviceId, frame.op as BrokerReqOp, body)
+  const result = await ctx.forwardOp(conn, deviceId, frame.op, body)
   if (
     frame.op === 'chat.create' ||
     frame.op === 'chat.close' ||
@@ -457,6 +357,7 @@ async function handleForwardedOp(
     frame.op === 'task.create' ||
     frame.op === 'task.setIntent' ||
     frame.op === 'task.setRecyclePolicy' ||
+    frame.op === 'task.respondPromotion' ||
     frame.op === 'task.executeStagingDrafts' ||
     frame.op === 'scm.prCreate' ||
     frame.op === 'task.deliveryUpdate' ||

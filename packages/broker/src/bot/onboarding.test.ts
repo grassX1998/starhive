@@ -161,7 +161,7 @@ describe('StarhiveOnboardingService end-to-end flow', () => {
       },
       deviceId: 'home-nas',
       label: '家庭 NAS',
-      role: 'untrusted',
+      role: 'member',
     })
     expect(deployed.ok).toBe(true)
     expect(deployed.bundleCleaned).toBe(true)

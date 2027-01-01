@@ -23,6 +23,7 @@ import type {
   ChatMeta,
   ChatQuestionRequestEvent,
   ChatSnapshotEvent,
+  ChatWorkspacePromotionRequestLogEvent,
   LoggedChatEvent,
 } from './paths.js'
 
@@ -31,6 +32,8 @@ export interface ReconstructedChat {
   pending: Map<string, ChatApprovalRequestEvent>
   /** chat.v3 第二批：未回答的问题卡（V4）。 */
   questions: Map<string, ChatQuestionRequestEvent>
+  /** chat.v3：未确认的工作区晋升申请（唯一真相源为 events.jsonl）。 */
+  promotions: Map<string, ChatWorkspacePromotionRequestLogEvent>
   /** 仍处于 started/running 的工具调用（供 host 重启恢复收尾与空闲热切换判定）。 */
   runningTools: Map<string, Extract<ChatStreamEvent, { type: 'tool_call' }>>
   turnState: ChatTurnState
@@ -64,17 +67,22 @@ export function isExplicitBgToolEvent(event: RunningToolEvent): boolean {
   return isExplicitBgToolCall(event)
 }
 
-/** 统计当前运行中的子 Agent 与后台任务数量（用于 ChatSummary 驱动左侧四态状态图标）。 */
+/** 统计当前运行中的子 Agent 与后台任务数量（按 childRef 对运行中子代理去重，供 ChatSummary 驱动左侧状态图标）。 */
 export function countRunningTasks(
   runningTools: ReadonlyMap<string, RunningToolEvent>,
   turnState: ChatTurnState,
 ): { runningSubagents: number; runningBgTasks: number } {
   let runningSubagents = 0
   let runningBgTasks = 0
+  const seenSubagentChildRefs = new Set<string>()
   for (const tool of runningTools.values()) {
     if (tool.parentId !== undefined) continue
     if (isInteractiveQuestionToolName(tool.name)) continue
     if (isSubagentToolEvent(tool)) {
+      if (tool.childRef !== undefined) {
+        if (seenSubagentChildRefs.has(tool.childRef)) continue
+        seenSubagentChildRefs.add(tool.childRef)
+      }
       runningSubagents += 1
     } else if (turnState !== 'running' || isExplicitBgToolEvent(tool)) {
       runningBgTasks += 1
@@ -130,6 +138,15 @@ export function applyChatStateEvent(state: ReconstructedChat, event: ChatStreamE
       break
     case 'question_res':
       state.questions.delete(event.requestId)
+      break
+    case 'workspace_promotion_req':
+      state.promotions.set(event.requestId, event)
+      break
+    case 'workspace_promotion_res':
+      state.promotions.delete(event.requestId)
+      break
+    case 'workspace_promoted':
+      state.promotions.clear()
       break
     case 'tool_call':
       if (event.status === 'started' || event.status === 'running') {
@@ -246,6 +263,7 @@ export function reconstructChat(
     messages: snapshot === null ? [] : [...snapshot.messages],
     pending: new Map<string, ChatApprovalRequestEvent>(),
     questions: new Map<string, ChatQuestionRequestEvent>(),
+    promotions: new Map<string, ChatWorkspacePromotionRequestLogEvent>(),
     runningTools: new Map<string, Extract<ChatStreamEvent, { type: 'tool_call' }>>(),
     turnState: snapshot?.turnState ?? 'idle',
     turnId: snapshot?.draft?.turnId,
@@ -265,6 +283,9 @@ export function reconstructChat(
     for (const question of snapshot.questions ?? []) {
       state.questions.set(question.requestId, question)
       state.approvalPrefixes.add(question.requestId.slice(0, 8))
+    }
+    for (const promotion of snapshot.promotions ?? []) {
+      state.promotions.set(promotion.requestId, promotion)
     }
     // 快照里的状态分区去掉 truncated 标记后作为当前值。
     if (snapshot.todo !== undefined) {

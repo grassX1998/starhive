@@ -2,11 +2,11 @@ import {
   ENGINE_COMPAT_REASONS,
   type AgentCompatItemView,
   type AgentConfigItemKind,
+  type AgentPluginDescriptor,
   type EngineCompatResult,
-  type ManagedAgentPluginDescriptor,
 } from './types.js'
 
-export const DSH_AGENT_PLUGIN: ManagedAgentPluginDescriptor<'dsh'> = {
+export const DSH_AGENT_PLUGIN: AgentPluginDescriptor<'dsh'> = {
   id: 'dsh',
   label: 'DeepSeek Harness',
   shortLabel: 'DSH',
@@ -18,7 +18,16 @@ export const DSH_AGENT_PLUGIN: ManagedAgentPluginDescriptor<'dsh'> = {
     binary: 'dsh',
     updateArgs: ['update'],
     updateCommandDisplay: 'dsh update',
-    supportsArbitraryVersion: false,
+    npmPackage: {
+      packageName: '@deepseek-ai/dsh',
+      encodedPackageName: '@deepseek-ai%2Fdsh',
+      defaultDistTag: 'latest',
+      distTags: ['latest', 'next', 'alpha'],
+      bin: 'dsh',
+      estimatedUnpackedSize: 120_000_000,
+    },
+    autoUpdateDefault: true,
+    supportsArbitraryVersion: true,
   },
   auth: {
     modes: ['provider', 'subscription'],

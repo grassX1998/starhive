@@ -1,7 +1,12 @@
 import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
-import type { HostAgentModelSelection } from '@starhive/protocol'
+import {
+  MAX_CHAT_ATTACHMENTS_PER_MESSAGE,
+  chatAttachmentSchema,
+  type ChatAttachment,
+  type HostAgentModelSelection,
+} from '@starhive/protocol'
 
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
@@ -10,6 +15,18 @@ import type { HostTurnOrigin } from './types.js'
 
 /** Host Agent 轮次级兜底：整轮共享最多 2 次自动重试，退避 1.5s → 4s。 */
 export const HOST_TURN_RETRY_DELAYS_MS: readonly number[] = [1_500, 4_000]
+
+/** 单轮超时类故障自动重试上限（最多 1 次破粘性重连重试，避免连续长超时白耗 6–30 分钟）。 */
+export const MAX_HOST_TURN_TIMEOUT_RETRIES = 1
+
+const TIMEOUT_ERROR_CODES = new Set(['first_byte_timeout', 'idle_timeout', 'total_timeout'])
+
+/** 判定错误是否属于流式请求超时类错误。 */
+export function isTimeoutHostLlmError(error: unknown): boolean {
+  if (error instanceof Error && error.name === 'TimeoutError') return true
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === 'string' && TIMEOUT_ERROR_CODES.has(code)
+}
 
 /** 模型能力同步延迟导致的偶发「模型不存在」类错误（同一模型下一轮通常即可恢复）。 */
 const MODEL_SYNC_FLAKY_PATTERN = /unknown model|model[^\n]{0,60}(?:not found|does not exist)/i
@@ -24,6 +41,7 @@ const TRANSIENT_HTTP_STATUS = new Set([408, 425, 429, 500, 502, 503, 504, 529])
  */
 export function isRetryableHostTurnError(error: unknown): boolean {
   if (error instanceof Error && error.name === 'AbortError') return false
+  if ((error as { code?: unknown } | null)?.code === 'total_timeout') return false
   const explicitRetryable = (error as { retryable?: unknown } | null)?.retryable
   if (typeof explicitRetryable === 'boolean') return explicitRetryable
   const message = errorMessageOf(error)
@@ -60,35 +78,65 @@ export interface FailedHostTurnRecord {
   origin: HostTurnOrigin
   /** 原始 LLM 载荷（与首跑完全一致，避免重放时被截断或改写）。 */
   payloadText: string
+  /** 可选：原始随消息附带的附件列表（供手动重试完整保留附件）。 */
+  attachments?: ChatAttachment[]
   /** 触发条目 seq（user / system_event），重放时从历史中排除以免与实时尾部重复。 */
   triggerSeq: number
-  /** 失败时写入的 error 条目 seq。 */
+  /** 最近一次失败时写入的 error 条目 seq。 */
   errorSeq: number
+  /** 同一 triggerSeq 历次失败尝试落盘的条目 seq（partial assistant / error），重放时一并排除防上下文叠摞。 */
+  failedAttemptSeqs?: number[]
   /** 本轮是否已发起过写类工具（mutation / safe_mutation）；为 true 时拒绝整轮重放，避免重复副作用。 */
   sideEffects: boolean
   at: string
 }
 
 const FAILED_TURN_FILE = 'failed-turn.json'
+const MAX_TRACKED_FAILED_ATTEMPT_SEQS = 128
+
+export function normalizeFailedAttemptSeqs(seqs: readonly number[]): number[] {
+  const unique = new Set<number>()
+  for (const seq of seqs) {
+    if (typeof seq === 'number' && Number.isInteger(seq) && seq > 0) unique.add(seq)
+  }
+  const sorted = [...unique].sort((a, b) => a - b)
+  return sorted.length > MAX_TRACKED_FAILED_ATTEMPT_SEQS
+    ? sorted.slice(-MAX_TRACKED_FAILED_ATTEMPT_SEQS)
+    : sorted
+}
 
 function parseFailedTurnRecord(value: unknown): FailedHostTurnRecord | null {
   if (value === null || typeof value !== 'object') return null
   const r = value as Record<string, unknown>
   if (r.origin !== 'user' && r.origin !== 'event') return null
-  if (typeof r.payloadText !== 'string' || r.payloadText.length === 0) return null
+  if (typeof r.payloadText !== 'string') return null
   if (typeof r.triggerSeq !== 'number' || !Number.isInteger(r.triggerSeq) || r.triggerSeq <= 0) return null
   if (typeof r.errorSeq !== 'number' || !Number.isInteger(r.errorSeq) || r.errorSeq <= 0) return null
+  const attachments: ChatAttachment[] = []
+  if (Array.isArray(r.attachments)) {
+    for (const item of r.attachments.slice(0, MAX_CHAT_ATTACHMENTS_PER_MESSAGE)) {
+      const parsed = chatAttachmentSchema.safeParse(item)
+      if (parsed.success) attachments.push(parsed.data)
+    }
+  }
+  if (r.payloadText.length === 0 && attachments.length === 0) return null
+  const rawFailedSeqs = Array.isArray(r.failedAttemptSeqs)
+    ? r.failedAttemptSeqs.filter((n): n is number => typeof n === 'number')
+    : []
+  const failedAttemptSeqs = normalizeFailedAttemptSeqs([...rawFailedSeqs, r.errorSeq])
   return {
     origin: r.origin,
     payloadText: r.payloadText,
+    ...(attachments.length > 0 ? { attachments } : {}),
     triggerSeq: r.triggerSeq,
     errorSeq: r.errorSeq,
+    ...(failedAttemptSeqs.length > 0 ? { failedAttemptSeqs } : {}),
     sideEffects: r.sideEffects === true,
     at: typeof r.at === 'string' ? r.at : '',
   }
 }
 
-/** 按 hostId 读写失败轮次记录；任何一轮成功结束都会清除，新的失败会覆盖旧记录。 */
+/** 按 hostId 读写失败轮次记录；任何一轮成功结束都会清除，同 triggerSeq 连续失败自动合并 failedAttemptSeqs。 */
 export class FailedHostTurnStore {
   constructor(private readonly dirFor: (hostId: string) => string) {}
 
@@ -106,7 +154,20 @@ export class FailedHostTurnStore {
 
   write(hostId: string, record: FailedHostTurnRecord): void {
     mkdirSync(this.dirFor(hostId), { recursive: true, mode: 0o700 })
-    atomicWriteJsonSync(this.pathFor(hostId), record)
+    const prev = this.read(hostId)
+    const priorSeqs =
+      prev !== null && prev.triggerSeq === record.triggerSeq
+        ? (prev.failedAttemptSeqs ?? [prev.errorSeq])
+        : []
+    const mergedSeqs = normalizeFailedAttemptSeqs([
+      ...priorSeqs,
+      ...(record.failedAttemptSeqs ?? []),
+      record.errorSeq,
+    ])
+    atomicWriteJsonSync(this.pathFor(hostId), {
+      ...record,
+      ...(mergedSeqs.length > 0 ? { failedAttemptSeqs: mergedSeqs } : {}),
+    })
   }
 
   clear(hostId: string): void {

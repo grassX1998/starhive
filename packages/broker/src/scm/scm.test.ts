@@ -665,8 +665,6 @@ describe('broker scm.v1 模块', () => {
       chat: chatManager,
       scm,
       systemEngines: null,
-      hasFeature: f => baseCtx.negotiated.includes(f),
-      requireFeature: () => undefined,
       requireEngines: () => {
         throw new Error('unused')
       },
@@ -678,14 +676,17 @@ describe('broker scm.v1 模块', () => {
       sendEvent: () => undefined,
     }
 
+    const noScmCtx: BrokerDispatchContext = {
+      ...baseCtx,
+      scm: null,
+    }
     await expect(
-      dispatchBrokerRequest({ t: 'req', id: 'r1', op: 'scm.accountList', body: {} }, baseCtx),
+      dispatchBrokerRequest({ t: 'req', id: 'r1', op: 'scm.accountList', body: {} }, noScmCtx),
     ).rejects.toBeInstanceOf(BrokerRequestError)
 
     const newCtx: BrokerDispatchContext = {
       ...baseCtx,
       negotiated: [...BROKER_FEATURES],
-      hasFeature: f => newCtx.negotiated.includes(f),
     }
     const newList = (await dispatchBrokerRequest(
       { t: 'req', id: 'r3', op: 'chat.list', body: { clientProto: 3 } },
@@ -1078,6 +1079,17 @@ describe('broker scm.v1 模块', () => {
       STARHIVE_TASK_DELIVERY_POLICY_MODE: 'prompt',
       STARHIVE_TASK_DELIVERY_PROMPT: '1',
     })
+    await scm.nodeDeliveryPut(undefined)
+    expect(await scm.nodeDeliveryGet()).toEqual({})
+
+    // 3.6) 读盘静默剥离已移除的旧 Blast Radius 字段（3 天滚动升级防崩）
+    await writeFile(
+      join(brokerRoot, 'state', 'scm-node-delivery.json'),
+      JSON.stringify({
+        deliveryDefaults: { mode: 'autopilot', maxAutoMergeFiles: 20, maxAutoMergeDiffLines: 1000 },
+      }),
+    )
+    expect(await scm.nodeDeliveryGet()).toEqual({ deliveryDefaults: { mode: 'autopilot' } })
     await scm.nodeDeliveryPut(undefined)
     expect(await scm.nodeDeliveryGet()).toEqual({})
 

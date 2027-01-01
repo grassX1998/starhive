@@ -209,7 +209,7 @@ describe('HostInteractionController safe_read auto-approve & digest-bound batch 
 
     const meta = {
       chatId: 'chatbatch001',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/workspace/starhive',
       projectPath: '/workspace/starhive',
       mode: 'default',
@@ -502,7 +502,7 @@ describe('ChatManager RPC integration: approvalPolicy & approveBatch', () => {
     const launcher = new harness.RealLauncher(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'claude',
+        engine: 'agy',
         async start() {},
         events: () => queue.iterator(),
         async send() {

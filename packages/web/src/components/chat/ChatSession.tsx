@@ -13,7 +13,9 @@ import {
 import { readCachedChildChat, writeCachedChildChat } from '../../chatCore'
 import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
+import { humanError } from '../../lib/errors'
 import type { AgentRuntimeSnapshot } from '../../state/chat/types'
+import { invokePromoteWorkspaceFromDecision, type InlinePromotionActions } from '../hostAgent/promotionDecisionActions'
 import { chatTitle, type ChatItem, type ChatUserItem } from '../../state/chatStore'
 import {
   buildAgentRuntimeSnapshot,
@@ -22,7 +24,9 @@ import {
 import type { CatalogSheetKind, ChangesDiffData } from './CatalogSheet'
 import { createSessionBlobLoader } from './chatBlobCache'
 import { CHILD_LIVE_REFRESH_MS, describeChildHistoryError, loadChildItems } from './chatCache'
-import { loadChatImagePreview, useChatImages } from './chatImages'
+import { downloadRemoteAttachment, useChatAttachments } from './chatAttachments'
+import { loadChatImagePreview } from './chatImages'
+import type { FileAttachmentCardTarget } from './FileAttachmentCard'
 import { ChatView } from './ChatView'
 import type { DelegationTaskTarget } from './DelegationToolCard'
 import type { PlanDecision } from './PlanCard'
@@ -105,7 +109,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     connectionOpen: props.connectionOpen,
     deviceOnline: props.deviceOnline,
     kind: props.subtaskReadOnly !== undefined ? 'subtask' : 'task',
-    interactive: props.subtaskReadOnly === undefined,
+    interactive: props.subtaskReadOnly === undefined && props.summary.retiredEngine === undefined,
     onNotice: props.onNotice,
   })
   const [changesScope, setChangesScope] = useState<'turn' | 'chat'>('chat')
@@ -122,7 +126,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     loading: boolean
     error?: string
   } | null>(null)
-  const images = useChatImages({
+  const images = useChatAttachments({
     connection: props.connection,
     deviceId: props.deviceId,
     chatId: props.chatId,
@@ -326,6 +330,12 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     [props.connection, props.deviceId],
   )
 
+  const handleDownloadAttachment = useCallback(
+    (target: FileAttachmentCardTarget): Promise<void> =>
+      downloadRemoteAttachment(props.connection, props.deviceId, target, props.onNotice),
+    [props.connection, props.deviceId, props.onNotice],
+  )
+
   const [externalFocusTool, setExternalFocusTool] = useState<{ toolId: string; seq: number } | undefined>(
     undefined,
   )
@@ -441,6 +451,62 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     [],
   )
 
+  const promotionActions = useMemo<InlinePromotionActions | undefined>(() => {
+    if (props.connection === null || props.subtaskReadOnly !== undefined) return undefined
+    const conn = props.connection
+    return {
+      disabled: !props.connectionOpen || !props.deviceOnline || !synced,
+      onApprove: async (item, options) => {
+        try {
+          const res = await invokePromoteWorkspaceFromDecision(
+            conn,
+            props.deviceId,
+            {
+              chatId: props.chatId,
+              requestId: item.requestId,
+              promotionTargetMode: item.targetMode,
+              ...(item.baseRef !== undefined ? { promotionBaseRef: item.baseRef } : {}),
+              ...(item.branch !== undefined ? { promotionBranch: item.branch } : {}),
+              ...(item.suggestedMessage !== undefined
+                ? { promotionSuggestedMessage: item.suggestedMessage }
+                : {}),
+            },
+            options,
+          )
+          if (res.ok) props.onNotice('工作区已晋升并切换到隔离环境')
+          return res
+        } catch (error) {
+          props.onNotice(humanError(error))
+          return { ok: false }
+        }
+      },
+      onRespond: async (requestId, action, note) => {
+        try {
+          await conn.respondTaskPromotion(props.deviceId, {
+            chatId: props.chatId,
+            requestId,
+            action,
+            ...(note !== undefined ? { note } : {}),
+          })
+          props.onNotice(action === 'reject' ? '已退回修改意见至任务' : '已关闭晋升确认卡')
+          return true
+        } catch (error) {
+          props.onNotice(humanError(error))
+          return false
+        }
+      },
+    }
+  }, [
+    props.chatId,
+    props.connection,
+    props.connectionOpen,
+    props.deviceId,
+    props.deviceOnline,
+    props.onNotice,
+    props.subtaskReadOnly,
+    synced,
+  ])
+
   return (
     <ChatView
       controller={controller}
@@ -460,6 +526,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       onPasteImages={images.add}
       onRemoveImage={images.remove}
       loadImage={loadImage}
+      onDownloadAttachment={handleDownloadAttachment}
       submittingApproval={actions.submittingApproval}
       submittingQuestion={actions.submittingQuestion}
       submittingProposal={actions.submittingProposal}
@@ -478,6 +545,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       onCancelQuestion={actions.cancelQuestion}
       onDecideProposal={actions.decideProposal}
       onDecidePlan={actions.decidePlan}
+      {...(promotionActions === undefined ? {} : { promotionActions })}
       onUserAction={actions.handleUserAction}
       onRevertClear={actions.handleRevertClear}
       rewindFailedFiles={actions.rewindFailedFiles}

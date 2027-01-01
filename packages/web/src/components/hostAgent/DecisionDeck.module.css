@@ -123,9 +123,10 @@
     gap: 0;
     padding: 0;
     min-width: 0;
-    max-height: min(580px, 64vh);
+    max-height: min(420px, 46dvh);
     overflow-x: hidden;
     overflow-y: auto;
+    overscroll-behavior: contain;
     background: var(--card);
   }
 
@@ -482,9 +483,10 @@
     flex-direction: column;
     gap: 7px;
     min-width: 0;
-    max-height: min(400px, 47vh);
+    max-height: min(280px, 32dvh);
     overflow-x: hidden;
     overflow-y: auto;
+    overscroll-behavior: contain;
     flex: 1 1 auto;
     min-height: 0;
   }
@@ -525,14 +527,17 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    height: 23px;
-    padding: 0 8px;
+    min-height: 23px;
+    padding: 2px 8px;
+    max-width: 100%;
+    min-width: 0;
     border-radius: 6px;
     border: 1px solid var(--line);
     background: var(--sub);
     font-size: 11.5px;
     color: var(--muted);
     cursor: pointer;
+    overflow-wrap: anywhere;
     transition: border-color 0.12s ease, color 0.12s ease, background-color 0.12s ease;
   }
 
@@ -592,6 +597,9 @@
 
   .opt {
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
     display: flex;
     align-items: flex-start;
     gap: 8px;
@@ -652,6 +660,8 @@
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .optLabel {
@@ -659,6 +669,7 @@
     font-weight: 550;
     color: var(--text);
     line-height: 1.4;
+    overflow-wrap: anywhere;
     word-break: break-word;
   }
 
@@ -670,6 +681,7 @@
     background: var(--okbg);
     color: var(--ok);
     border: 1px solid var(--okbd);
+    flex: none;
   }
 
   .optDesc {
@@ -677,10 +689,14 @@
     color: var(--muted);
     line-height: 1.45;
     margin-top: 2px;
+    overflow-wrap: anywhere;
     word-break: break-word;
   }
 
   .otherWrap {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
     border: 1px solid var(--line);
     border-radius: 7px;
     background: var(--card);
@@ -696,6 +712,9 @@
 
   .otherHead {
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
     border: 0;
     background: transparent;
     display: flex;
@@ -716,6 +735,8 @@
 
   .textInput {
     width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
     height: 30px;
     padding: 0 9px;
     border-radius: 6px;
@@ -756,6 +777,9 @@
     gap: 6px;
     flex-wrap: wrap;
     flex: none;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
     position: sticky;
     bottom: 0;
     z-index: 1;

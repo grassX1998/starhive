@@ -27,7 +27,7 @@ function makeSubtaskDoc(id: string, viewTab: 'process' | 'diff' = 'diff'): Subta
     targetProjectPath: `/work/${id}`,
     targetProjectKey: `dev-1::/work/${id}`,
     targetProjectName: `proj-${id}`,
-    engine: 'claude',
+    engine: 'agy',
     worktreePath: `/wt/${id}`,
     baseBranch: 'main',
     branch: `task/${id}`,
@@ -102,7 +102,7 @@ describe('SubtaskViewer 与 ChildSessionViewer 异步竞态防护', () => {
         deviceId="dev-1"
         chatId="chat-1"
         childRef="child-a"
-        engine="claude"
+        engine="agy"
         running={false}
         refreshSeq={0}
         onOpenDiff={() => undefined}
@@ -116,7 +116,7 @@ describe('SubtaskViewer 与 ChildSessionViewer 异步竞态防护', () => {
         deviceId="dev-1"
         chatId="chat-1"
         childRef="child-b"
-        engine="claude"
+        engine="agy"
         running={false}
         refreshSeq={0}
         onOpenDiff={() => undefined}

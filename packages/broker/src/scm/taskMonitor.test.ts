@@ -301,6 +301,7 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
     await gitCmd(repoDir, ['commit', '-m', 'init'])
 
     let prMerged = false
+    let prHeadSha = 'head555'
     let pollHits = 0
     const ghServer = await startServer((req, res) => {
       if (req.url?.includes('/pulls?')) {
@@ -316,7 +317,7 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
               draft: false,
               mergeable: true,
               ...(prMerged ? { merged_at: '2026-11-25T11:30:00.000Z' } : {}),
-              head: { sha: 'head555' },
+              head: { sha: prHeadSha },
             },
           ]),
         )
@@ -364,11 +365,12 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
     await writeFile(join(wt.path, 'feat.txt'), 'feature\n')
     await git.stage({ root: wt.path, paths: ['feat.txt'] })
     await git.commit({ root: wt.path, message: 'feat commit' })
+    prHeadSha = await gitCmd(wt.path, ['rev-parse', 'HEAD'])
 
     const chatId = 'tasksq551234'
     await writeChatMeta(brokerRoot, {
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: wt.path,
       mode: 'bypassPermissions',
       kind: 'task',
@@ -421,8 +423,7 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
       root: brokerRoot,
       home: brokerRoot,
       git,
-      tasksAllowed: () => true,
-      checkRemoteMerged: meta => monitor.checkRemoteMerged(meta),
+      checkRemoteMerged: (meta, opts) => monitor.checkRemoteMerged(meta, opts),
       runtimeProvider: {
         resolve: async () => ({ unavailable: { reason: 'not-installed', message: 'mock' } }),
       },
@@ -463,6 +464,35 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
     expect(pollHits).toBeGreaterThanOrEqual(2)
     expect(remoteEvents.some(e => e.chatId === chatId && e.status.mergedIntoBase)).toBe(true)
 
+    // 2a) 即使远端已 Squash Merge，存在未提交脏文件或合并后新提交时仍须阻断非强制归档
+    const dirtyFile = join(wt.path, 'unsaved.txt')
+    await writeFile(dirtyFile, 'wip\n')
+    const blockedDirty = (await chatManager.dispatch('task.archive', {
+      chatId,
+      force: false,
+      clientProto: 3,
+    })) as TaskArchiveResponse
+    expect(blockedDirty).toMatchObject({
+      archived: false,
+      blocked: { reason: 'not_merged', dirtyFiles: 1, prState: 'merged' },
+    })
+    await rm(dirtyFile)
+
+    await writeFile(join(wt.path, 'post-merge.txt'), 'extra commit\n')
+    await git.stage({ root: wt.path, paths: ['post-merge.txt'] })
+    await git.commit({ root: wt.path, message: 'post-merge commit' })
+    const blockedNewCommit = (await chatManager.dispatch('task.archive', {
+      chatId,
+      force: false,
+      clientProto: 3,
+    })) as TaskArchiveResponse
+    expect(blockedNewCommit).toMatchObject({
+      archived: false,
+      blocked: { reason: 'not_merged', dirtyFiles: 0, prState: 'merged' },
+    })
+    await gitCmd(wt.path, ['reset', '--hard', prHeadSha])
+
+    // 2b) 工作区干净且 HEAD 与已合并 PR SHA 一致：安全归档并清理 Worktree 与分支
     const archived = (await chatManager.dispatch('task.archive', {
       chatId,
       force: false,
@@ -675,7 +705,7 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
     const chatId = 'taskfresh001'
     await writeChatMeta(brokerRoot, {
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: wt.path,
       mode: 'bypassPermissions',
       kind: 'task',
@@ -750,7 +780,7 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
     const chatId = 'task-upgrade-local'
     await writeChatMeta(brokerRoot, {
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: repoDir,
       mode: 'default',
       kind: 'task',
@@ -810,7 +840,7 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
 
     await writeChatMeta(brokerRoot, {
       chatId: 'task-stop-guard',
-      engine: 'claude',
+      engine: 'agy',
       cwd: repoDir,
       mode: 'default',
       kind: 'task',
@@ -865,5 +895,136 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
     monitor.triggerForRepo(repoDir)
     await new Promise(r => setTimeout(r, 30))
     expect(scmPollCalls).toBe(0)
+  })
+
+  it('GitHub/GitLab 限流或非 2xx 回退 previousPr(merged) 时保留 previousHeadSha，避免本地新提交污染已合并 SHA', async () => {
+    const now = new Date('2026-12-20T12:00:00.000Z')
+    const mergedPr = {
+      number: 9,
+      title: 'Merged PR',
+      url: 'https://github.com/org/repo/pull/9',
+      state: 'merged' as const,
+      draft: false,
+      mergedAt: '2026-12-20T11:00:00.000Z',
+    }
+
+    let ghStatus = 403
+    const ghServer = await startServer((req, res) => {
+      if (req.url?.includes('/pulls?')) {
+        res.writeHead(ghStatus, {
+          'Content-Type': 'application/json',
+          ...(ghStatus === 403 ? { 'x-ratelimit-remaining': '0', 'retry-after': '60' } : {}),
+        })
+        res.end(JSON.stringify({ message: ghStatus === 403 ? 'rate limited' : 'server error' }))
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ check_runs: [] }))
+    })
+    closers.push(ghServer.close)
+
+    const github = createGitHubAdapter()
+    const ghAccount = {
+      accountId: 'scm_gh_fb',
+      provider: 'github' as const,
+      name: 'GH',
+      host: 'github.com',
+      apiBaseUrl: ghServer.url,
+      tokenSet: true,
+      proxyMode: 'direct' as const,
+      updatedAt: '2026-12-20T00:00:00.000Z',
+    }
+
+    const ghLimited = await github.pollBranchRemoteStatus({
+      account: ghAccount,
+      token: 'ghp_tok',
+      ownerRepo: 'org/repo',
+      branch: 'feat/x',
+      baseBranch: 'main',
+      headSha: 'local_new_sha',
+      previousPr: mergedPr,
+      previousHeadSha: 'merged_sha_1',
+      now,
+    })
+    expect(ghLimited.status.mergedIntoBase).toBe(true)
+    expect(ghLimited.status.headSha).toBe('merged_sha_1')
+
+    ghStatus = 500
+    const ghErrNoPrevSha = await github.pollBranchRemoteStatus({
+      account: ghAccount,
+      token: 'ghp_tok',
+      ownerRepo: 'org/repo',
+      branch: 'feat/x',
+      baseBranch: 'main',
+      headSha: 'local_new_sha',
+      previousPr: mergedPr,
+      now,
+    })
+    expect(ghErrNoPrevSha.status.mergedIntoBase).toBe(true)
+    expect(ghErrNoPrevSha.status.headSha).toBeUndefined()
+
+    let glStatus = 429
+    const glServer = await startServer((req, res) => {
+      if (req.url?.includes('/merge_requests?')) {
+        res.writeHead(glStatus, {
+          'Content-Type': 'application/json',
+          ...(glStatus === 429 ? { 'retry-after': '60' } : {}),
+        })
+        res.end(JSON.stringify({ message: 'error' }))
+        return
+      }
+      if (req.url?.includes('/pipelines?')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify([{ id: 77, sha: 'local_new_sha', web_url: 'https://gitlab.example.com/p/77' }]))
+        return
+      }
+      if (req.url?.includes('/jobs?')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify([]))
+        return
+      }
+      res.writeHead(404).end()
+    })
+    closers.push(glServer.close)
+
+    const gitlab = createGitLabAdapter()
+    const glAccount = {
+      accountId: 'scm_gl_fb',
+      provider: 'gitlab' as const,
+      name: 'GL',
+      host: 'gitlab.example.com',
+      apiBaseUrl: glServer.url,
+      tokenSet: true,
+      proxyMode: 'direct' as const,
+      updatedAt: '2026-12-20T00:00:00.000Z',
+    }
+
+    const glLimited = await gitlab.pollBranchRemoteStatus({
+      account: glAccount,
+      token: 'glpat_tok',
+      ownerRepo: 'team/app',
+      branch: 'feat/x',
+      baseBranch: 'main',
+      headSha: 'local_new_sha',
+      previousPr: { ...mergedPr, url: 'https://gitlab.example.com/team/app/-/merge_requests/9' },
+      previousHeadSha: 'merged_sha_gl',
+      now,
+    })
+    expect(glLimited.status.mergedIntoBase).toBe(true)
+    expect(glLimited.status.headSha).toBe('merged_sha_gl')
+
+    glStatus = 502
+    const glErrNoPrevSha = await gitlab.pollBranchRemoteStatus({
+      account: glAccount,
+      token: 'glpat_tok',
+      ownerRepo: 'team/app',
+      branch: 'feat/x',
+      baseBranch: 'main',
+      headSha: 'local_new_sha',
+      previousPr: { ...mergedPr, url: 'https://gitlab.example.com/team/app/-/merge_requests/9' },
+      now,
+    })
+    expect(glErrNoPrevSha.status.mergedIntoBase).toBe(true)
+    expect(glErrNoPrevSha.status.headSha).toBeUndefined()
   })
 })

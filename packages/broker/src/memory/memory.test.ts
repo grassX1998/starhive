@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -17,13 +17,9 @@ import {
   buildLayer0MemoryProjection,
   formatMemoryUri,
   isValidMemorySlug,
-  mergeDeduplicatedLines,
-  migrateLegacyMemoryOnce,
   parseMemoryUri,
   parseTopicDocument,
-  projectMemoryHash,
   renderScopeIndexMd,
-  safeBotMemoryDirName,
   serializeTopicDocument,
   type MemoryActor,
 } from './index.js'
@@ -170,7 +166,7 @@ describe('Frontmatter & Index Renderer', () => {
   })
 })
 
-describe('HierarchicalMemoryStore, BotMemoryBundleV2 & Legacy Migration', () => {
+describe('HierarchicalMemoryStore & BotMemoryBundleV2', () => {
   it('shares project memory across device & bots, isolates bot memory, and keeps INDEX.md immutable on hits/notes', () => {
     const root = makeRoot()
     const now = () => new Date('2026-12-15T10:00:00.000Z')
@@ -212,7 +208,7 @@ describe('HierarchicalMemoryStore, BotMemoryBundleV2 & Legacy Migration', () => 
     expect(readdirSync(trashDir).some(f => f.startsWith('build-test.'))).toBe(true)
   })
 
-  it('exports BotMemoryBundleV2 within 24KB and imports both v1 and v2 snapshots', () => {
+  it('exports BotMemoryBundleV2 within 24KB, imports v2 snapshots, ignores retired v1 snapshots, and reads existing legacy-notes topics normally', () => {
     const root = makeRoot()
     const store = new HierarchicalMemoryStore(root)
     store.writeCoreRules({ kind: 'bot', botId: 'bot:scn_ops' }, ['永远先只读调研再改代码'])
@@ -239,74 +235,28 @@ describe('HierarchicalMemoryStore, BotMemoryBundleV2 & Legacy Migration', () => 
     // 已有本地记忆时不覆盖
     expect(store2.importBotMemorySnapshot('bot:scn_ops', bundle)).toBe(false)
 
-    // 兼容导入 v1
+    // 已退场的 v1 快照不再自动迁移写入 legacy-notes
     const v1 = botMemorySnapshotSchema.parse({
       version: 1,
       botId: 'bot:scn_legacy',
       memory: '- 旧版 Bot 偏好：优先中文汇报',
       updatedAt: 1700000000000,
     })
-    expect(store2.importBotMemorySnapshot('bot:scn_legacy', v1)).toBe(true)
-    expect(store2.readTopic({ kind: 'bot', botId: 'bot:scn_legacy' }, 'legacy-notes')?.body).toContain('优先中文汇报')
-  })
+    expect(store2.importBotMemorySnapshot('bot:scn_legacy', v1)).toBe(false)
+    expect(store2.readTopic({ kind: 'bot', botId: 'bot:scn_legacy' }, 'legacy-notes')).toBeNull()
 
-  it('migrates legacy global, project, and dual-path bot memories idempotently with line deduplication', () => {
-    const root = makeRoot()
-    const projectPath = '/workspace/starhive'
-    const botId = 'bot:scn_dual'
-    const botDirName = safeBotMemoryDirName(botId)
-
-    // 构造存量旧路径
-    const legacyDeviceDir = join(root, 'state', 'host-agents', 'device-self')
-    mkdirSync(join(legacyDeviceDir, 'projects'), { recursive: true })
-    writeFileSync(join(legacyDeviceDir, 'memory.md'), '- 全局规则 1\n- 全局规则 2\n', 'utf8')
-    writeFileSync(
-      join(legacyDeviceDir, 'projects', `${projectMemoryHash(projectPath)}.memory.md`),
-      '- 项目规则：单文件 <= 650 行\n',
-      'utf8',
+    // 已有磁盘上的 legacy-notes.md 主题文件仍作为普通分层记忆主题正常读取
+    store2.upsertTopic(
+      { kind: 'global' },
+      {
+        slug: 'legacy-notes',
+        title: '历史全局记忆',
+        summary: '存量长期约束',
+        origin: 'explicit',
+        body: '- 存量用户偏好保持可读',
+      },
     )
-
-    const legacyBotDir = join(root, 'state', 'bots', botDirName)
-    mkdirSync(join(legacyBotDir, 'agent', 'device-self'), { recursive: true })
-    writeFileSync(join(legacyBotDir, 'meta.json'), JSON.stringify({ botId, lastSeq: 1, lastInteractionAt: 1, updatedAt: 1 }))
-    writeFileSync(join(legacyBotDir, 'memory.md'), '- 共享规则 A\n- 仅主路径规则 B\n', 'utf8')
-    writeFileSync(join(legacyBotDir, 'agent', 'device-self', 'memory.md'), '- 共享规则 A\n- 仅运行态路径规则 C\n', 'utf8')
-
-    const syncedBundles: string[] = []
-    const first = migrateLegacyMemoryOnce({
-      brokerRoot: root,
-      managedProjects: [projectPath],
-      readBotNs2Snapshot: id =>
-        id === botId
-          ? { version: 1, botId, memory: '- 共享规则 A\n- 仅 NS2 快照规则 D', updatedAt: 100 }
-          : undefined,
-      onBotMigrated: id => syncedBundles.push(id),
-    })
-
-    expect(first.skipped).toBe(false)
-    expect(first.globalMigrated).toBe(true)
-    expect(first.projectsMigrated).toBe(1)
-    expect(first.botsMigrated).toBe(1)
-    expect(syncedBundles).toEqual([botId])
-
-    const store = new HierarchicalMemoryStore(root)
-    expect(store.readTopic({ kind: 'global' }, 'legacy-notes')?.body).toContain('全局规则 1')
-    expect(store.readTopic({ kind: 'project', projectPath }, 'legacy-notes')?.body).toContain('650 行')
-    const botBody = store.readTopic({ kind: 'bot', botId }, 'legacy-notes')?.body ?? ''
-    expect(botBody.match(/共享规则 A/g)).toHaveLength(1)
-    expect(botBody).toContain('仅主路径规则 B')
-    expect(botBody).toContain('仅运行态路径规则 C')
-    expect(botBody).toContain('仅 NS2 快照规则 D')
-
-    // 原文件已改名 .migrated.bak
-    expect(existsSync(join(legacyDeviceDir, 'memory.md'))).toBe(false)
-    expect(existsSync(join(legacyDeviceDir, 'memory.md.migrated.bak'))).toBe(true)
-    expect(existsSync(join(legacyBotDir, 'memory.md.migrated.bak'))).toBe(true)
-    expect(existsSync(join(legacyBotDir, 'agent', 'device-self', 'memory.md.migrated.bak'))).toBe(true)
-
-    // 二次运行幂等跳过
-    const second = migrateLegacyMemoryOnce({ brokerRoot: root, managedProjects: [projectPath] })
-    expect(second.skipped).toBe(true)
-    expect(mergeDeduplicatedLines(['a\nb', 'b\nc'])).toBe('a\nb\n\nc')
+    expect(store2.readTopic({ kind: 'global' }, 'legacy-notes')?.body).toContain('存量用户偏好保持可读')
+    expect(store2.readIndex({ kind: 'global' })).toContain('legacy-notes')
   })
 })

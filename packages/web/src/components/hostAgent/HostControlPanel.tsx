@@ -7,17 +7,21 @@ import {
   type HostAgentReplyContext,
   type HostAgentTaskConfirmation,
   type HostAgentTaskDigest,
+  type MissionGetResponse,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { basename, KIND_LABEL } from '../../copy'
+import { FloatingMenu } from '../../layout/FloatingMenu'
 import { CopyTaskIdButton } from '../CopyTaskIdButton'
 import { formatMissionBadge } from '../chat/MissionBoard'
 import { formatStallBadgeLabel, formatStallTooltip } from '../chat/stallFormat'
 import type { BatchArchiveProgress } from './batchArchiveMerged'
 import { decisionKeyOf } from './DecisionDeck'
+import { buildTaskReplyContext } from './HostAgentConfirmationActions'
 import { HostBatchPauseBar } from './HostBatchPauseBar'
 import { HostMissionChildrenList } from './HostMissionChildrenList'
+import { formatMissionStagesToggleLabel, hasMissionStagesExpandable } from './missionInlineStages'
 import { HostTaskFilterBar } from './HostTaskFilterBar'
 import styles from './HostWorkspace.module.css'
 import { RecentAutoArchivedSection } from './RecentAutoArchivedSection'
@@ -61,12 +65,13 @@ export interface HostControlPanelProps {
   onTaskFilterChange?: (next: HostTaskFilter) => void
   kpiTestIdPrefix?: string
   highlightedChatIds?: ReadonlySet<string>
+  /** 同屏已有 DecisionDeck 承担高饱和橙色阻塞告警时，降噪为中性态。 */
+  deemphasizeAlerts?: boolean
+  loadMission?: (missionChatId: string, targetDeviceId?: string) => Promise<MissionGetResponse>
+  initialMissionDataByChatId?: Readonly<Record<string, MissionGetResponse>>
 }
 
-function callTaskTarget(
-  fn: ((chatId: string, projectPath: string, targetDeviceId?: string) => void) | undefined,
-  t: Pick<HostAgentTaskDigest, 'chatId' | 'projectPath' | 'deviceId'>,
-): void {
+function callTaskTarget(fn: ((chatId: string, projectPath: string, targetDeviceId?: string) => void) | undefined, t: Pick<HostAgentTaskDigest, 'chatId' | 'projectPath' | 'deviceId'>): void {
   if (t.deviceId !== undefined) fn?.(t.chatId, t.projectPath, t.deviceId)
   else fn?.(t.chatId, t.projectPath)
 }
@@ -104,28 +109,17 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
     if (props.onTaskFilterChange !== undefined) props.onTaskFilterChange(next)
     else setLocalFilter(next)
   }
-  const [openMenuChatId, setOpenMenuChatId] = useState<string | null>(null)
+  const [openMenu, setOpenMenu] = useState<{
+    chatId: string
+    anchor: DOMRect
+    anchorEl: HTMLButtonElement
+  } | null>(null)
   const [expandedMissions, setExpandedMissions] = useState<Record<string, boolean>>({})
   const [archiveProgress, setArchiveProgress] = useState<{ completed: number; total: number } | null>(null)
-  const openMenuRef = useRef<HTMLDivElement | null>(null)
   const archivingMergedRef = useRef(false)
   const mountedRef = useRef(true)
 
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false }
-  }, [])
-
-  useEffect(() => {
-    if (openMenuChatId === null) return
-    const onPointerDown = (e: MouseEvent): void => {
-      if (openMenuRef.current && !openMenuRef.current.contains(e.target as Node)) setOpenMenuChatId(null)
-    }
-    const onKeyDown = (e: KeyboardEvent): void => { if (e.key === 'Escape') setOpenMenuChatId(null) }
-    window.addEventListener('mousedown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
-    return () => { window.removeEventListener('mousedown', onPointerDown); window.removeEventListener('keydown', onKeyDown) }
-  }, [openMenuChatId])
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
 
   const normFocus = props.focusedProjectPath ? normalizePath(props.focusedProjectPath) : null
 
@@ -216,6 +210,8 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
   }, [props.managedProjects, props.tasks])
 
   const embedded = props.embedded === true
+  const deemphasizeAlerts = props.deemphasizeAlerts === true
+  const panelClassName = [embedded ? undefined : styles.sideScroll, deemphasizeAlerts ? styles.alertsMuted : undefined].filter(Boolean).join(' ') || undefined
 
   return (
     <>
@@ -231,9 +227,10 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
       ) : null}
 
       <div
-        className={embedded ? undefined : styles.sideScroll}
+        className={panelClassName}
         style={embedded ? { display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 } : undefined}
         data-testid="host-control-panel"
+        data-alerts-deemphasized={deemphasizeAlerts ? 'true' : 'false'}
       >
         {props.onFocusedProjectChange !== undefined && projectOptions.length > 0 ? (
           <div style={{ padding: '0 0 8px', minWidth: 0, maxWidth: '100%' }}>
@@ -340,7 +337,12 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                     ? decisionKeyByChat.get(missionRollup.blockedChild.chatId)
                     : undefined)
                 const missionChildren = missionRollup?.children ?? []
-                const missionExpanded = missionChildren.length > 0 && expandedMissions[task.chatId] === true
+                const hasStageToggle = hasMissionStagesExpandable(task.missionProgress, missionChildren.length)
+                const missionExpanded = hasStageToggle && expandedMissions[task.chatId] === true
+                const missionTargetId = boundMission?.chatId ?? task.chatId
+                const missionDeviceId = boundMission?.deviceId ?? task.deviceId
+                const compositeDefaultFace = boundMission !== undefined ? (grouped.defaultFaceByPlanId.get(task.chatId) ?? 'plan') : undefined
+                const previewTargetId = compositeDefaultFace === 'mission' && boundMission !== undefined ? boundMission.chatId : task.chatId
                 const selected = props.activeCanvasId === `task:${task.chatId}` || (boundMission !== undefined && props.activeCanvasId === `task:${boundMission.chatId}`)
                 const isBotUiTask = isBotUiWorkspacePath(task.projectPath)
                 const projName = isBotUiTask ? 'Bot UI' : basename(task.projectPath)
@@ -358,12 +360,12 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                     aria-pressed={selected}
                     data-testid={`host-control-task-${task.chatId}`}
                     className={`${styles.taskRow} ${styles.taskRowInteractive} ${isRowUrgent ? styles.taskRowUrgent : status === 'idle' && prCiFailed ? styles.taskRowErr : awaitingReview ? styles.taskRowReview : ''} ${selected ? styles.taskRowSel : ''} ${props.highlightedChatIds?.has(task.chatId) ? styles.taskRowJustAdded : ''}`}
-                    onClick={() => props.onPreviewTask(task.chatId)}
+                    onClick={() => props.onPreviewTask(previewTargetId)}
                     onKeyDown={event => {
                       if (event.target !== event.currentTarget) return
                       if (event.key === 'Enter' || event.key === ' ') {
                         event.preventDefault()
-                        props.onPreviewTask(task.chatId)
+                        props.onPreviewTask(previewTargetId)
                       }
                     }}
                   >
@@ -476,6 +478,10 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                       <div className={styles.blockedBox}>{task.blockedSummary}</div>
                     ) : conf !== undefined && conf.state === 'pending' ? (
                       <div className={styles.blockedBox}>{conf.summary}</div>
+                    ) : task.missionProgress?.waitingReason ? (
+                      <div className={styles.waitingBox} data-testid={`host-control-waiting-reason-${task.chatId}`}>
+                        ⏳ {task.missionProgress.waitingReason}
+                      </div>
                     ) : null}
 
                     {(() => {
@@ -483,64 +489,42 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                       const enterTask = (): void => callTaskTarget(props.onEnterTask, task)
                       const archiveTask = (): void => callTaskTarget(props.onArchiveTask, boundMission ?? task)
                       const quickReply = (): void => {
-                        props.onQuickReplyTask?.({
-                          replyToSeq: conf?.reportSeq ?? 1,
-                          quotedExcerpt: (conf?.summary ?? task.blockedSummary ?? task.title).slice(0, 240),
-                          quotedRole: 'assistant',
-                          taskRef: {
-                            chatId: task.chatId,
-                            title: task.title,
-                            projectPath: task.projectPath,
-                            ...(task.branch !== undefined ? { branch: task.branch } : {}),
-                            ...(task.deviceId !== undefined ? { deviceId: task.deviceId } : {}),
-                            ...(task.deviceHostname !== undefined ? { deviceHostname: task.deviceHostname } : {}),
-                          },
-                          ...(conf !== undefined ? { confirmationId: conf.id } : {}),
-                        })
+                        props.onQuickReplyTask?.(buildTaskReplyContext(task, conf))
                       }
 
                       const actions: TaskAction[] = []
-                      if (decKey !== undefined) {
-                        actions.push({ id: 'decision', label: '去拍板', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnWarn}`, run: () => props.onFocusDecision(decKey) })
-                      }
-                      if (conf?.state === 'pending' && props.onQuickReplyTask !== undefined) {
-                        actions.push({ id: 'reply', label: '引用回复', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnSoftPri}`, run: quickReply })
-                      }
-                      if (canArchive && props.onArchiveTask !== undefined) {
-                        actions.push({ id: 'archive', label: '归档', btnClass: `${styles.btn} ${styles.btnXs} ${awaitingReview ? '' : styles.btnOk}`, disabled: props.disabled, run: archiveTask })
-                      }
-                      actions.push({ id: 'enter', label: '进会话 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: enterTask })
-                      if (boundMission !== undefined) {
+                      if (decKey !== undefined) actions.push({ id: 'decision', label: '去拍板', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnWarn}`, run: () => props.onFocusDecision(decKey) })
+                      if (conf?.state === 'pending' && props.onQuickReplyTask !== undefined) actions.push({ id: 'reply', label: '引用回复', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnSoftPri}`, run: quickReply })
+                      if (canArchive && props.onArchiveTask !== undefined) actions.push({ id: 'archive', label: '归档', btnClass: `${styles.btn} ${styles.btnXs} ${awaitingReview ? '' : styles.btnOk}`, disabled: props.disabled, run: archiveTask })
+                      if (boundMission !== undefined && compositeDefaultFace === 'mission') {
                         actions.push({ id: 'enter-mission', label: '查看推进图 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: () => callTaskTarget(props.onEnterTask, boundMission) })
+                        actions.push({ id: 'enter', label: '进会话 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: enterTask })
+                      } else {
+                        actions.push({ id: 'enter', label: '进会话 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: enterTask })
+                        if (boundMission !== undefined) actions.push({ id: 'enter-mission', label: '查看推进图 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: () => callTaskTarget(props.onEnterTask, boundMission) })
                       }
-                      if (!canArchive && props.onArchiveTask !== undefined) {
-                        actions.push({ id: 'archive', label: '归档', btnClass: `${styles.btn} ${styles.btnXs}`, disabled: props.disabled, run: archiveTask })
-                      }
-                      if (conf?.state !== 'pending' && props.onQuickReplyTask !== undefined) {
-                        actions.push({ id: 'reply', label: '引用回复', btnClass: `${styles.btn} ${styles.btnXs}`, run: quickReply })
-                      }
-                      if (conf?.reportSeq !== undefined && props.onLocateReport !== undefined) {
-                        actions.push({ id: 'locate', label: '定位汇报', btnClass: `${styles.btn} ${styles.btnXs}`, run: () => props.onLocateReport?.(conf.reportSeq!) })
-                      }
+                      if (!canArchive && props.onArchiveTask !== undefined) actions.push({ id: 'archive', label: '归档', btnClass: `${styles.btn} ${styles.btnXs}`, disabled: props.disabled, run: archiveTask })
+                      if (conf?.state !== 'pending' && props.onQuickReplyTask !== undefined) actions.push({ id: 'reply', label: '引用回复', btnClass: `${styles.btn} ${styles.btnXs}`, run: quickReply })
+                      if (conf?.reportSeq !== undefined && props.onLocateReport !== undefined) actions.push({ id: 'locate', label: '定位汇报', btnClass: `${styles.btn} ${styles.btnXs}`, run: () => props.onLocateReport?.(conf.reportSeq!) })
 
                       const primary = actions[0]!
                       const secondary = actions.slice(1)
-                      const isMenuOpen = openMenuChatId === task.chatId
+                      const isMenuOpen = openMenu?.chatId === task.chatId
                       return (
                         <div className={styles.rowActs} data-testid={`host-control-task-acts-${task.chatId}`}>
-                          {missionChildren.length > 0 ? (
+                          {hasStageToggle ? (
                             <button
                               type="button"
                               className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
                               aria-expanded={missionExpanded}
                               data-testid={`host-mission-toggle-${task.chatId}`}
-                              title={missionExpanded ? '收起阶段子任务' : '展开阶段子任务'}
+                              title={missionExpanded ? '收起阶段进度' : '展开全部阶段'}
                               onClick={event => {
                                 event.stopPropagation()
                                 setExpandedMissions(prev => ({ ...prev, [task.chatId]: !missionExpanded }))
                               }}
                             >
-                              {missionExpanded ? '▾' : '▸'} {missionChildren.length} 阶段
+                              {formatMissionStagesToggleLabel(missionExpanded, task.missionProgress, missionChildren.length)}
                             </button>
                           ) : null}
                           <button
@@ -549,7 +533,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                             disabled={primary.disabled}
                             onClick={event => {
                               event.stopPropagation()
-                              setOpenMenuChatId(null)
+                              setOpenMenu(null)
                               primary.run()
                             }}
                           >
@@ -558,7 +542,6 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                           {secondary.length > 0 ? (
                             <div
                               className={styles.rowMenuWrap}
-                              ref={isMenuOpen ? openMenuRef : undefined}
                               onClick={event => event.stopPropagation()}
                             >
                               <button
@@ -570,16 +553,28 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                                 data-testid={`host-control-task-more-${task.chatId}`}
                                 onClick={event => {
                                   event.stopPropagation()
-                                  setOpenMenuChatId(cur => (cur === task.chatId ? null : task.chatId))
+                                  const el = event.currentTarget
+                                  setOpenMenu(cur =>
+                                    cur?.chatId === task.chatId
+                                      ? null
+                                      : { chatId: task.chatId, anchor: el.getBoundingClientRect(), anchorEl: el },
+                                  )
                                 }}
                               >
                                 ···
                               </button>
-                              {isMenuOpen ? (
-                                <div
-                                  className={styles.rowMenu}
-                                  role="menu"
-                                  data-testid={`host-control-task-menu-${task.chatId}`}
+                              {isMenuOpen && openMenu !== null ? (
+                                <FloatingMenu
+                                  open
+                                  anchor={openMenu.anchor}
+                                  anchorEl={openMenu.anchorEl}
+                                  placement="bottom-end"
+                                  estimatedWidth={128}
+                                  estimatedHeight={secondary.length * 30 + 10}
+                                  label={`更多操作 ${task.title}`}
+                                  className={styles.rowMenuFloating ?? ''}
+                                  testId={`host-control-task-menu-${task.chatId}`}
+                                  onClose={() => setOpenMenu(null)}
                                 >
                                   {secondary.map(act => (
                                     <button
@@ -590,14 +585,14 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                                       disabled={act.disabled}
                                       onClick={event => {
                                         event.stopPropagation()
-                                        setOpenMenuChatId(null)
+                                        setOpenMenu(null)
                                         act.run()
                                       }}
                                     >
                                       {act.label}
                                     </button>
                                   ))}
-                                </div>
+                                </FloatingMenu>
                               ) : null}
                             </div>
                           ) : null}
@@ -608,6 +603,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                     {missionExpanded ? (
                       <HostMissionChildrenList
                         missionChatId={task.chatId}
+                        missionTargetChatId={missionTargetId}
                         childrenTasks={missionChildren}
                         activeCanvasId={props.activeCanvasId}
                         confirmationByChat={confirmationByChat}
@@ -615,6 +611,12 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         onPreviewTask={props.onPreviewTask}
                         onFocusDecision={props.onFocusDecision}
                         onEnterTask={props.onEnterTask}
+                        {...(missionDeviceId !== undefined ? { missionDeviceId } : {})}
+                        {...(task.missionProgress !== undefined ? { missionProgress: task.missionProgress } : {})}
+                        {...(props.loadMission !== undefined ? { loadMission: props.loadMission } : {})}
+                        {...(props.initialMissionDataByChatId?.[missionTargetId] !== undefined
+                          ? { initialMissionData: props.initialMissionDataByChatId[missionTargetId]! }
+                          : {})}
                       />
                     ) : null}
                   </div>

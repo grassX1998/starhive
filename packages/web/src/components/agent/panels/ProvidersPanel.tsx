@@ -1,7 +1,6 @@
 import {
   MODEL_PROTOCOLS,
   type AgentConfigModelTestCheck,
-  type ModelEntry,
   type ModelProtocol,
   type ProviderConfig,
   type ProviderProxyMode,
@@ -12,7 +11,6 @@ import { AGENT_UI } from '../../../copy'
 import { Icon } from '../../../icons'
 import {
   defaultProviderSecretId,
-  ENGINES,
   nextProviderId,
   providerProtocolsOf,
   providersOf,
@@ -23,8 +21,16 @@ import {
 import { SegControl } from '../AgentConfigFields'
 import { ItemList, type ItemListRow } from '../fields/chrome'
 import { FieldRow, SecretField } from '../fields/primitives'
+import { HostAgentDefaultModelCard } from './HostAgentDefaultModelCard'
 import { ProviderCatalogSection } from './ProviderCatalogSection'
 import type { AgentPanelContext } from './shared'
+
+type ProtocolChoice = 'auto' | ModelProtocol
+
+function protocolChoiceOf(provider: ProviderConfig): ProtocolChoice {
+  const protos = providerProtocolsOf(provider)
+  return protos.length === 1 ? protos[0]! : 'auto'
+}
 
 type TestState =
   | { state: 'idle' }
@@ -42,43 +48,12 @@ function isValidUrl(url: string): boolean {
   }
 }
 
-function endpointUrlForProtocol(baseUrl: string, proto: ModelProtocol): string {
-  const path = AGENT_UI.providers.protocolPaths[proto]
-  const trimmed = baseUrl.trim().replace(/\/+$/, '')
-  if (trimmed === '') return path
-  if (/\/v1$/i.test(trimmed)) return `${trimmed}${path.replace(/^\/v1/, '')}`
-  return `${trimmed}${path}`
-}
-
-function nativeProtocolCounts(provider: ProviderConfig): Record<ModelProtocol, number> {
-  const seen = new Map<string, ModelEntry>()
-  for (const engine of ENGINES) {
-    for (const entry of provider.models?.[engine] ?? []) {
-      const id = entry.id.trim()
-      if (id !== '' && !seen.has(id)) seen.set(id, entry)
-    }
-  }
-  const counts: Record<ModelProtocol, number> = {
-    'anthropic-messages': 0,
-    'openai-responses': 0,
-    'openai-chat': 0,
-  }
-  for (const entry of seen.values()) {
-    for (const proto of entry.protocols ?? []) {
-      counts[proto] += 1
-    }
-  }
-  return counts
-}
-
 function modelTotal(provider: ProviderConfig): number {
   if (provider.models === undefined) return 0
   const ids = new Set<string>()
-  for (const engine of ENGINES) {
-    for (const entry of provider.models[engine] ?? []) {
-      const id = entry.id.trim()
-      if (id !== '') ids.add(id)
-    }
+  for (const entry of provider.models) {
+    const id = entry.id.trim()
+    if (id !== '') ids.add(id)
   }
   return ids.size
 }
@@ -267,27 +242,40 @@ export function ProvidersPanel(ctx: AgentPanelContext): ReactNode {
     />
   )
 
+  const topRouting = (
+    <div className="prov-top-routing">
+      <div className="sect" style={{ marginTop: 0 }}>
+        Bot & 记忆整理模型路由
+        <span className="grow" />
+      </div>
+      <HostAgentDefaultModelCard ctx={ctx} />
+    </div>
+  )
+
   if (active === undefined) {
     return (
-      <>
-        {list}
-        <div className="pempty">
-          <Icon name="server" />
-          <b>{AGENT_UI.providers.emptyTitle}</b>
-          <p className="small" style={{ margin: 0, maxWidth: 360 }}>
-            {AGENT_UI.providers.emptyBody}
-          </p>
-          <button
-            type="button"
-            className="btn sm pri"
-            disabled={!ctx.canWrite}
-            onClick={addProvider}
-          >
-            <Icon name="plus" />
-            {AGENT_UI.providers.addButton}
-          </button>
+      <div className="prov-wrap">
+        {topRouting}
+        <div className="prov-split">
+          {list}
+          <div className="pempty">
+            <Icon name="server" />
+            <b>{AGENT_UI.providers.emptyTitle}</b>
+            <p className="small" style={{ margin: 0, maxWidth: 360 }}>
+              {AGENT_UI.providers.emptyBody}
+            </p>
+            <button
+              type="button"
+              className="btn sm pri"
+              disabled={!ctx.canWrite}
+              onClick={addProvider}
+            >
+              <Icon name="plus" />
+              {AGENT_UI.providers.addButton}
+            </button>
+          </div>
         </div>
-      </>
+      </div>
     )
   }
 
@@ -298,8 +286,7 @@ export function ProvidersPanel(ctx: AgentPanelContext): ReactNode {
   const proxyUrlBad = proxyMode === 'proxy' && proxyUrlValue !== '' && !isValidUrl(proxyUrlValue)
   const nameBad = active.name.trim() === ''
   const isFirst = providers[0]?.id === active.id
-  const enabledProtocols = providerProtocolsOf(active)
-  const protoCounts = nativeProtocolCounts(active)
+  const protocolChoice = protocolChoiceOf(active)
   const setProxyMode = (mode: ProviderProxyMode): void => {
     const { proxyMode: _oldMode, proxyUrl: _oldUrl, ...rest } = active
     if (mode === 'auto') {
@@ -319,95 +306,75 @@ export function ProvidersPanel(ctx: AgentPanelContext): ReactNode {
     const { proxyUrl: _oldUrl, ...rest } = active
     updateProvider(trimmed === '' ? rest : { ...rest, proxyMode: 'proxy', proxyUrl: trimmed })
   }
-  const toggleProtocol = (proto: ModelProtocol): void => {
-    const nextSet = new Set(enabledProtocols)
-    if (nextSet.has(proto)) {
-      if (nextSet.size <= 1) return
-      nextSet.delete(proto)
+  const setProtocolChoice = (choice: ProtocolChoice): void => {
+    if (choice === 'auto') {
+      const { protocols: _old, ...rest } = active
+      updateProvider(rest)
     } else {
-      nextSet.add(proto)
+      updateProvider({ ...active, protocols: [choice] })
     }
-    const ordered = MODEL_PROTOCOLS.filter(item => nextSet.has(item))
-    updateProvider({ ...active, protocols: ordered })
   }
 
   return (
-    <>
-      {list}
-      <div className="ed-body">
-        <div className="ed-in">
-          <h2>
-            <Icon name="server" />
-            {active.name.trim() === '' ? active.id : active.name}
-            {isFirst ? <span className="ovtag only">{AGENT_UI.providers.primaryBadge}</span> : null}
-          </h2>
-          <p className="lead">{AGENT_UI.providers.lead}</p>
+    <div className="prov-wrap">
+      {topRouting}
+      <div className="prov-split">
+        {list}
+        <div className="ed-body">
+          <div className="ed-in">
+            <h2>
+              <Icon name="server" />
+              {active.name.trim() === '' ? active.id : active.name}
+              {isFirst ? <span className="ovtag only">{AGENT_UI.providers.primaryBadge}</span> : null}
+            </h2>
+            <p className="lead">{AGENT_UI.providers.lead}</p>
 
-          <FieldRow
-            label={AGENT_UI.providers.nameLabel}
-            extra={nameBad ? <div className="ferr">{AGENT_UI.providers.nameError}</div> : null}
-          >
-            <input
-              className={`inp${nameBad ? ' bad' : ''}`}
-              aria-label={AGENT_UI.providers.nameLabel}
-              placeholder={AGENT_UI.providers.namePlaceholder}
-              value={active.name}
-              disabled={!ctx.canWrite}
-              onChange={event => updateProvider({ ...active, name: event.target.value })}
-            />
-          </FieldRow>
+            <FieldRow
+              label={AGENT_UI.providers.nameLabel}
+              extra={nameBad ? <div className="ferr">{AGENT_UI.providers.nameError}</div> : null}
+            >
+              <input
+                className={`inp${nameBad ? ' bad' : ''}`}
+                aria-label={AGENT_UI.providers.nameLabel}
+                placeholder={AGENT_UI.providers.namePlaceholder}
+                value={active.name}
+                disabled={!ctx.canWrite}
+                onChange={event => updateProvider({ ...active, name: event.target.value })}
+              />
+            </FieldRow>
 
-          <FieldRow
-            label={AGENT_UI.providers.baseUrlLabel}
-            hint={AGENT_UI.model.addressHint}
-            extra={addressBad ? <div className="ferr">{AGENT_UI.providers.baseUrlError}</div> : null}
-          >
-            <input
-              className={`inp mono${addressBad ? ' bad' : ''}`}
-              aria-label={AGENT_UI.providers.baseUrlLabel}
-              placeholder={AGENT_UI.providers.baseUrlPlaceholder}
-              value={active.baseUrl}
-              disabled={!ctx.canWrite}
-              onChange={event => updateProvider({ ...active, baseUrl: event.target.value })}
-            />
-          </FieldRow>
+            <FieldRow
+              label={AGENT_UI.providers.baseUrlLabel}
+              hint={AGENT_UI.model.addressHint}
+              extra={addressBad ? <div className="ferr">{AGENT_UI.providers.baseUrlError}</div> : null}
+            >
+              <input
+                className={`inp mono${addressBad ? ' bad' : ''}`}
+                aria-label={AGENT_UI.providers.baseUrlLabel}
+                placeholder={AGENT_UI.providers.baseUrlPlaceholder}
+                value={active.baseUrl}
+                disabled={!ctx.canWrite}
+                onChange={event => updateProvider({ ...active, baseUrl: event.target.value })}
+              />
+            </FieldRow>
 
-          <FieldRow label={AGENT_UI.providers.protocolsLabel} hint={AGENT_UI.providers.protocolsHint}>
-            <div className="prov-proto-list" role="group" aria-label={AGENT_UI.providers.protocolsLabel}>
-              {MODEL_PROTOCOLS.map(proto => {
-                const checked = enabledProtocols.includes(proto)
-                const nativeCount = protoCounts[proto]
-                const endpoint = endpointUrlForProtocol(active.baseUrl, proto)
-                return (
-                  <div className={`prov-proto-row${checked ? '' : ' off'}`} key={proto}>
-                    <div className="prov-proto-left">
-                      <label className="prov-proto-check">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          disabled={!ctx.canWrite || (checked && enabledProtocols.length <= 1)}
-                          aria-label={AGENT_UI.providers.protocolNames[proto]}
-                          onChange={() => toggleProtocol(proto)}
-                        />
-                        <span>{AGENT_UI.providers.protocolNames[proto]}</span>
-                      </label>
-                      <span className={`proto-pill ${proto}`}>
-                        {AGENT_UI.providers.protocolEngines[proto]}
-                      </span>
-                      {nativeCount > 0 ? (
-                        <span className="ovtag">{AGENT_UI.providers.protocolNativeCount(nativeCount)}</span>
-                      ) : null}
-                    </div>
-                    <div className="prov-proto-right">
-                      <span className="prov-proto-url mono" title={endpoint}>
-                        {endpoint}
-                      </span>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          </FieldRow>
+            <FieldRow label="接入协议" hint="多协议聚合网关选「自动兼容」；单一上游可指定协议。">
+              <select
+                className="sel"
+                aria-label="接入协议"
+                data-testid="provider-protocol-select"
+                value={protocolChoice}
+                disabled={!ctx.canWrite}
+                onChange={event => setProtocolChoice(event.target.value as ProtocolChoice)}
+              >
+                <option value="auto">自动（兼容全部协议）</option>
+                {MODEL_PROTOCOLS.map(proto => (
+                  <option key={proto} value={proto}>
+                    {AGENT_UI.providers.protocolNames[proto]}
+                  </option>
+                ))}
+              </select>
+            </FieldRow>
 
           <FieldRow
             label={AGENT_UI.providers.proxyModeLabel}
@@ -545,8 +512,9 @@ export function ProvidersPanel(ctx: AgentPanelContext): ReactNode {
               {AGENT_UI.providers.deleteProvider}
             </button>
           </div>
+          </div>
         </div>
       </div>
-    </>
+    </div>
   )
 }

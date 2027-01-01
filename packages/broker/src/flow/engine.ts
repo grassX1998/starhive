@@ -8,7 +8,7 @@ import {
   type ScenarioFlowRunRecord,
 } from '@starhive/protocol'
 
-import { computeNextRunAt } from '../cron/parser.js'
+import { computeNextRunAt } from './cronParser.js'
 import { silentLogger, type Logger } from '../log.js'
 import {
   AttentionGateEvaluator,
@@ -407,10 +407,10 @@ export class ScenarioFlowEngine {
     try {
       let preflightHeadSha: string | undefined
       if (flow.preflight !== undefined && triggerSource !== 'manual') {
-        const preflightRes = await runFlowPreflight(runnerDeps, bot, flow, abortCtrl.signal)
+        const preflightRes = await runFlowPreflight(runnerDeps, bot, flow, abortCtrl.signal, effectiveTriggerContext)
         preflightHeadSha = preflightRes.headSha
         if (!preflightRes.pass) {
-          const skipped = buildSkippedFlowRunRecord({ runId, flowId, botId, triggerSource, startedMs, finishedMs: this.now(), reason: preflightRes.reason, stepResults: [], triggerContext: effectiveTriggerContext })
+          const skipped = buildSkippedFlowRunRecord({ runId, flowId, botId, triggerSource, startedMs, finishedMs: this.now(), reason: preflightRes.reason, stepResults: [], triggerContext: effectiveTriggerContext, ...(preflightRes.guardBlocks !== undefined ? { guardBlocks: preflightRes.guardBlocks } : {}) })
           this.deps.store.recordRunStats(botId, flowId, { status: 'skipped', summary: preflightRes.reason, ...(preflightHeadSha !== undefined ? { headSha: preflightHeadSha } : {}), failed: false, silent: true })
           this.deps.store.appendRun(botId, skipped)
           return skipped

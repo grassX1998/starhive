@@ -21,11 +21,11 @@ import { ChatOpError } from '../errors.js'
 import {
   appendChatEvent,
   loadChatState,
-  patchChatMeta,
   readChatMeta,
   readMissionLedger,
   withChatMetaLock,
 } from '../log.js'
+import { patchChatMetaAndInvalidate } from './runtimeLifecycle.js'
 import {
   createCopyWorkspace,
   evaluateCopyEligibility,
@@ -43,16 +43,17 @@ import {
   isTaintedTaskSource,
   markFindingAdopted,
 } from './taskGovernance.js'
+import {
+  isChatInactive,
+  runWithChatLifecycleLock,
+  withInFlightTaskMutation,
+} from './taskLifecycleGuard.js'
 import { buildHandoffPrompt } from './taskPromoteHandoff.js'
 import { runSetupScript } from './taskSetupRunner.js'
 import type { ChatManagerOpsContext } from './types.js'
 
-const inFlightPromotions = new Set<string>()
-
 async function inspectDirtyState(git: GitManager, projectPath: string): Promise<GitDirtyInspection> {
-  if (git.inspectDirtyWorkingTree !== undefined) {
-    return git.inspectDirtyWorkingTree(projectPath)
-  }
+  if (git.inspectDirtyWorkingTree !== undefined) return git.inspectDirtyWorkingTree(projectPath)
   const status = await git.status({ root: projectPath })
   return {
     dirty: status.changes.length > 0,
@@ -61,46 +62,54 @@ async function inspectDirtyState(git: GitManager, projectPath: string): Promise<
   }
 }
 
+async function runPromoteSetupScript(
+  ctx: ChatManagerOpsContext,
+  chatId: string,
+  label: string,
+  setupCommand: string,
+  cwd: string,
+): Promise<void> {
+  if (setupCommand.length === 0) return
+  const res = await runSetupScript({
+    command: setupCommand,
+    cwd,
+    env: ctx.env,
+    timeoutMs: ctx.setupScriptTimeoutMs,
+    signal: new AbortController().signal,
+    onChild: () => undefined,
+    onTail: () => undefined,
+  })
+  if (!res.ok) {
+    ctx.logger.warn(
+      `setup script warning during ${label} (${chatId}): code=${String(res.code)} timedOut=${String(res.timedOut)}`,
+    )
+  }
+}
+
 export async function handleTaskPromoteWorkspaceOp(
   ctx: ChatManagerOpsContext,
   body: unknown,
 ): Promise<TaskPromoteWorkspaceResponse> {
-  if (!ctx.tasksAllowed()) {
-    throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.promoteWorkspace 需要协商 tasks.v1')
-  }
   const parsed = taskPromoteWorkspaceBodySchema.safeParse(body)
   if (!parsed.success) {
     throw new ChatOpError('BAD_REQUEST', 'invalid task.promoteWorkspace body')
   }
   const input = parsed.data
-  if (inFlightPromotions.has(input.chatId)) {
-    throw new ChatOpError('CONFLICT', '该任务正在执行工作区晋升，请勿重复操作')
-  }
-  inFlightPromotions.add(input.chatId)
-
-  try {
-    const meta = await readChatMeta(ctx.root, input.chatId)
-    if (meta === null) {
-      throw new ChatOpError('NOT_FOUND', `对话不存在：${input.chatId}`)
-    }
-    if (meta.kind !== 'task') {
-      throw new ChatOpError('BAD_REQUEST', '仅 Task 会话支持工作区动态晋升')
-    }
-    if (meta.archived === true || meta.closedAt !== undefined) {
-      throw new ChatOpError('BAD_REQUEST', '已关闭或已归档的 Task 不可晋升工作区')
-    }
-    if (meta.taskKind === 'orchestrator') {
-      throw new ChatOpError('BAD_REQUEST', 'Mission 编排会话不支持工作区晋升')
-    }
-    if (meta.parentTask !== undefined) {
-      throw new ChatOpError('BAD_REQUEST', '托管 Subtask 禁止自升维工作区')
-    }
-    if (meta.missionId !== undefined || meta.orchestrator?.parentTaskId !== undefined) {
-      throw new ChatOpError('BAD_REQUEST', 'Mission 阶段子任务禁止自升维工作区')
-    }
-    if (meta.cronScout === true) {
-      throw new ChatOpError('BAD_REQUEST', 'Cron Scout 巡检任务禁止自升维工作区')
-    }
+  return withInFlightTaskMutation(
+    ctx,
+    input.chatId,
+    '该任务正在执行工作区晋升或状态变更，请勿重复操作',
+    async (): Promise<TaskPromoteWorkspaceResponse> => {
+      const meta = await readChatMeta(ctx.root, input.chatId)
+      if (meta === null) throw new ChatOpError('NOT_FOUND', `对话不存在：${input.chatId}`)
+      if (meta.kind !== 'task') throw new ChatOpError('BAD_REQUEST', '仅 Task 会话支持工作区动态晋升')
+      if (isChatInactive(meta)) throw new ChatOpError('BAD_REQUEST', '已关闭或已归档的 Task 不可晋升工作区')
+      if (meta.taskKind === 'orchestrator') throw new ChatOpError('BAD_REQUEST', 'Mission 编排会话不支持工作区晋升')
+      if (meta.parentTask !== undefined) throw new ChatOpError('BAD_REQUEST', '托管 Subtask 禁止自升维工作区')
+      if (meta.missionId !== undefined || meta.orchestrator?.parentTaskId !== undefined) {
+        throw new ChatOpError('BAD_REQUEST', 'Mission 阶段子任务禁止自升维工作区')
+      }
+      if (meta.cronScout === true) throw new ChatOpError('BAD_REQUEST', 'Cron Scout 巡检任务禁止自升维工作区')
     assertTaintedTaskHumanConfirmed(meta, 'task.promoteWorkspace', {
       ...(input.humanConfirmed !== undefined ? { humanConfirmed: input.humanConfirmed } : {}),
     })
@@ -147,25 +156,22 @@ export async function handleTaskPromoteWorkspaceOp(
       if (vcsKind !== 'git-remote' && vcsKind !== 'git-local') {
         throw new ChatOpError('BAD_REQUEST', '仅 Git 仓库支持晋升为隔离 Worktree')
       }
-      if (ctx.git === undefined) {
-        throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
-      }
+      if (ctx.git === undefined) throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
     } else if (input.targetMode === 'copy') {
-      if (!isReadonly) {
-        throw new ChatOpError('BAD_REQUEST', '仅只读原地任务支持晋升为副本隔离工作区')
-      }
+      if (!isReadonly) throw new ChatOpError('BAD_REQUEST', '仅只读原地任务支持晋升为副本隔离工作区')
       if (vcsKind !== 'non-git') {
         throw new ChatOpError('BAD_REQUEST', 'Git 仓库请晋升为隔离 Worktree，而非副本隔离模式')
       }
-      const eligibility = await evaluateCopyEligibility(projectPath)
+      const eligibility = await evaluateCopyEligibility(projectPath, {
+        root: ctx.root,
+        ...(ctx.home !== undefined ? { home: ctx.home } : {}),
+        ...(ctx.deniedRoots !== undefined ? { deniedRoots: ctx.deniedRoots } : {}),
+      })
       if (!eligibility.eligible) {
         throw new ChatOpError('BAD_REQUEST', eligibility.reason ?? '当前目录不满足副本隔离条件')
       }
     } else {
-      // targetMode === 'inplace-write'
-      if (!isReadonly) {
-        throw new ChatOpError('BAD_REQUEST', '当前任务已处于原地可写模式，无需重复晋升')
-      }
+      if (!isReadonly) throw new ChatOpError('BAD_REQUEST', '当前任务已处于原地可写模式，无需重复晋升')
       if (vcsKind === 'git-remote' || vcsKind === 'git-local') {
         throw new ChatOpError('BAD_REQUEST', 'Git 仓库请晋升为隔离 Worktree，不支持原地可写晋升')
       }
@@ -222,30 +228,62 @@ export async function handleTaskPromoteWorkspaceOp(
     let capturedInplaceBaseline = false
     let carriedUncommitted = false
 
-    const rollbackCreatedWorkspace = async (): Promise<void> => {
+    const rollbackCreatedWorkspace = async (
+      opts: { restoreReadonlyLease?: boolean } = {},
+    ): Promise<{ preservedWorktreePath?: string }> => {
+      const restoreReadonlyLease = opts.restoreReadonlyLease ?? true
+      let preservedWorktreePath: string | undefined
       if (createdWorktree !== null && ctx.git !== undefined) {
-        await ctx.git
-          .worktreeRemove({ root: projectPath, path: createdWorktree.path, force: true })
-          .catch(() => undefined)
-        await ctx.git
-          .branchDelete({ root: projectPath, branch: createdWorktree.branch, force: true })
-          .catch(() => undefined)
+        let canRemoveWorktree = true
+        if (carriedUncommitted) {
+          canRemoveWorktree = false
+          if (ctx.git.migrateUncommittedToWorktree !== undefined) {
+            try {
+              await ctx.git.migrateUncommittedToWorktree({
+                sourceRoot: createdWorktree.path,
+                targetWorktreePath: projectPath,
+              })
+              carriedUncommitted = false
+              canRemoveWorktree = true
+            } catch (reverseErr) {
+              ctx.logger.warn(
+                `failed to reverse-migrate uncommitted changes from ${createdWorktree.path} to ${projectPath}: ${(reverseErr as Error).message}`,
+              )
+            }
+          }
+          if (!canRemoveWorktree) preservedWorktreePath = createdWorktree.path
+        }
+        if (canRemoveWorktree) {
+          await ctx.git
+            .worktreeRemove({ root: projectPath, path: createdWorktree.path, force: true })
+            .catch(() => undefined)
+          await ctx.git
+            .branchDelete({ root: projectPath, branch: createdWorktree.branch, force: true })
+            .catch(() => undefined)
+          createdWorktree = null
+        }
       }
       if (createdCopyPath !== null) {
         await removeCopyWorkspace(ctx.root, input.chatId, worktreesDir, createdCopyPath).catch(
           () => undefined,
         )
+        createdCopyPath = null
       }
       if (capturedInplaceBaseline) {
         await cleanupNonGitSnapshot(ctx.root, input.chatId).catch(() => undefined)
+        capturedInplaceBaseline = false
       }
       if (upgradedInplaceLease) {
         await releaseInplaceLease(ctx.root, projectPath, input.chatId).catch(() => undefined)
-        await acquireInplaceLease(ctx.root, projectPath, input.chatId, {
-          readonly: true,
-          ...(meta.workspace?.sharedInplace === true ? { allowShared: true } : {}),
-        }).catch(() => undefined)
+        if (restoreReadonlyLease) {
+          await acquireInplaceLease(ctx.root, projectPath, input.chatId, {
+            readonly: true,
+            ...(meta.workspace?.sharedInplace === true ? { allowShared: true } : {}),
+          }).catch(() => undefined)
+        }
+        upgradedInplaceLease = false
       }
+      return preservedWorktreePath !== undefined ? { preservedWorktreePath } : {}
     }
 
     let nextCwd: string
@@ -272,61 +310,27 @@ export async function handleTaskPromoteWorkspaceOp(
           ...(wt.headSha !== undefined ? { baseCommitSha: wt.headSha } : {}),
         }
 
-        if (setupCommand.length > 0) {
-          const scriptResult = await runSetupScript({
-            command: setupCommand,
-            cwd: nextCwd,
-            env: ctx.env,
-            timeoutMs: ctx.setupScriptTimeoutMs,
-            signal: new AbortController().signal,
-            onChild: () => undefined,
-            onTail: () => undefined,
-          })
-          if (!scriptResult.ok) {
-            ctx.logger.warn(
-              `setup script warning during workspace promote (${input.chatId}): code=${String(scriptResult.code)} timedOut=${String(scriptResult.timedOut)}`,
-            )
-          }
-        }
+        await runPromoteSetupScript(ctx, input.chatId, 'workspace promote', setupCommand, nextCwd)
 
-        if (input.carryUncommitted === 'patch' && dirtyInfo.dirty) {
-          if (ctx.git!.migrateUncommittedToWorktree === undefined) {
-            throw new ChatOpError('SERVICE_UNAVAILABLE', '当前 Git 服务不支持 patch 迁移未提交改动')
-          }
-          const migrated = await ctx.git!.migrateUncommittedToWorktree({
-            sourceRoot: projectPath,
-            targetWorktreePath: wt.path,
-          })
-          carriedUncommitted = migrated.migratedFiles > 0
+        if (
+          input.carryUncommitted === 'patch' &&
+          dirtyInfo.dirty &&
+          ctx.git!.migrateUncommittedToWorktree === undefined
+        ) {
+          throw new ChatOpError('SERVICE_UNAVAILABLE', '当前 Git 服务不支持 patch 迁移未提交改动')
         }
       } else if (input.targetMode === 'copy') {
         const created = await createCopyWorkspace(worktreesDir, projectPath, {
+          root: ctx.root,
+          ...(ctx.home !== undefined ? { home: ctx.home } : {}),
+          ...(ctx.deniedRoots !== undefined ? { deniedRoots: ctx.deniedRoots } : {}),
           ...(projectDefaults?.symlinkIgnoredDeps === true ? { symlinkIgnoredDeps: true } : {}),
         })
         createdCopyPath = created.copyPath
         await saveCopyBaseManifest(ctx.root, input.chatId, created.manifest)
         nextCwd = created.copyPath
-        nextWorkspace = {
-          mode: 'copy',
-          rootPath: created.copyPath,
-          vcsKind: 'non-git',
-        }
-        if (setupCommand.length > 0) {
-          const scriptResult = await runSetupScript({
-            command: setupCommand,
-            cwd: nextCwd,
-            env: ctx.env,
-            timeoutMs: ctx.setupScriptTimeoutMs,
-            signal: new AbortController().signal,
-            onChild: () => undefined,
-            onTail: () => undefined,
-          })
-          if (!scriptResult.ok) {
-            ctx.logger.warn(
-              `setup script warning during copy promote (${input.chatId}): code=${String(scriptResult.code)}`,
-            )
-          }
-        }
+        nextWorkspace = { mode: 'copy', rootPath: created.copyPath, vcsKind: 'non-git' }
+        await runPromoteSetupScript(ctx, input.chatId, 'copy promote', setupCommand, nextCwd)
       } else {
         // targetMode === 'inplace-write'：原地升级独占写锁并补采非 Git 基线快照
         await InplaceWorkspaceDriver.upgradeLease!({
@@ -337,8 +341,11 @@ export async function handleTaskPromoteWorkspaceOp(
         })
         upgradedInplaceLease = true
         if (vcsKind === 'non-git') {
-          await captureNonGitBaseline(ctx.root, input.chatId, projectPath)
           capturedInplaceBaseline = true
+          await captureNonGitBaseline(ctx.root, input.chatId, projectPath, {
+            ...(ctx.home !== undefined ? { homeDir: ctx.home } : {}),
+            ...(ctx.deniedRoots !== undefined ? { deniedRoots: ctx.deniedRoots } : {}),
+          })
         }
         nextCwd = projectPath
         nextWorkspace = {
@@ -356,193 +363,281 @@ export async function handleTaskPromoteWorkspaceOp(
       throw new ChatOpError('INTERNAL', `工作区晋升失败：${(error as Error).message}`)
     }
 
-    // Step 3: 优雅停止旧 agent-host（复用 restartIdleHost 范式）
-    const hostWasAlive =
-      runtime.connected || (await ctx.launcher.isAlive(input.chatId).catch(() => false))
-    if (hostWasAlive) {
-      runtime.stopping = true
-      await ctx.launcher.stop(input.chatId).catch(() => undefined)
-      runtime.socket?.destroy()
-      runtime.socket = null
-      runtime.connected = false
-      runtime.runtime = null
-      runtime.hostVersion = undefined
-      const lockCleared = await waitForHostLockCleared(ctx.root, input.chatId)
-      if (!lockCleared) {
-        runtime.stopping = false
-        await rollbackCreatedWorkspace()
-        throw new ChatOpError('CHAT_BUSY', '旧对话宿主进程尚未释放锁，请稍后重试')
-      }
-      await markHostInstancesEnded(ctx.root, meta, ctx.now, { exitReason: 'workspace_promote' })
-      runtime.stopping = false
-    } else {
-      runtime.runtime = null
-    }
+    // Step 3 ~ Step 8: 纳入 L1 生命周期锁，与 task.archive / chat.close 互斥并在提交前重读复核归档态
+    type PromoteOutcome =
+      | { status: 'ok'; result: TaskPromoteWorkspaceResponse }
+      | {
+          status: 'abort'
+          code: 'CONFLICT' | 'CHAT_BUSY' | 'SERVICE_UNAVAILABLE' | 'INTERNAL'
+          message: string
+          restoreReadonlyLease: boolean
+        }
+      | { status: 'error'; error: unknown; restoreReadonlyLease: boolean }
 
-    // Step 4: 计算四层交付策略并构建交接上下文包（Handoff Context）
-    const previousIntent: TaskIntent = meta.taskIntent ?? 'execute'
-    const nextRecyclePolicy =
-      meta.recyclePolicy === undefined ||
-      meta.recyclePolicy === deriveDefaultRecyclePolicy(previousIntent)
-        ? deriveDefaultRecyclePolicy('execute')
-        : meta.recyclePolicy
-    const effectiveDeliveryOverride = input.deliveryOverride ?? meta.deliveryOverride
-    const deliveryMode = deriveTaskDeliveryMode({
-      taskIntent: 'execute',
-      workspaceMode: nextWorkspace.mode,
-      vcsKind: nextWorkspace.vcsKind,
-    })
+    const outcome = await runWithChatLifecycleLock(
+      ctx,
+      input.chatId,
+      async (): Promise<PromoteOutcome> => {
+        const preCommit = await readChatMeta(ctx.root, input.chatId)
+        if (preCommit !== null && isChatInactive(preCommit)) {
+          return {
+            status: 'abort',
+            code: 'CONFLICT',
+            message: '任务已归档或已关闭，工作区晋升已中止并回滚',
+            restoreReadonlyLease: false,
+          }
+        }
+        const activeMeta = preCommit ?? meta
 
-    let effectiveDeliveryMode: 'autopilot' | 'prompt' | 'manual' | 'none' = 'none'
-    if (deliveryMode === 'pr') {
-      const nodeDefaults =
-        ctx.getNodeDeliveryDefaults !== undefined
-          ? await ctx.getNodeDeliveryDefaults().catch(() => undefined)
-          : undefined
-      effectiveDeliveryMode = resolveEffectiveDeliveryPolicy(
-        projectDefaults?.deliveryDefaults,
-        effectiveDeliveryOverride,
-        nodeDefaults,
-      ).mode
-    }
+        // Step 3: 优雅停止旧 agent-host（复用 restartIdleHost 范式）
+        const hostWasAlive =
+          runtime.connected || (await ctx.launcher.isAlive(input.chatId).catch(() => false))
+        if (hostWasAlive) {
+          runtime.stopping = true
+          await ctx.launcher.stop(input.chatId).catch(() => undefined)
+          runtime.socket?.destroy()
+          runtime.socket = null
+          runtime.connected = false
+          runtime.runtime = null
+          runtime.hostVersion = undefined
+          const lockCleared = await waitForHostLockCleared(ctx.root, input.chatId)
+          if (!lockCleared) {
+            runtime.stopping = false
+            return {
+              status: 'abort',
+              code: 'CHAT_BUSY',
+              message: '旧对话宿主进程尚未释放锁，请稍后重试',
+              restoreReadonlyLease: true,
+            }
+          }
+          await markHostInstancesEnded(ctx.root, activeMeta, ctx.now, {
+            exitReason: 'workspace_promote',
+          })
+          runtime.stopping = false
+        } else {
+          runtime.runtime = null
+        }
 
-    const loadedBefore = await loadChatState(ctx.root, meta)
+        // Step 3b: 旧 host 锁已确认释放后再执行 patch 迁移，避免 Step 3 失败回滚销毁未提交改动
+        if (
+          input.targetMode === 'worktree' &&
+          input.carryUncommitted === 'patch' &&
+          dirtyInfo.dirty &&
+          createdWorktree !== null
+        ) {
+          if (ctx.git!.migrateUncommittedToWorktree === undefined) {
+            return {
+              status: 'abort',
+              code: 'SERVICE_UNAVAILABLE',
+              message: '当前 Git 服务不支持 patch 迁移未提交改动',
+              restoreReadonlyLease: true,
+            }
+          }
+          try {
+            const migrated = await ctx.git!.migrateUncommittedToWorktree({
+              sourceRoot: projectPath,
+              targetWorktreePath: createdWorktree.path,
+            })
+            carriedUncommitted = migrated.migratedFiles > 0
+          } catch (error) {
+            return { status: 'error', error, restoreReadonlyLease: true }
+          }
+        }
 
-    const handoffText = await buildHandoffPrompt({
-      root: ctx.root,
-      meta,
-      previousIntent,
-      fromMode: isDetachedReadonly ? 'worktree' : currentMode,
-      isDetachedReadonly,
-      nextCwd,
-      targetMode: input.targetMode,
-      ...(createdWorktree !== null
-        ? { branch: createdWorktree.branch, baseBranch: createdWorktree.baseBranch }
-        : {}),
-      deliveryMode,
-      effectiveDeliveryMode,
-      carriedUncommitted,
-      ...(input.handoffNotes !== undefined ? { handoffNotes: input.handoffNotes } : {}),
-      messages: loadedBefore.state.messages,
-      ...(prePromoteBranchHealth !== undefined ? { prePromoteBranchHealth } : {}),
-      ...(input.message !== undefined ? { userMessage: input.message } : {}),
-    })
+        // Step 4: 计算四层交付策略并构建交接上下文包（Handoff Context）
+        const previousIntent: TaskIntent = activeMeta.taskIntent ?? 'execute'
+        const nextRecyclePolicy =
+          activeMeta.recyclePolicy === undefined ||
+          activeMeta.recyclePolicy === deriveDefaultRecyclePolicy(previousIntent)
+            ? deriveDefaultRecyclePolicy('execute')
+            : activeMeta.recyclePolicy
+        const effectiveDeliveryOverride = input.deliveryOverride ?? activeMeta.deliveryOverride
+        const deliveryMode = deriveTaskDeliveryMode({
+          taskIntent: 'execute',
+          workspaceMode: nextWorkspace.mode,
+          vcsKind: nextWorkspace.vcsKind,
+        })
+        let effectiveDeliveryMode: 'autopilot' | 'prompt' | 'manual' | 'none' = 'none'
+        if (deliveryMode === 'pr') {
+          const nodeDefaults =
+            ctx.getNodeDeliveryDefaults !== undefined
+              ? await ctx.getNodeDeliveryDefaults().catch(() => undefined)
+              : undefined
+          effectiveDeliveryMode = resolveEffectiveDeliveryPolicy(
+            projectDefaults?.deliveryDefaults,
+            effectiveDeliveryOverride,
+            nodeDefaults,
+          ).mode
+        }
+        const loadedBefore = await loadChatState(ctx.root, activeMeta)
+        const handoffText = await buildHandoffPrompt({
+          root: ctx.root,
+          meta: activeMeta,
+          previousIntent,
+          fromMode: isDetachedReadonly ? 'worktree' : currentMode,
+          isDetachedReadonly,
+          nextCwd,
+          targetMode: input.targetMode,
+          ...(createdWorktree !== null
+            ? { branch: createdWorktree.branch, baseBranch: createdWorktree.baseBranch }
+            : {}),
+          deliveryMode,
+          effectiveDeliveryMode,
+          carriedUncommitted,
+          ...(input.handoffNotes !== undefined ? { handoffNotes: input.handoffNotes } : {}),
+          messages: loadedBefore.state.messages,
+          ...(prePromoteBranchHealth !== undefined ? { prePromoteBranchHealth } : {}),
+          ...(input.message !== undefined ? { userMessage: input.message } : {}),
+        })
 
-    // Step 5: 在 meta 互斥锁内原子释放 inplace 租约、更新 ChatMeta（清空 resumeId）并写入里程碑事件
-    const promotedAt = ctx.now().toISOString()
-    const nextSeq = loadedBefore.state.lastSeq + 1
-    const promotedEvent: ChatWorkspacePromotedEvent = {
-      type: 'workspace_promoted',
-      fromMode: isDetachedReadonly ? 'worktree' : 'inplace',
-      toMode: nextWorkspace.mode,
-      previousIntent,
-      taskIntent: 'execute',
-      cwd: nextCwd,
-      ...(createdWorktree !== null
-        ? { branch: createdWorktree.branch, baseBranch: createdWorktree.baseBranch }
-        : {}),
-      deliveryMode,
-      effectiveDeliveryMode,
-      ...(carriedUncommitted ? { carriedUncommitted: true } : {}),
-      promotedAt,
-    }
+        // Step 5: 在 meta 互斥锁内重读复核归档态，原子更新 ChatMeta（清空 resumeId）并写入里程碑事件
+        const promotedAt = ctx.now().toISOString()
+        const nextSeq = loadedBefore.state.lastSeq + 1
+        const resolvedRequestId =
+          input.requestId ?? [...loadedBefore.state.promotions.keys()].at(-1)
+        const promotedEvent: ChatWorkspacePromotedEvent = {
+          type: 'workspace_promoted',
+          ...(resolvedRequestId !== undefined ? { requestId: resolvedRequestId } : {}),
+          fromMode: isDetachedReadonly ? 'worktree' : 'inplace',
+          toMode: nextWorkspace.mode,
+          previousIntent,
+          taskIntent: 'execute',
+          cwd: nextCwd,
+          ...(createdWorktree !== null
+            ? { branch: createdWorktree.branch, baseBranch: createdWorktree.baseBranch }
+            : {}),
+          deliveryMode,
+          effectiveDeliveryMode,
+          ...(carriedUncommitted ? { carriedUncommitted: true } : {}),
+          promotedAt,
+        }
 
-    await withChatMetaLock(ctx.root, input.chatId, async () => {
-      const shouldReleaseLease = !isDetachedReadonly && input.targetMode !== 'inplace-write'
-      const leaseReleased = shouldReleaseLease
-        ? await releaseInplaceLease(ctx.root, projectPath, input.chatId).catch(() => false)
-        : false
-      try {
-        const updated = await patchChatMeta(
+        type MetaCommitResult =
+          | { state: 'committed' }
+          | { state: 'inactive' }
+          | { state: 'missing'; error?: Error }
+
+        const commitRes = await withChatMetaLock(
           ctx.root,
           input.chatId,
-          {
-            cwd: nextCwd,
-            ...(createdWorktree !== null
-              ? {
-                  worktree: {
-                    path: createdWorktree.path,
-                    branch: createdWorktree.branch,
-                    baseBranch: createdWorktree.baseBranch,
-                    managed: true,
-                  },
-                }
-              : {}),
+          async (): Promise<MetaCommitResult> => {
+            const current = await readChatMeta(ctx.root, input.chatId)
+            if (current === null) return { state: 'missing' }
+            if (isChatInactive(current)) return { state: 'inactive' }
+            try {
+              const adoptedFinding = markFindingAdopted(current.findingMeta, promotedAt)
+              const updated = await patchChatMetaAndInvalidate(
+                ctx,
+                input.chatId,
+                {
+                  cwd: nextCwd,
+                  ...(createdWorktree !== null
+                    ? { worktree: { ...createdWorktree, managed: true } }
+                    : {}),
+                  workspace: nextWorkspace,
+                  taskIntent: 'execute',
+                  recyclePolicy: nextRecyclePolicy,
+                  ...(input.deliveryOverride !== undefined
+                    ? { deliveryOverride: input.deliveryOverride }
+                    : {}),
+                  ...(isTaintedTaskSource(current) ? { triggerOrigin: 'external' } : {}),
+                  ...(adoptedFinding !== undefined ? { findingMeta: adoptedFinding } : {}),
+                  updatedAt: promotedAt,
+                },
+                { unset: ['resumeId'] },
+              )
+              if (updated === null) return { state: 'missing' }
+            } catch (error) {
+              return { state: 'missing', error: error as Error }
+            }
+            await appendChatEvent(ctx.root, input.chatId, nextSeq, promotedEvent)
+            return { state: 'committed' }
+          },
+        )
+
+        if (commitRes.state === 'inactive') {
+          return {
+            status: 'abort',
+            code: 'CONFLICT',
+            message: '任务已归档或已关闭，工作区晋升已中止并回滚',
+            restoreReadonlyLease: false,
+          }
+        }
+        if (commitRes.state === 'missing') {
+          return {
+            status: 'abort',
+            code: 'INTERNAL',
+            message: `更新任务元数据失败并已回滚工作区：${commitRes.error?.message ?? 'chat meta missing during promote commit'}`,
+            restoreReadonlyLease: true,
+          }
+        }
+
+        // 退出 meta 磁盘锁后再释放旧 inplace 租约，避免锁嵌套
+        if (!isDetachedReadonly && input.targetMode !== 'inplace-write') {
+          await releaseInplaceLease(ctx.root, projectPath, input.chatId).catch(() => false)
+        }
+
+        // Step 6 & 7: 广播事件并重启 host；finally 确保即使 ensureHost 抛错也清理旧只读 detached worktree
+        try {
+          ctx.emit(input.chatId, nextSeq, promotedEvent)
+          runtime.runtime = null
+          await ctx.ensureHost(input.chatId)
+        } finally {
+          if (oldReadonlyWorktreePath !== undefined && ctx.git !== undefined) {
+            await ctx.git
+              .worktreeRemove({ root: projectPath, path: oldReadonlyWorktreePath, force: true })
+              .catch(error => {
+                ctx.logger.warn(
+                  `failed to remove old readonly detached worktree ${oldReadonlyWorktreePath}: ${(error as Error).message}`,
+                )
+              })
+          }
+          ctx.onTaskRecyclePolicyChanged?.(input.chatId, nextRecyclePolicy)
+          ctx.onTaskWorkspacePromoted?.(input.chatId)
+          ctx.notifyChatsChanged()
+        }
+
+        // Step 8: 下发交接上下文，在新隔离工作区立即开始执行
+        await ctx.requestHost(ctx.runtimeFor(input.chatId), 'send', {
+          chatId: input.chatId,
+          clientMessageId: `promote-${randomUUID().slice(0, 12)}`,
+          input: { kind: 'prompt', text: handoffText },
+          clientProto: 3,
+        })
+
+        return {
+          status: 'ok',
+          result: {
+            promoted: true,
+            chatId: input.chatId,
+            ...(createdWorktree !== null ? { worktree: createdWorktree } : {}),
             workspace: nextWorkspace,
             taskIntent: 'execute',
-            recyclePolicy: nextRecyclePolicy,
-            ...(input.deliveryOverride !== undefined
-              ? { deliveryOverride: input.deliveryOverride }
-              : {}),
-            ...(isTaintedTaskSource(meta) ? { triggerOrigin: 'external' } : {}),
-            ...(markFindingAdopted(meta.findingMeta, promotedAt) !== undefined
-              ? { findingMeta: markFindingAdopted(meta.findingMeta, promotedAt)! }
-              : {}),
-            updatedAt: promotedAt,
+            deliveryMode,
+            effectiveDeliveryMode,
+            ...(carriedUncommitted ? { carriedUncommitted: true } : {}),
           },
-          { unset: ['resumeId'] },
-        )
-        if (updated === null) {
-          throw new Error('chat meta missing during promote commit')
         }
-      } catch (error) {
-        await rollbackCreatedWorkspace()
-        if (leaseReleased) {
-          await acquireInplaceLease(ctx.root, projectPath, input.chatId, {
-            ...(isReadonly ? { readonly: true } : {}),
-            ...(meta.workspace?.sharedInplace === true ? { allowShared: true } : {}),
-          }).catch(() => undefined)
-        }
-        throw new ChatOpError(
-          'INTERNAL',
-          `更新任务元数据失败并已回滚工作区：${(error as Error).message}`,
-        )
-      }
-      await appendChatEvent(ctx.root, input.chatId, nextSeq, promotedEvent)
-    })
+      },
+    )
 
-    // Step 6: 广播 workspace_promoted 里程碑事件，并在新 cwd 重启 agent-host
-    ctx.emit(input.chatId, nextSeq, promotedEvent)
-
-    runtime.runtime = null
-    await ctx.ensureHost(input.chatId)
-
-    // 清理晋升前的只读 detached worktree（已切换至新可写分支 Worktree）
-    if (oldReadonlyWorktreePath !== undefined && ctx.git !== undefined) {
-      await ctx.git
-        .worktreeRemove({ root: projectPath, path: oldReadonlyWorktreePath, force: true })
-        .catch(error => {
-          ctx.logger.warn(
-            `failed to remove old readonly detached worktree ${oldReadonlyWorktreePath}: ${(error as Error).message}`,
-          )
-        })
+    if (outcome.status === 'ok') return outcome.result
+    const rb = await rollbackCreatedWorkspace({ restoreReadonlyLease: outcome.restoreReadonlyLease })
+    const preserveHint =
+      rb.preservedWorktreePath !== undefined
+        ? `；未提交改动反向迁回失败，已保留新 Worktree 供取回：${rb.preservedWorktreePath}`
+        : ''
+    if (outcome.status === 'abort') {
+      throw new ChatOpError(outcome.code, `${outcome.message}${preserveHint}`)
     }
-
-    // Step 7: 无缝衔接 TaskBridge / DeliveryAutopilot / TaskMonitor / TaskAutoRecycler
-    ctx.listSummaryCache.delete(input.chatId)
-    ctx.onTaskRecyclePolicyChanged?.(input.chatId, nextRecyclePolicy)
-    ctx.onTaskWorkspacePromoted?.(input.chatId)
-    ctx.notifyChatsChanged()
-
-    // Step 8: 下发交接上下文，在新隔离工作区立即开始执行
-    await ctx.requestHost(ctx.runtimeFor(input.chatId), 'send', {
-      chatId: input.chatId,
-      clientMessageId: `promote-${randomUUID().slice(0, 12)}`,
-      input: { kind: 'prompt', text: handoffText },
-      clientProto: 3,
-    })
-
-    return {
-      promoted: true,
-      chatId: input.chatId,
-      ...(createdWorktree !== null ? { worktree: createdWorktree } : {}),
-      workspace: nextWorkspace,
-      taskIntent: 'execute',
-      deliveryMode,
-      effectiveDeliveryMode,
-      ...(carriedUncommitted ? { carriedUncommitted: true } : {}),
+    if (outcome.error instanceof ChatOpError) throw outcome.error
+    if (outcome.error instanceof GitError) {
+      throw new ChatOpError(outcome.error.code, outcome.error.message)
     }
-  } finally {
-    inFlightPromotions.delete(input.chatId)
-  }
+    throw new ChatOpError(
+      'INTERNAL',
+      `迁移未提交改动失败${preserveHint}：${(outcome.error as Error).message}`,
+    )
+    },
+  )
 }

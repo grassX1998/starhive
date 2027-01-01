@@ -13,16 +13,16 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { readTxn, stateDir, type TxnPhase } from '../src/txn'
 import {
   BEHAVIOR,
+  cleanupRootProcesses,
   countEvents,
   ensureBuild,
+  findLingeringRootPids,
   firstEvent,
   isAlive,
-  killLingering,
   logHas,
   makeRoot,
   readEvents,
   readUpdateLog,
-  removeRoot,
   setCurrent,
   sleep,
   startLauncher,
@@ -96,20 +96,36 @@ afterEach(async () => {
     await handle.stop().catch(() => undefined)
   }
   handles = []
+  const lingeringExtras: number[] = []
   for (const child of extras) {
+    const pid = child.pid
+    if (typeof pid !== 'number' || pid <= 0) continue
+    if (process.platform !== 'win32') {
+      try {
+        process.kill(-pid, 'SIGKILL')
+      } catch {
+        // 非进程组长或已退出时回退单进程信号
+      }
+    }
     try {
-      process.kill(pidOf(child), 'SIGKILL')
+      process.kill(pid, 'SIGKILL')
     } catch {
       // already gone
     }
+    const deadline = Date.now() + 1_000
+    while (isAlive(pid) && Date.now() < deadline) await sleep(20)
+    if (isAlive(pid)) lingeringExtras.push(pid)
   }
   extras = []
-  killLingering(root)
-  removeRoot(root)
+  await cleanupRootProcesses(root)
+  const lingering = findLingeringRootPids(root)
+  rmSync(root, { recursive: true, force: true })
   while (fakeBins.length > 0) {
     const dir = fakeBins.pop()
     if (dir !== undefined) rmSync(dir, { recursive: true, force: true })
   }
+  expect(lingeringExtras).toEqual([])
+  expect(lingering).toEqual([])
 })
 
 afterAll(() => {
@@ -291,6 +307,65 @@ describe('launcher transaction lifecycle', () => {
     expect(countEvents(root, 'v1', 'start')).toBe(1)
   })
 
+  it('halts and reaps a hung rollback target after post_rollback confirmMs timeout', async () => {
+    const v1 = writeRelease(root, 'v1', BEHAVIOR.neverReady)
+    const v2 = writeRelease(root, 'v2', BEHAVIOR.exitBeforeReady)
+    setCurrent(root, v2)
+    writeTxnFile(root, {
+      txnId: 'txn-post-rollback-timeout',
+      from: v1,
+      to: v2,
+      phase: 'switched',
+      gen: 1,
+      startedAt: new Date().toISOString(),
+    })
+
+    const handle = launch({ confirmMs: 150, termGraceMs: 100 })
+    const exit = await handle.waitExit(8_000)
+    expect(exit.code).toBe(78)
+
+    const rollbackChild = firstEvent(root, 'v1', 'start')
+    expect(rollbackChild).toBeDefined()
+    await waitFor(() => !isAlive(rollbackChild?.pid ?? 0), 'hung rollback target killed')
+
+    const txn = readTxn(root)
+    expect(txn?.phase).toBe('halted')
+    expect(txn?.reason).toBe('post_rollback_timeout')
+    expect(logHas(root, 'post_rollback_timeout')).toBe(true)
+    expect(logHas(root, 'halt')).toBe(true)
+    expect(countEvents(root, 'v1', 'start')).toBe(1)
+  })
+
+  it('clears postRollbackTimer after rollback target becomes ready without killing normal process', async () => {
+    const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
+    const v2 = writeRelease(root, 'v2', BEHAVIOR.exitBeforeReady)
+    setCurrent(root, v2)
+    writeTxnFile(root, {
+      txnId: 'txn-post-rollback-ready',
+      from: v1,
+      to: v2,
+      phase: 'switched',
+      gen: 1,
+      startedAt: new Date().toISOString(),
+    })
+
+    const handle = launch({ confirmMs: 180, termGraceMs: 100 })
+    await waitTxnPhase('rolled_back')
+    await waitFor(() => logHas(root, 'rollback_target_ready'), 'rollback target ready')
+
+    const rollbackChild = firstEvent(root, 'v1', 'start')
+    expect(rollbackChild).toBeDefined()
+
+    // 等待超过 confirmMs，确认定时器已被清除且不会误杀已切回 normal 的旧版本进程
+    await sleep(400)
+    expect(handle.exited()).toBe(false)
+    expect(isAlive(rollbackChild?.pid ?? 0)).toBe(true)
+    expect(readTxn(root)?.phase).toBe('rolled_back')
+    expect(logHas(root, 'post_rollback_timeout')).toBe(false)
+    expect(logHas(root, 'halt')).toBe(false)
+    await handle.stop()
+  })
+
   it('halts when the rollback target is missing', async () => {
     const v2 = writeRelease(root, 'v2', BEHAVIOR.readyAndStay)
     setCurrent(root, v2)
@@ -394,13 +469,14 @@ describe('launcher transaction lifecycle', () => {
     const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
     setCurrent(root, v1)
 
-    const handle = launch()
+    const handle = launch({ termGraceMs: 3_000 })
     await waitFor(() => logHas(root, 'ready'), 'child ready')
     handle.proc.kill('SIGTERM')
     const exit = await handle.waitExit(5_000)
     expect(exit.code).toBe(0)
     await waitFor(() => countEvents(root, 'v1', 'sigterm') >= 1, 'child got SIGTERM')
     expect(logHas(root, 'shutdown_complete')).toBe(true)
+    expect(logHas(root, 'child_sigkill')).toBe(false)
   })
 
   it('forwards SIGHUP to the running child and keeps running', async () => {
@@ -710,6 +786,45 @@ describe('launcher restart after an install repair touched current', () => {
     await waitTxnPhase('rolled_back')
     expectCurrent(v1)
     await waitFor(() => countEvents(root, 'v1', 'start') >= 1, 'old version started')
+  })
+
+  it('waits for in-flight rollback hook on shutdown and skips spawning post_rollback child', async () => {
+    const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
+    const v2 = writeRelease(root, 'v2', BEHAVIOR.exitBeforeReady)
+    writeFileSync(
+      path.join(root, v2, 'rollback-hook.mjs'),
+      `import fs from 'node:fs'
+import path from 'node:path'
+export default async function onRollback(ctx) {
+  fs.writeFileSync(path.join(ctx.root, 'hook-started.flag'), 'started')
+  await new Promise((r) => setTimeout(r, 250))
+  fs.writeFileSync(path.join(ctx.root, 'hook-finished.flag'), 'finished')
+}
+`,
+    )
+    setCurrent(root, v2)
+    writeTxnFile(root, {
+      txnId: 'txn-shutdown-during-rollback',
+      from: v1,
+      to: v2,
+      phase: 'confirming',
+      gen: 5,
+      startedAt: new Date().toISOString(),
+    })
+
+    const handle = launch({ confirmMs: 2_000, hookTimeoutMs: 5_000 })
+    await waitFor(() => existsSync(path.join(root, 'hook-started.flag')), 'rollback hook started')
+
+    // Send SIGTERM while rollback hook is still running
+    handle.proc.kill('SIGTERM')
+    const exit = await handle.waitExit(5_000)
+
+    expect(exit.code).toBe(0)
+    expect(existsSync(path.join(root, 'hook-finished.flag'))).toBe(true)
+    expect(readTxn(root)?.phase).toBe('rolled_back')
+    expectCurrent(v1)
+    expect(logHas(root, 'rollback_spawn_skipped_shutdown')).toBe(true)
+    expect(countEvents(root, 'v1', 'start')).toBe(0)
   })
 })
 

@@ -422,11 +422,17 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent, receivedAt?: s
     case 'workspace_promoted': {
       const next = finalizeDrafts(state)
       const { id, next: nextItemId } = itemId(next, 'ws-promo')
+      const resolvedItems = next.items.map(item =>
+        item.kind === 'workspace_promotion_req' && item.status === 'pending'
+          ? { ...item, status: 'promoted' as const, respondedAt: event.promotedAt }
+          : item,
+      )
       return {
         ...next,
         nextItemId,
+        promotions: [],
         items: [
-          ...next.items,
+          ...resolvedItems,
           {
             kind: 'workspace_promoted',
             id,
@@ -449,8 +455,53 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent, receivedAt?: s
         ],
       }
     }
-    case 'workspace_promotion_req':
-      return state
+    case 'workspace_promotion_req': {
+      const next = finalizeDrafts(state)
+      const existingPromos = (next.promotions ?? []).filter(p => p.requestId !== event.requestId)
+      const existingIdx = next.items.findIndex(
+        item => item.kind === 'workspace_promotion_req' && item.requestId === event.requestId,
+      )
+      const promoFields = {
+        requestId: event.requestId,
+        targetMode: event.targetMode,
+        reason: event.reason,
+        ...(event.baseRef === undefined ? {} : { baseRef: event.baseRef }),
+        ...(event.branch === undefined ? {} : { branch: event.branch }),
+        ...(event.suggestedMessage === undefined ? {} : { suggestedMessage: event.suggestedMessage }),
+        requestedAt: event.requestedAt,
+        status: 'pending' as const,
+      }
+      if (existingIdx >= 0) {
+        const items = next.items.map((item, idx) =>
+          idx === existingIdx && item.kind === 'workspace_promotion_req'
+            ? { ...item, ...promoFields }
+            : item,
+        )
+        return { ...next, promotions: [...existingPromos, event], items }
+      }
+      const { id, next: nextItemId } = itemId(next, 'ws-promo-req')
+      return {
+        ...next,
+        nextItemId,
+        promotions: [...existingPromos, event],
+        items: [...next.items, { kind: 'workspace_promotion_req', id, ...promoFields }],
+      }
+    }
+    case 'workspace_promotion_res': {
+      const nextPromotions = (state.promotions ?? []).filter(p => p.requestId !== event.requestId)
+      const nextStatus = event.action === 'reject' ? ('rejected' as const) : ('dismissed' as const)
+      const items = state.items.map(item =>
+        item.kind === 'workspace_promotion_req' && item.requestId === event.requestId
+          ? {
+              ...item,
+              status: nextStatus,
+              ...(event.note === undefined ? {} : { responseNote: event.note }),
+              respondedAt: event.respondedAt,
+            }
+          : item,
+      )
+      return { ...state, promotions: nextPromotions, items }
+    }
     case 'gap':
       if (event.reason === 'unsupported_event') {
         // 未来版本的事件：只提示一次，不进入「正在重新整理」告警态（seq 仍然连续）。

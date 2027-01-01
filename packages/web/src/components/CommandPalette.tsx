@@ -28,7 +28,9 @@ import { keyForProject } from '../state/workspaceState'
 import {
   isAutoFixingCi,
   isBadgeAttentionItem,
-  resolveApprovalChatId,
+  resolveAttentionChatTarget,
+  waitingKindLabel,
+  type InboxChatApprovalPreview,
   type InboxHostAttentionItem,
   type InboxJoinRequestItem,
   type UnifiedAttentionItem,
@@ -55,6 +57,7 @@ export interface CommandPaletteProps {
   bots?: readonly BotDefinition[]
   offlineBotIds?: ReadonlySet<string>
   unifiedAttention?: readonly UnifiedAttentionItem[]
+  chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
   pendingHostAttention?: readonly InboxHostAttentionItem[]
   pendingJoinRequests?: readonly InboxJoinRequestItem[]
   connection: ConnectionPhase
@@ -114,18 +117,17 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
         if (!isBadgeAttentionItem(entry)) continue
         if (entry.kind === 'chat') {
           const { item } = entry
-          const targetChatId =
-            item.attentionKind === 'waiting'
-              ? resolveApprovalChatId(item) ?? item.chat.chatId
-              : item.attentionKind === 'mission_attention' && item.boundMission !== undefined
-                ? item.boundMission.chatId
-                : item.chat.chatId
+          const { chatId: targetChatId } = resolveAttentionChatTarget(item)
           attentionChatIds.add(item.chat.chatId)
           attentionChatIds.add(targetChatId)
           const projLabel = `${item.projectName}@${item.device.hostname}`
+          const preview =
+            item.attentionKind === 'waiting'
+              ? props.chatApprovalPreviews?.[`${item.device.deviceId}\u0000${targetChatId}`]
+              : undefined
           const statusLabel =
             item.attentionKind === 'waiting'
-              ? '待审批'
+              ? waitingKindLabel(preview?.kind)
               : item.attentionKind === 'ci_failed'
                 ? 'CI 失败'
                 : item.attentionKind === 'mission_attention'
@@ -215,9 +217,13 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
               (chat.turnState !== 'running' &&
                 chat.remoteStatus?.ci.state === 'failed' &&
                 !isAutoFixingCi(chat)))
+          const fallbackPreview =
+            chat.pendingApprovals > 0 && proj !== undefined
+              ? props.chatApprovalPreviews?.[`${proj.deviceId}\u0000${chat.chatId}`]
+              : undefined
           const statusLabel =
             chat.pendingApprovals > 0
-              ? '待审批'
+              ? waitingKindLabel(fallbackPreview?.kind)
               : chat.remoteStatus?.ci.state === 'failed'
                 ? 'CI 失败'
                 : chat.turnState === 'running'
@@ -284,7 +290,7 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
           group: '场景助手',
           icon: 'agent',
           title: bot.avatar ? `${bot.avatar} ${bot.name}` : bot.name,
-          meta: `${bot.kind === 'starhive' ? '全局总控' : 'Scenario Bot'} · ${hostLabel}${offline ? '（离线）' : ''}`,
+          meta: `${bot.kind === 'starhive' ? '全局总控' : '场景助手'} · ${hostLabel}${offline ? '（离线）' : ''}`,
           run: () => props.onOpenBot?.(bot.id),
         })
       }

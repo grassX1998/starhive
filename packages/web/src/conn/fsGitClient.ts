@@ -1,4 +1,10 @@
-import { FS_CHUNK_BYTES, MAX_EDITABLE_FILE_BYTES, type UiReqBody, type UiResBody } from '@starhive/protocol'
+import {
+  FS_CHUNK_BYTES,
+  MAX_CHAT_ATTACHMENT_BYTES,
+  MAX_EDITABLE_FILE_BYTES,
+  type UiReqBody,
+  type UiResBody,
+} from '@starhive/protocol'
 
 import { base64ToBytes, bytesToBase64, concatBytes } from './helpers'
 import {
@@ -29,6 +35,18 @@ interface WatchEntry {
 
 function watchKey(deviceId: string, path: string): string {
   return `${deviceId}\u0000${path}`
+}
+
+async function readBlobSliceBytes(blob: Blob): Promise<Uint8Array> {
+  if (typeof blob.arrayBuffer === 'function') {
+    return new Uint8Array(await blob.arrayBuffer())
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer))
+    reader.onerror = () => reject(reader.error ?? new Error('read failed'))
+    reader.readAsArrayBuffer(blob)
+  })
 }
 
 /** `fs.*` 与 `git.*` 分块读写、引用计数监听与重连恢复。 */
@@ -136,6 +154,55 @@ export class FsGitClient {
           data: bytesToBase64(slice),
         })
         offset += slice.byteLength
+      }
+      return await this.host.request('fs.writeCommit', { deviceId, uploadId })
+    } catch (error) {
+      void this.host.request('fs.writeAbort', { deviceId, uploadId }).catch(() => undefined)
+      throw error
+    }
+  }
+
+  /**
+   * 通用附件流式分块上传（≤ 25 MiB）：
+   * 使用 `file.slice(offset, offset + FS_CHUNK_BYTES)` 逐块读取并携带 `purpose: 'attachment'` 写入，
+   * 严禁对大文件一次性调用整文件 `file.arrayBuffer()`，失败时自动 abort 清理半截临时文件。
+   */
+  async uploadAttachmentFile(
+    deviceId: string,
+    path: string,
+    file: Blob,
+    onProgress?: (uploadedBytes: number, totalBytes: number) => void,
+  ): Promise<{ sha256: string; mtimeMs: number }> {
+    const totalBytes = file.size
+    if (totalBytes > MAX_CHAT_ATTACHMENT_BYTES) {
+      throw new ConnectionError('BAD_REQUEST', 'file is too large to upload')
+    }
+    const begin = await this.host.request('fs.writeBegin', {
+      deviceId,
+      path,
+      baseSha256: null,
+      size: totalBytes,
+      purpose: 'attachment',
+    })
+    const uploadId = begin.uploadId
+    try {
+      let offset = 0
+      while (offset < totalBytes) {
+        const end = Math.min(totalBytes, offset + FS_CHUNK_BYTES)
+        const sliceBlob = file.slice(offset, end)
+        const chunkBytes = await readBlobSliceBytes(sliceBlob)
+        await this.host.request('fs.writeChunk', {
+          deviceId,
+          uploadId,
+          offset,
+          data: bytesToBase64(chunkBytes),
+        })
+        offset += chunkBytes.byteLength
+        onProgress?.(offset, totalBytes)
+        if (chunkBytes.byteLength === 0) break
+      }
+      if (totalBytes === 0) {
+        onProgress?.(0, 0)
       }
       return await this.host.request('fs.writeCommit', { deviceId, uploadId })
     } catch (error) {
@@ -384,7 +451,12 @@ export class FsGitClient {
     oldName: string,
     newName: string,
   ): Promise<void> {
-    await this.host.request('git.branchRename', { deviceId, root, oldName, newName })
+    await this.host.request('git.branchRename', {
+      deviceId,
+      root,
+      oldBranch: oldName,
+      newBranch: newName,
+    })
   }
 
   async gitBranchDelete(

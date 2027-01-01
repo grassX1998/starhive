@@ -73,7 +73,6 @@ async function makeOpsCtx(opts: {
   const ctx = {
     root,
     now: () => new Date('2026-12-15T01:00:00.000Z'),
-    tasksAllowed: () => true,
     listSummaryCache,
     notifyChatsChanged,
     ensureHost,
@@ -226,9 +225,65 @@ describe('task.setIntent hot-switch & host tools', () => {
         }),
       ).toEqual({
         taskIntent: intent,
-        workspaceMode: 'inplace',
+        workspaceMode: 'auto',
         allowSharedInplace: false,
         readonly: true,
+      })
+      expect(
+        resolveHostCreateTaskOptions({
+          input: {
+            projectPath: '/repo',
+            title: '调研 auto',
+            prompt: '读代码',
+            taskIntent: intent,
+            workspaceMode: 'auto',
+          },
+          normalizedProj: '/repo',
+          deviceWorkspacePath: '/state/device-workspace',
+          isGitReady: true,
+        }),
+      ).toEqual({
+        taskIntent: intent,
+        workspaceMode: 'auto',
+        allowSharedInplace: false,
+        readonly: true,
+      })
+      expect(
+        resolveHostCreateTaskOptions({
+          input: {
+            projectPath: '/repo',
+            title: '显式原地',
+            prompt: '读主目录',
+            taskIntent: intent,
+            workspaceMode: 'inplace',
+          },
+          normalizedProj: '/repo',
+          deviceWorkspacePath: '/state/device-workspace',
+          isGitReady: true,
+        }),
+      ).toEqual({
+        taskIntent: intent,
+        workspaceMode: 'inplace',
+        allowSharedInplace: false,
+        readonly: intent === 'explore',
+      })
+      expect(
+        resolveHostCreateTaskOptions({
+          input: {
+            projectPath: '/non-git',
+            title: '非 Git 调研',
+            prompt: '读文件',
+            taskIntent: intent,
+          },
+          normalizedProj: '/non-git',
+          deviceWorkspacePath: '/state/device-workspace',
+          isGitReady: false,
+        }),
+      ).toEqual({
+        taskIntent: intent,
+        workspaceMode: 'auto',
+        allowSharedInplace: false,
+        readonly: intent === 'explore',
       })
       expect(
         resolveHostCreateTaskOptions({
@@ -339,5 +394,42 @@ describe('task.setIntent hot-switch & host tools', () => {
     expect(holders).toEqual([expect.objectContaining({ chatId: fx.chatId, readonly: false })])
     const manifest = await readNonGitManifest(fx.root, fx.chatId)
     expect(manifest?.files['notes.txt']).toBeDefined()
+  })
+
+  it('preserves workspace.readonly=true on explore -> plan, downgrades inplace lease on execute -> plan, and keeps tainted plan readonly', async () => {
+    // 1. explore -> plan (inplace): 保留 workspace.readonly === true（修复 send_to_task 切 plan 丢失只读标记）
+    const fx1 = await makeOpsCtx({ taskIntent: 'explore', workspaceMode: 'inplace', vcsKind: 'git-remote' })
+    const res1 = await handleTaskSetIntentOp(fx1.ctx, {
+      chatId: fx1.chatId,
+      taskIntent: 'plan',
+      message: '请提议 Mission',
+    })
+    expect(res1.taskIntent).toBe('plan')
+    expect((await readChatMeta(fx1.root, fx1.chatId))?.workspace?.readonly).toBe(true)
+
+    // 2. execute -> plan (non-git writable inplace): 自动降级写租约为只读并写入 workspace.readonly === true
+    const fx2 = await makeOpsCtx({ taskIntent: 'execute', workspaceMode: 'inplace', vcsKind: 'non-git' })
+    const proj2 = join(fx2.root, 'repo')
+    await mkdir(proj2, { recursive: true })
+    await acquireInplaceLease(fx2.root, proj2, fx2.chatId, { readonly: false })
+    await handleTaskSetIntentOp(fx2.ctx, { chatId: fx2.chatId, taskIntent: 'plan' })
+    expect((await readChatMeta(fx2.root, fx2.chatId))?.workspace?.readonly).toBe(true)
+    const holders = await listActiveInplaceHolders(fx2.root, proj2)
+    expect(holders).toEqual([expect.objectContaining({ chatId: fx2.chatId, readonly: true })])
+
+    // 3. tainted plan 任务调用 setIntent('plan', { humanConfirmed: true }) 不剥离 readonly
+    const fx3 = await makeOpsCtx({ taskIntent: 'plan', workspaceMode: 'inplace', vcsKind: 'git-remote' })
+    const baseMeta = (await readChatMeta(fx3.root, fx3.chatId))!
+    await writeChatMeta(fx3.root, {
+      ...baseMeta,
+      sourceTrust: 'untrusted',
+      workspace: { ...baseMeta.workspace!, readonly: true },
+    })
+    await handleTaskSetIntentOp(fx3.ctx, {
+      chatId: fx3.chatId,
+      taskIntent: 'plan',
+      humanConfirmed: true,
+    })
+    expect((await readChatMeta(fx3.root, fx3.chatId))?.workspace?.readonly).toBe(true)
   })
 })
