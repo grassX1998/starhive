@@ -122,27 +122,42 @@ describe('设备更新', () => {
     )
   })
 
-  it('设置里更新 starhive 服务，完成后提示刷新页面', async () => {
-    const api = createFakeApi({ devices: [makeDevice()] })
+  it('设置里缺 workspace 上下文时按 fail-closed 禁用发布源与更新写操作', async () => {
+    const devA = makeDevice({
+      deviceId: 'd-1',
+      hostname: 'alpha',
+      version: '0.1.1',
+      updateAvailable: { version: '0.1.2' },
+    })
+    const api = createFakeApi({
+      devices: [devA],
+      gatewayWorkspace: null,
+      githubReleases: {
+        source: {
+          enabled: true,
+          repo: 'grassX1998/starhive',
+          apiBaseUrl: 'https://api.github.com',
+          pollIntervalMs: 900_000,
+          includePrerelease: false,
+          hasToken: false,
+        },
+        syncing: false,
+        releases: [],
+        autoUpdate: { gateway: false, devices: { 'd-1': false } },
+      },
+    })
     const { sockets } = renderApp(api)
     await waitForMain()
-    const socket = await subscribe(sockets, [makeDevice()])
+    await subscribe(sockets, [devA])
 
     const dialog = await openUpdatesPane()
-    const gatewayRow = within(dialog).getByText(/starhive 服务 · 0.1.1/).closest('.gi')
-    expect(gatewayRow).not.toBeNull()
-    fireEvent.click(within(gatewayRow as HTMLElement).getByRole('button', { name: '更新' }))
-
-    await waitFor(() => expect(api.createUpdate).toHaveBeenCalledWith('gateway', '0.1.2'))
-    expect(await screen.findByText('starhive 正在更新…')).toBeInTheDocument()
-
-    act(() =>
-      socket.event('update.status', {
-        update: makeUpdate({ updateId: 'u-gw', target: 'gateway', status: 'succeeded' }),
-      }),
-    )
-    expect(await screen.findByText('starhive 已更新到 0.1.2')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '刷新页面' })).toBeInTheDocument()
+    expect(await within(dialog).findByText(/GitHub 发布源 · grassX1998\/starhive/)).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: '检查更新' })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: '配置' })).toBeDisabled()
+    expect(within(dialog).getByRole('checkbox', { name: 'alpha 自动更新' })).toBeDisabled()
+    const deviceRow = within(dialog).getByText(/alpha · 0\.1\.1/).closest('.gi')
+    expect(deviceRow).not.toBeNull()
+    expect(within(deviceRow as HTMLElement).getByRole('button', { name: '更新' })).toBeDisabled()
   })
 
   it('Zero-Hub 模式下隐藏已退役的手动制品上传区域，仅保留 GitHub Releases 直连更新', async () => {
@@ -273,7 +288,7 @@ describe('设备更新', () => {
     expect(next.toasts.map(item => item.message)).toEqual(['提示 2', '提示 3', '提示 4', '提示 5'])
   })
 
-  it('设置「版本与更新」展示 GitHub Release Changelog，支持手动同步与 Hub/设备独立自动更新开关', async () => {
+  it('设置「版本与更新」展示 GitHub Release Changelog，支持手动同步与设备独立自动更新开关', async () => {
     const devA = makeDevice({ deviceId: 'd-1', hostname: 'alpha', version: '0.1.1' })
     const devB = makeDevice({ deviceId: 'd-2', hostname: 'beta', version: '0.1.1' })
     const api = createFakeApi({
@@ -323,16 +338,12 @@ describe('设备更新', () => {
     expect(await within(dialog).findByText(/GitHub 发布源 · grassX1998\/starhive/)).toBeInTheDocument()
     expect(within(dialog).getByText('支持 GitHub Release 自动同步')).toBeInTheDocument()
 
-    // 独立切换 Hub 与 alpha 自动更新开关
-    const hubToggle = within(dialog).getByRole('checkbox', { name: 'starhive 服务自动更新' })
+    // Zero-Hub 模式下仅展示工作区内设备独立自动更新开关
+    expect(within(dialog).queryByRole('checkbox', { name: 'starhive 服务自动更新' })).not.toBeInTheDocument()
     const alphaToggle = within(dialog).getByRole('checkbox', { name: 'alpha 自动更新' })
     const betaToggle = within(dialog).getByRole('checkbox', { name: 'beta 自动更新' })
-    expect(hubToggle).not.toBeChecked()
     expect(alphaToggle).not.toBeChecked()
     expect(betaToggle).toBeChecked()
-
-    fireEvent.click(hubToggle)
-    await waitFor(() => expect(api.setAutoUpdate).toHaveBeenCalledWith('gateway', true))
 
     fireEvent.click(alphaToggle)
     await waitFor(() => expect(api.setAutoUpdate).toHaveBeenCalledWith('d-1', true))

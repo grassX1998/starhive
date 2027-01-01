@@ -567,6 +567,7 @@ describe('rebindBrokerOnTailnetChange & PeerServer.reconcileHosts', () => {
       runtime: {} as DeviceRuntime,
       tls: ws.ensureTlsMaterial(),
       isRevoked: () => false,
+      classifyPeerCert: cert => ws.classifyPeerCert(cert),
       getSummary: () => makeSummary(ws.deviceId),
       logger: silentLogger,
     })
@@ -617,6 +618,7 @@ describe('rebindBrokerOnTailnetChange & PeerServer.reconcileHosts', () => {
       runtime: {} as DeviceRuntime,
       tls: ws.ensureTlsMaterial(),
       isRevoked: () => false,
+      classifyPeerCert: cert => ws.classifyPeerCert(cert),
       getSummary: () => makeSummary(ws.deviceId),
       logger: silentLogger,
     })

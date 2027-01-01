@@ -129,6 +129,7 @@ describe('bot.rpc declarative validation & scope protection', () => {
     ['flow.toggle', { flowId: 'f1', enabled: 'true' }],
     ['flow.delete', {}],
     ['flow.runNow', { flowId: 123 }],
+    ['flow.runNow', { flowId: 'f1', wait: 'true' }],
     ['flow.runs', { limit: -1 }],
     ['telemetry.list', { includePromoted: 'yes' }],
     ['telemetry.promoteToPlan', { fingerprint: '' }],

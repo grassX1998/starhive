@@ -48,36 +48,28 @@ import type { DeviceRuntime, PeerSession } from './peerSession.js'
 
 /** `:8445` PeerServer 侧受限配对处理器（仅豁免 `/peer/pair/*` 的客户端证书检查）。 */
 export interface PeerPairingHandler {
-  /** 可选前置 IP 限流检查（在读取未认证请求体前执行，防止大流量 body DoS）。 */
   precheckSubmit?(remoteIp: string): void
   submit(rawBody: unknown, remoteIp: string): Promise<WorkspacePairSubmitResponse>
-  getStatus(
-    requestId: string,
-    pollToken: string | undefined,
-    remoteIp: string,
-  ): Promise<WorkspacePairStatusResponse>
+  getStatus(requestId: string, pollToken: string | undefined, remoteIp: string): Promise<WorkspacePairStatusResponse>
 }
 
-export interface PeerServerOptions {
+/** Zero-Hub 模式：基于 Workspace NS1 公钥核验或细粒度分类对端自签名证书（至少提供其一）。 */
+export type PeerServerCertVerifier =
+  | { classifyPeerCert: (cert: X509Certificate) => PeerCertClassification; verifyPeerCert?: (cert: X509Certificate) => string | undefined }
+  | { verifyPeerCert: (cert: X509Certificate) => string | undefined; classifyPeerCert?: (cert: X509Certificate) => PeerCertClassification }
+
+export type PeerServerOptions = {
   runtime: DeviceRuntime
   tls: DeviceTlsMaterial
   isRevoked: (deviceId: string) => boolean
   getSummary: () => DeviceSummary
   supportedFeatures?: () => readonly BrokerFeature[]
-  /** Zero-Hub 模式：基于 Workspace NS1 公钥核验自签名对端证书，返回已认证 deviceId。 */
-  verifyPeerCert?: (cert: X509Certificate) => string | undefined
-  /** Zero-Hub 模式：细粒度分类证书（区分已吊销附签名证明、未同步新成员 503 重试、非法证书）。 */
-  classifyPeerCert?: (cert: X509Certificate) => PeerCertClassification
-  /** Zero-Hub 模式：新 Peer 建连后回调（用于立即触发 sync.hello 握手）。 */
   onPeerConnected?: (peerDeviceId: string) => void
-  /** Zero-Hub 模式：收到对端 `workspace.sync` 帧时回调。 */
   onWorkspaceSync?: (peerDeviceId: string, message: WorkspaceSyncMessage) => void
-  /** Zero-Hub 模式：受限未认证配对入域处理器（/peer/pair/*）。 */
   pairingHandler?: PeerPairingHandler
-  /** Peer WebSocket ping/pong 探活间隔（毫秒），默认 25_000；<=0 禁用。 */
   pingIntervalMs?: number
   logger?: Logger
-}
+} & PeerServerCertVerifier
 
 export interface PeerListenResult {
   port: number
@@ -106,7 +98,7 @@ const WS_PER_MESSAGE_DEFLATE = {
 
 /**
  * 设备侧 mTLS Peer 直连服务端（默认监听 `:8445`）：
- * - 强制双向 TLS（`requestCert: true`），支持 Zero-Hub NS1 公钥直验与传统私有 CA 证书双模认证；
+ * - 强制双向 TLS（`requestCert: true`），仅接受经 Zero-Hub Workspace NS1 公钥绑定验签的对端证书；
  * - 提取并校验客户端证书身份，实时核对吊销清单；
  * - `GET /peer/info` 返回本机实时摘要与能力；
  * - `WS /ws/peer` 为每个来访 Peer 创建独立隔离的 `PeerSession` 并复用 `workspace.sync` 同步帧。
@@ -131,6 +123,11 @@ export class PeerServer {
   private boundPort = 0
 
   constructor(options: PeerServerOptions) {
+    if (options.classifyPeerCert === undefined && options.verifyPeerCert === undefined) {
+      throw new Error(
+        'PeerServer requires classifyPeerCert or verifyPeerCert for NS1 peer certificate verification',
+      )
+    }
     this.runtime = options.runtime
     this.tls = options.tls
     this.isRevoked = options.isRevoked
@@ -229,12 +226,10 @@ export class PeerServer {
   /** 证书续签后热重载（不断现有 Peer 连接）。 */
   reloadTls(material: DeviceTlsMaterial): void {
     this.tls = material
-    const useCa = this.verifyPeerCert === undefined && this.classifyPeerCert === undefined
     for (const server of this.servers.values()) {
       server.setSecureContext({
         key: material.keyPem,
         cert: material.certPem,
-        ...(useCa ? { ca: material.caPem } : {}),
         minVersion: 'TLSv1.2',
       })
     }
@@ -316,11 +311,8 @@ export class PeerServer {
         {
           key: this.tls.keyPem,
           cert: this.tls.certPem,
-          ...(this.verifyPeerCert === undefined && this.classifyPeerCert === undefined
-            ? { ca: this.tls.caPem }
-            : {}),
           requestCert: true,
-          rejectUnauthorized: this.verifyPeerCert === undefined && this.classifyPeerCert === undefined,
+          rejectUnauthorized: false,
           minVersion: 'TLSv1.2',
           honorCipherOrder: true,
         },

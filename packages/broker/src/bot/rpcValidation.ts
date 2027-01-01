@@ -23,6 +23,7 @@ import {
   type BotRpcAction,
 } from '@starhive/protocol'
 
+import { hasLongRunningFlowStep } from '../flow/botFlowTools.js'
 import type { ScenarioFlowEngine } from '../flow/engine.js'
 import type { ScenarioFlowStore } from '../flow/store.js'
 import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
@@ -163,9 +164,24 @@ export async function dispatchBotFlowRpc(
       return { deleted: await flowStore.deleteFlow(botId, flowId) }
     }
     case 'flow.runNow': {
-      const { flowId } = parseBotRpcPayload(botFlowRunNowPayloadSchema, payload, action)
+      const { flowId, wait } = parseBotRpcPayload(botFlowRunNowPayloadSchema, payload, action)
+      const flow = flowStore.getFlow(botId, flowId)
+      if (flow === undefined) throw new BrokerRequestError('NOT_FOUND', `未找到 Flow "${flowId}"`)
+      const requestedWait = wait === true
+      const hasLongRunningStep = hasLongRunningFlowStep(flow)
+      if (requestedWait && !hasLongRunningStep) {
+        const run = await flowEngine.runFlowNow(botId, flowId, { forceNotify: false })
+        return { run, accepted: run.status !== 'skipped', async: false }
+      }
       const started = flowEngine.startFlowNow(botId, flowId, { forceNotify: true })
-      return { run: started.run, accepted: started.accepted }
+      return {
+        run: started.run,
+        accepted: started.accepted,
+        async: true,
+        ...(requestedWait && hasLongRunningStep ? { waitDowngraded: true } : {}),
+        flowName: started.flowName,
+        willNotifyOnComplete: started.willNotifyOnComplete,
+      }
     }
     default:
       throw new BrokerRequestError('BAD_REQUEST', `unsupported flow action: ${action}`)

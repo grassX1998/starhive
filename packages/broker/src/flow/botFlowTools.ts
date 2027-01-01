@@ -75,6 +75,13 @@ const FLOW_WRITE_TOOLS = new Set<BotFlowToolName>([
   'run_flow_now',
 ])
 
+/** 判断 Flow 是否包含长耗时等待步骤（需强制降级为异步后台启动，避免阻塞同步调用）。 */
+export function hasLongRunningFlowStep(flow: ScenarioFlow): boolean {
+  return flow.steps.some(
+    step => step.kind === 'dispatch_task' && step.awaitCompletion === true,
+  )
+}
+
 /** 判断当前上下文是否具备创世总控 Bot（`bot:starhive`）的跨 Bot Flow 治理权限。 */
 export function canManageCrossBotFlows(
   ctx: Pick<BotFlowToolContext, 'botId' | 'botKind' | 'isTrustedNode'>,
@@ -455,15 +462,13 @@ export async function executeBotFlowTool(
       flowId,
       ...(requestedWait ? { wait: true } : {}),
     })) as Record<string, unknown>
-    return { ok: true, botId: target.targetBotId, ...res }
+    return { ok: res.accepted !== false, botId: target.targetBotId, ...res }
   }
   const flow = ctx.store.getFlow(target.targetBotId, flowId)
   if (flow === undefined) {
     return { ok: false, error: `未找到 Flow "${flowId}"` }
   }
-  const hasLongRunningStep = flow.steps.some(
-    step => step.kind === 'dispatch_task' && step.awaitCompletion === true,
-  )
+  const hasLongRunningStep = hasLongRunningFlowStep(flow)
   if (requestedWait && !hasLongRunningStep) {
     const run = await ctx.engine.runFlowNow(target.targetBotId, flowId, { forceNotify: false })
     return { ok: true, botId: target.targetBotId, async: false, run }
