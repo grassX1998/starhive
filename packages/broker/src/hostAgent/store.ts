@@ -536,6 +536,7 @@ export class HostAgentStore {
       at: string
       calibrationSample?: TokenCalibrationSample
       step1CacheReadTokens?: number
+      prunedToolResults?: number
     },
   ): HostCacheDiagnostics {
     const next = updateHostCacheDiagnostics(this.readCacheDiagnostics(hostId), sample)
@@ -560,9 +561,19 @@ export class HostAgentStore {
     atomicWriteJsonSync(this.cacheDiagnosticsPath(hostId), next)
   }
 
-  /** 记录 Shadow Pre-Summary 原子切换命中次数。 */
-  recordShadowSummaryHit(hostId: string, at: string, hits = 1): HostCacheDiagnostics {
-    const next = recordHostShadowSummaryHit(this.readCacheDiagnostics(hostId), at, hits)
+  /** 记录 Shadow Pre-Summary 原子切换命中次数（可选累计前缀对齐命中数）。 */
+  recordShadowSummaryHit(
+    hostId: string,
+    at: string,
+    hits = 1,
+    alignedHits = 0,
+  ): HostCacheDiagnostics {
+    const next = recordHostShadowSummaryHit(
+      this.readCacheDiagnostics(hostId),
+      at,
+      hits,
+      alignedHits,
+    )
     this.ensureDir(hostId)
     atomicWriteJsonSync(this.cacheDiagnosticsPath(hostId), next)
     return next

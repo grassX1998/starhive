@@ -136,18 +136,22 @@ export async function finalizeTurnCompression(
       const nowMs = now().getTime()
       const existingShadows = store.readShadowSummaries(hostId)
       let shadowHits = 0
+      let alignedHits = 0
       const effectiveSummaryRoute = summaryRoute ?? route
       for (const range of uncovered) {
         if (isContextStale()) break
         const res = await summarizeRangePreferShadow({
           entries: rangeEntries, startSeq: range.startSeq, endSeq: range.endSeq, contextStartSeq,
-          existingShadows, nowIso: compressedAt, nowMs, route: effectiveSummaryRoute, signal,
+          existingShadows, nowIso: compressedAt, nowMs, allowPrefixAlign: true, route: effectiveSummaryRoute, signal,
           ...(proxyEnv !== undefined ? { proxyEnv } : {}),
           ...(fetchImpl !== undefined ? { fetchImpl } : {}),
           ...(streamImpl !== undefined ? { streamImpl } : {}),
         })
         if (isContextStale() || res.aborted === true) break
-        if (res.fromShadow) shadowHits += 1
+        if (res.fromShadow) {
+          shadowHits += 1
+          if (res.shadowMatchKind === 'aligned') alignedHits += 1
+        }
         newlyGenerated.push(res.span)
       }
       if (newlyGenerated.length > 0 && !isContextStale()) {
@@ -159,8 +163,12 @@ export async function finalizeTurnCompression(
           pruneStaleShadowSummaries(existingShadows, { contextStartSeq, existingSpans: merged, nowMs }),
         )
         if (shadowHits > 0) {
-          store.recordShadowSummaryHit(hostId, compressedAt, shadowHits)
-          logger?.info?.('hostAgent.shadow_summary_applied', { phase: 'turn_auto', shadowHits })
+          store.recordShadowSummaryHit(hostId, compressedAt, shadowHits, alignedHits)
+          logger?.info?.('hostAgent.shadow_summary_applied', {
+            phase: 'turn_auto',
+            shadowHits,
+            ...(alignedHits > 0 ? { alignedHits } : {}),
+          })
         }
         lastCompressedAt = compressedAt
       }
@@ -496,6 +504,7 @@ export function recordHostCacheUsageAndAlert(input: {
   at: string
   calibrationSample?: TokenCalibrationSample
   step1CacheReadTokens?: number
+  prunedToolResults?: number
   emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
 }): { diagnostics: HostCacheDiagnostics; alerted: boolean } {
   const prevAlerts = input.store.readCacheDiagnostics(input.hostId)?.zeroCacheAlertCount ?? 0
@@ -506,6 +515,9 @@ export function recordHostCacheUsageAndAlert(input: {
     ...(input.calibrationSample !== undefined ? { calibrationSample: input.calibrationSample } : {}),
     ...(input.step1CacheReadTokens !== undefined
       ? { step1CacheReadTokens: input.step1CacheReadTokens }
+      : {}),
+    ...(input.prunedToolResults !== undefined && input.prunedToolResults > 0
+      ? { prunedToolResults: input.prunedToolResults }
       : {}),
   })
   const alerted = diagnostics.zeroCacheAlertCount > prevAlerts
@@ -526,14 +538,6 @@ export function recordHostCacheUsageAndAlert(input: {
   return { diagnostics, alerted }
 }
 
-export interface PostTurnCompressionTask {
-  input: Omit<FinalizeTurnCompressionInput, 'signal'>
-  expectedContextStartSeq: number
-  emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
-  buildSummary: (meta: HostAgentMetaRecord, board?: HostAgentStateBoard) => Promise<HostAgentSummary>
-  logger?: Logger
-}
-
 /** 判定本轮是否会触发耗时的 LLM 自动压缩（小跨度 compress_history 未覆盖完整建议区间时仍放行剩余溢出区）。 */
 export function needsAsyncTurnAutoCompression(
   params: Pick<FinalizeTurnCompressionInput, 'pruned' | 'loopToolCalls' | 'aborted'>,
@@ -543,62 +547,4 @@ export function needsAsyncTurnAutoCompression(
   }
   const manualRanges = extractManualCompressedRanges(params.loopToolCalls)
   return !hasManualCompressionCoveredRange(params.pruned.suggestedCompressRange, manualRanges)
-}
-
-/** 锁外可取消的轮后异步压缩控制器：新轮次/清空/手动压缩/停机到来时立即中止在途摘要，避免阻塞用户追问。 */
-export class HostPostTurnCompressionController {
-  private activeAbort: AbortController | null = null
-  private activePromise: Promise<void> | null = null
-
-  constructor(private readonly hooks: { isCancelled: () => boolean; onSettled?: () => void }) {}
-
-  isRunning(): boolean { return this.activePromise !== null }
-  waitForIdle(): Promise<void> { return this.activePromise ?? Promise.resolve() }
-  cancel(): void {
-    if (this.activeAbort !== null) {
-      this.activeAbort.abort()
-      this.activeAbort = null
-    }
-  }
-
-  schedule(task: PostTurnCompressionTask): void {
-    this.cancel()
-    if (this.hooks.isCancelled()) return
-    const ctrl = new AbortController()
-    this.activeAbort = ctrl
-    const run = this.execute(task, ctrl.signal).finally(() => {
-      if (this.activeAbort === ctrl) this.activeAbort = null
-      if (this.activePromise === run) this.activePromise = null
-      this.hooks.onSettled?.()
-    })
-    this.activePromise = run
-  }
-
-  private async execute(task: PostTurnCompressionTask, signal: AbortSignal): Promise<void> {
-    const { input, expectedContextStartSeq, emit, buildSummary, logger } = task
-    const isStale = (): boolean =>
-      signal.aborted ||
-      this.hooks.isCancelled() ||
-      (input.store.readMeta(input.hostId)?.contextStartSeq ?? 0) !== expectedContextStartSeq
-    if (isStale()) return
-    let updatedMeta = input.store.readMeta(input.hostId)
-    try {
-      const finalStats = await finalizeTurnCompression({ ...input, signal })
-      if (isStale()) return
-      updatedMeta = input.store.updateMeta(input.scope, input.now().toISOString(), cur => ({
-        ...cur,
-        compression: finalStats,
-      }))
-    } catch (error) {
-      if (isStale()) return
-      logger?.warn?.(
-        `hostAgent post-turn compression failed (${input.hostId}): ${error instanceof Error ? error.message : String(error)}`,
-      )
-    }
-    if (isStale() || updatedMeta === null) return
-    emit(input.hostId, input.scope, {
-      type: 'summary_updated',
-      summary: await buildSummary(updatedMeta, input.latestBoard),
-    })
-  }
 }

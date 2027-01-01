@@ -298,6 +298,10 @@ export const hostAgentCacheDiagnosticsSummarySchema = z
     shortIntervalStep1HitRatePct: z.number().int().min(0).max(100).optional(),
     /** 后台 Shadow Pre-Summary 原子切换累计命中次数。 */
     shadowSummaryHits: z.number().int().nonnegative().optional(),
+    /** 其中通过前缀边界对齐命中的 Shadow Pre-Summary 次数。 */
+    shadowSummaryAlignedHits: z.number().int().nonnegative().optional(),
+    /** 跨轮单调累计写入前确定性剪枝工具输出次数（不因压缩清理而归零）。 */
+    totalPrunedToolResults: z.number().int().nonnegative().optional(),
   })
   .strict()
 

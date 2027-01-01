@@ -8,6 +8,7 @@ import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { HierarchicalMemoryStore } from '../memory/index.js'
 import {
   deriveCalibrationModelKey,
+  recordHostShadowSummaryHit,
   resolveEffectiveTokenCalibrationFactor,
   summarizeHostCacheDiagnostics,
   updateHostCacheDiagnostics,
@@ -24,6 +25,7 @@ import {
 import {
   applyTokenCalibration,
   estimateJsonSchemaTokens,
+  estimateLlmMessageTokens,
   estimateTokens,
   estimateToolsTokens,
 } from './contextBudget.js'
@@ -31,13 +33,19 @@ import { buildPrunedLlmMessages } from './contextPruner.js'
 import { searchTranscriptFileSnippets } from './historyRecall.js'
 import { HostIdleCompressor } from './idleCompression.js'
 import { buildOpenAiPayload, deriveOpenAiPromptCacheKey } from './llmPayload.js'
+import { enforceLoopStepBudget } from './loopGuards.js'
 import { HostAgentManager } from './manager.js'
+import { HostPostTurnCompressionController } from './postTurnController.js'
 import {
+  DEFAULT_SHADOW_SUMMARY_MAX_AGE_MS,
   HostShadowSummaryController,
   computeShadowRangeFingerprint,
   findMatchingShadowSummary,
+  findReusableShadowSummary,
   pruneStaleShadowSummaries,
+  summarizeRangePreferShadow,
 } from './shadowSummary.js'
+import { extractCompactLiveBoardSnapshot } from './stateDelta.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore } from './store.js'
 import { useTempRoots } from './testFixtures.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
@@ -321,8 +329,8 @@ describe('Phase 2: Token calibration, TTL-Aware compression, Shadow Pre-Summary 
       expect(ran).toBe(true)
       expect(usedModels).toEqual([DREAM_ROUTE.model])
       expect(store.readCompressions(DEVICE_HOST_ID)).toHaveLength(1)
-      // 主模型 contextWindow=128k 决定软硬水位（48k/80k），不被 Dream 32k 窗口覆盖
-      expect(store.readMeta(DEVICE_HOST_ID)?.compression.hardBudgetTokens).toBe(80_000)
+      // 主模型 contextWindow=128k 决定软硬水位（57.6k/92.16k），不被 Dream 32k 窗口覆盖
+      expect(store.readMeta(DEVICE_HOST_ID)?.compression.hardBudgetTokens).toBe(92_160)
 
       // Dream 不可用时无缝回退主模型
       dreamAvailable = false
@@ -557,20 +565,28 @@ describe('Phase 2: Token calibration, TTL-Aware compression, Shadow Pre-Summary 
     expect(store.readShadowSummaries(DEVICE_HOST_ID)).toEqual([])
     expect(store.readCacheDiagnostics(DEVICE_HOST_ID)?.shadowSummaryHits).toBe(1)
 
-    // 过期与指纹不匹配条目自动作废
+    // 24h 有效期验证：3h48m 内仍有效命中，>24h 自动作废
+    expect(DEFAULT_SHADOW_SUMMARY_MAX_AGE_MS).toBe(24 * 60 * 60_000)
     const entries = store.readTranscriptRange(DEVICE_HOST_ID, 1, 8)
     const fp = computeShadowRangeFingerprint(entries, 1, 8)
     const staleList = [
-      { startSeq: 1, endSeq: 8, contextStartSeq: 0, summary: 'old', createdAt: '2026-12-31T00:00:00.000Z', source: 'llm' as const, fingerprint: fp },
+      { startSeq: 1, endSeq: 8, contextStartSeq: 0, summary: 'old', createdAt: '2026-12-30T00:00:00.000Z', source: 'llm' as const, fingerprint: fp },
     ]
     expect(
       findMatchingShadowSummary(staleList, {
-        startSeq: 1, endSeq: 8, contextStartSeq: 0, entries, nowMs: Date.parse('2026-12-31T02:00:00.000Z'),
+        startSeq: 1, endSeq: 8, contextStartSeq: 0, entries,
+        nowMs: Date.parse('2026-12-30T03:48:00.000Z'),
+      }),
+    ).toBeDefined()
+    expect(
+      findMatchingShadowSummary(staleList, {
+        startSeq: 1, endSeq: 8, contextStartSeq: 0, entries,
+        nowMs: Date.parse('2026-12-31T01:00:00.000Z'),
       }),
     ).toBeUndefined()
     expect(
       pruneStaleShadowSummaries(staleList, {
-        contextStartSeq: 0, existingSpans: [], nowMs: Date.parse('2026-12-31T02:00:00.000Z'),
+        contextStartSeq: 0, existingSpans: [], nowMs: Date.parse('2026-12-31T01:00:00.000Z'),
       }),
     ).toEqual([])
   })
@@ -637,5 +653,274 @@ describe('Phase 2: Token calibration, TTL-Aware compression, Shadow Pre-Summary 
     expect(out.isError).toBeUndefined()
     expect(out.text).toContain('ERR_SENTINEL_QUORUM')
     expect(readAllSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { name: 'exact match', targetEnd: 8, shadowEnd: 8, ageMs: 3 * 60 * 60_000 + 48 * 60_000, expectedKind: 'exact' as const, expectedEnd: 8 },
+    { name: 'aligned >=50% coverage commits strictly shadow.endSeq', targetEnd: 12, shadowEnd: 8, ageMs: 3 * 60 * 60_000 + 48 * 60_000, expectedKind: 'aligned' as const, expectedEnd: 8 },
+    { name: 'aligned <50% coverage rejected', targetEnd: 12, shadowEnd: 4, ageMs: 10 * 60_000, expectedKind: undefined, expectedEnd: undefined },
+    { name: 'expired >24h rejected', targetEnd: 8, shadowEnd: 8, ageMs: 25 * 60 * 60_000, expectedKind: undefined, expectedEnd: undefined },
+  ])('2A/2B Shadow prefix-align & 24h TTL: $name', async ({ targetEnd, shadowEnd, ageMs, expectedKind, expectedEnd }) => {
+    const entries = makeTurnEntries(6, 120) // seq 1..12
+    const createdMs = Date.parse('2026-12-31T01:00:00.000Z')
+    const nowMs = createdMs + ageMs
+    const shadow = {
+      startSeq: 1,
+      endSeq: shadowEnd,
+      contextStartSeq: 0,
+      summary: `Shadow [1..${shadowEnd}] 阶段结论`,
+      createdAt: new Date(createdMs).toISOString(),
+      source: 'llm' as const,
+      fingerprint: computeShadowRangeFingerprint(entries, 1, shadowEnd),
+    }
+    const found = findReusableShadowSummary([shadow], {
+      startSeq: 1, endSeq: targetEnd, contextStartSeq: 0, entries, nowMs, allowPrefixAlign: true,
+    })
+    expect(found?.matchKind).toBe(expectedKind)
+    expect(found?.entry.endSeq).toBe(expectedEnd)
+
+    if (expectedKind !== undefined) {
+      let llmCalls = 0
+      const res = await summarizeRangePreferShadow({
+        entries, startSeq: 1, endSeq: targetEnd, contextStartSeq: 0, existingShadows: [shadow],
+        nowIso: new Date(nowMs).toISOString(), nowMs, allowPrefixAlign: true, route: DREAM_ROUTE,
+        streamImpl: async () => { llmCalls += 1; return { text: 'unused', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } } },
+      })
+      expect(llmCalls).toBe(0)
+      expect(res.fromShadow).toBe(true)
+      expect(res.shadowMatchKind).toBe(expectedKind)
+      expect(res.span.endSeq).toBe(expectedEnd)
+    }
+  })
+
+  it('1A: pre-turn 0ms aligned Shadow switch warms compressed prefix; cold turn without Shadow preserves warm cache post-turn', async () => {
+    // 场景 ①：冷轮到达且存在前缀对齐 Shadow -> Step-1 前 0ms 原子落盘（0 摘要 LLM），直接以压缩前缀预热缓存
+    const root1 = makeRoot()
+    let clockMs = Date.parse('2026-12-31T05:00:00.000Z')
+    const seenStep1Msgs: LlmStreamRequest[] = []
+    let dreamCalls = 0
+    const route50k: ResolvedHostLlmRoute = { ...MAIN_ROUTE, contextWindow: 50_000 } // soft=22500, hard=36000, warmHighWater=30600
+    const emptySnapshot = extractCompactLiveBoardSnapshot({
+      scope: DEVICE_HOST_SCOPE, generatedAt: new Date(clockMs).toISOString(),
+      activeTasks: [], pendingDecisions: [], enabledCronsCount: 0,
+    })
+    const manager1 = new HostAgentManager({
+      brokerRoot: root1, getChat: () => null, listManagedProjects: () => [], listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: route50k }),
+      resolveDreamLlmRoute: () => ({ ok: true, route: DREAM_ROUTE }),
+      publishEvent: () => true, now: () => new Date(clockMs),
+      idleCompression: { enabled: false },
+      streamImpl: async (route, req) => {
+        if (route.model === DREAM_ROUTE.model) {
+          dreamCalls += 1
+          return { text: 'unused dream', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 10 } }
+        }
+        seenStep1Msgs.push(req)
+        return { text: '收到，继续处理。', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 500, cacheReadTokens: 12_000, outputTokens: 20 } }
+      },
+    })
+    try {
+      const meta = manager1.store.ensureMeta(DEVICE_HOST_SCOPE, new Date(clockMs).toISOString())
+      appendTurnEntries(manager1.store, meta, 6, 900) // seq 1..12 (~25k > soft=22.5k 且 < warmHighWater=30.6k)
+      const entries = manager1.store.readTranscriptRange(DEVICE_HOST_ID, 1, 8)
+      // 模拟热窗旧基线 WireTurn（seq 1..2）+ 后续增量 WireTurn（seq 7..8）以及 3h48m 前生成的 Shadow [1..6]（覆盖 [1..8] 的 75% >= 50%）
+      manager1.store.appendWireTurn(DEVICE_HOST_ID, {
+        turnSeq: 1, endSeq: 2, epoch: 1, at: new Date(clockMs - 4 * 3600_000).toISOString(), isBaseline: true,
+        messages: [{ role: 'user', content: 'old baseline ' + '历史上下文。'.repeat(120) }, { role: 'assistant', text: 'ok ' + '答复。'.repeat(120), toolCalls: [] }],
+        boardSnapshot: emptySnapshot,
+      })
+      manager1.store.appendWireTurn(DEVICE_HOST_ID, {
+        turnSeq: 7, endSeq: 8, epoch: 1, at: new Date(clockMs - 3 * 3600_000).toISOString(), isBaseline: false,
+        messages: [{ role: 'user', content: 'delta turn ' + '增量上下文。'.repeat(120) }, { role: 'assistant', text: 'ok ' + '增量答复。'.repeat(120), toolCalls: [] }],
+        boardSnapshot: emptySnapshot,
+      })
+      manager1.store.writeShadowSummaries(DEVICE_HOST_ID, [{
+        startSeq: 1, endSeq: 6, contextStartSeq: 0,
+        summary: 'PRE_TURN_ALIGNED_SHADOW_SUMMARY',
+        createdAt: new Date(clockMs - (3 * 3600_000 + 48 * 60_000)).toISOString(),
+        source: 'llm',
+        fingerprint: computeShadowRangeFingerprint(entries, 1, 6),
+      }])
+      // 上次 LLM 调用在 10min 前 -> 冷轮
+      manager1.store.recordCacheUsage(DEVICE_HOST_ID, {
+        inputTokens: 500, cacheReadTokens: 12_000, routeProtocol: 'anthropic-messages',
+        at: new Date(clockMs - 10 * 60_000).toISOString(),
+      })
+
+      const turnRes = await manager1.sendUserMessageAndWait(DEVICE_HOST_SCOPE, '冷轮回来继续推进')
+      expect(turnRes.ok).toBe(true)
+      expect(dreamCalls).toBe(0)
+      expect(JSON.stringify(seenStep1Msgs[0]?.messages)).toContain('PRE_TURN_ALIGNED_SHADOW_SUMMARY')
+      expect(manager1.store.readCompressions(DEVICE_HOST_ID)).toEqual([
+        expect.objectContaining({ startSeq: 1, endSeq: 6, summary: 'PRE_TURN_ALIGNED_SHADOW_SUMMARY' }),
+      ])
+      // 旧基线（seq 1..2）被压缩移出而 seq 7..8 保留无基线 -> 本轮自动补齐新 isBaseline 且 epoch 递增至 2
+      const latestWire = manager1.store.readWireJournal(DEVICE_HOST_ID).at(-1)
+      expect(latestWire?.isBaseline).toBe(true)
+      expect(latestWire?.epoch).toBe(2)
+      const diag = manager1.store.readCacheDiagnostics(DEVICE_HOST_ID)
+      expect(diag?.shadowSummaryHits).toBe(1)
+      expect(diag?.shadowSummaryAlignedHits).toBe(1)
+    } finally {
+      manager1.stop()
+    }
+
+    // 场景 ②：冷轮无就绪 Shadow 且轮后 < warmHighWaterTokens -> 轮后不立即压缩，保住热缓存并转后台 Shadow
+    const root2 = makeRoot()
+    let clock2 = Date.parse('2026-12-31T06:00:00.000Z')
+    const mainReqs: LlmStreamRequest[] = []
+    let shadowGenCalls = 0
+    const manager2 = new HostAgentManager({
+      brokerRoot: root2, getChat: () => null, listManagedProjects: () => [], listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: route50k }),
+      resolveDreamLlmRoute: () => ({ ok: true, route: DREAM_ROUTE }),
+      publishEvent: () => true, now: () => new Date(clock2),
+      idleCompression: { enabled: false },
+      streamImpl: async (route, req) => {
+        if (route.model === DREAM_ROUTE.model) {
+          shadowGenCalls += 1
+          return { text: '后台预生成 Shadow 摘要：已完成前序多轮技术排查、状态梳理与阶段结论沉淀。', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 80, outputTokens: 20 } }
+        }
+        mainReqs.push(req)
+        return { text: '冷轮回答完毕。', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 600, cacheReadTokens: 28_000, outputTokens: 25 } }
+      },
+    })
+    try {
+      const meta = manager2.store.ensureMeta(DEVICE_HOST_SCOPE, new Date(clock2).toISOString())
+      appendTurnEntries(manager2.store, meta, 6, 850) // ~25k tokens：> soft(22.5k) 且 < warmHighWater(30.6k)
+      manager2.store.recordCacheUsage(DEVICE_HOST_ID, {
+        inputTokens: 500, cacheReadTokens: 25_000, routeProtocol: 'anthropic-messages',
+        at: new Date(clock2 - 10 * 60_000).toISOString(),
+      })
+
+      const res1 = await manager2.sendUserMessageAndWait(DEVICE_HOST_SCOPE, '冷轮首问')
+      expect(res1.ok).toBe(true)
+      // 轮后基于刷新后的 postDiagnostics 判定已进入热窗且 < warmHighWater -> 不改写 compressions.json，转后台 Shadow
+      expect(manager2.store.readCompressions(DEVICE_HOST_ID)).toEqual([])
+      await new Promise(r => setTimeout(r, 40))
+      expect(shadowGenCalls).toBe(1)
+      expect(manager2.store.readShadowSummaries(DEVICE_HOST_ID)).toHaveLength(1)
+
+      // 30s 后紧邻追问：前缀未被轮后压缩破坏，完整保持 append-only 热前缀
+      clock2 += 30_000
+      const res2 = await manager2.sendUserMessageAndWait(DEVICE_HOST_SCOPE, '紧邻追问')
+      expect(res2.ok).toBe(true)
+      expect(manager2.store.readCompressions(DEVICE_HOST_ID)).toEqual([])
+      const firstPrefix = JSON.stringify(mainReqs[0]!.messages.slice(0, -1))
+      const secondPrefix = JSON.stringify(mainReqs[1]!.messages.slice(0, mainReqs[0]!.messages.length - 1))
+      expect(secondPrefix).toBe(firstPrefix)
+    } finally {
+      manager2.stop()
+    }
+  })
+
+  it('1B: aligns enforceLoopStepBudget with tokenCalibrationFactor and handles hard_budget bounded wait & timeout safety', async () => {
+    // 1. enforceLoopStepBudget 接入 tokenCalibrationFactor=1.25 后，校准后总估算严格 <= hardBudgetTokens
+    const factor = 1.25
+    const fixedTokens = applyTokenCalibration(200, factor)
+    const working: LlmStreamRequest['messages'][number][] = [
+      { role: 'user', content: '请检查日志' },
+      { role: 'assistant', text: '', toolCalls: [{ callId: 'c1', name: 'read_log', input: {}, rawInputJson: '{}' }] },
+      { role: 'user_tool_results', results: [{ callId: 'c1', name: 'read_log', content: '详细中文排查日志记录。'.repeat(120) }] },
+    ]
+    const newMsgs = working.slice(1)
+    enforceLoopStepBudget(working, fixedTokens, 1_500, 0, newMsgs, factor)
+    const calibratedTotal =
+      fixedTokens + working.reduce((s, m) => s + applyTokenCalibration(estimateLlmMessageTokens(m), factor), 0)
+    expect(calibratedTotal).toBeLessThanOrEqual(1_500)
+
+    // 2. HostPostTurnCompressionController: hard_budget 不被 cancelIfNormal 误杀，新轮次有界等待完成后落盘；超时立即取消且禁延迟写盘
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-31T01:00:00.000Z')
+    appendTurnEntries(store, meta, 6, 120)
+    let releaseSummary!: () => void
+    const summaryGate = new Promise<void>(r => { releaseSummary = r })
+    let busy = false
+    const ctrl = new HostPostTurnCompressionController({
+      isCancelled: priority => priority !== 'hard_budget' && busy,
+    })
+    const makeTask = (priority: 'normal' | 'hard_budget', gate: Promise<void>) => ({
+      priority,
+      expectedContextStartSeq: 0,
+      emit: () => undefined,
+      buildSummary: async () => ({}) as never,
+      input: {
+        hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, store, memoryStore: new HierarchicalMemoryStore(root),
+        now: () => new Date('2026-12-31T01:10:00.000Z'), listManagedProjects: () => [],
+        latestBoard: { scope: DEVICE_HOST_SCOPE, generatedAt: '2026-12-31T01:10:00.000Z', activeTasks: [], pendingDecisions: [], enabledCronsCount: 0 },
+        route: MAIN_ROUTE, summaryRoute: DREAM_ROUTE,
+        pruned: { messages: [], stats: meta.compression, shouldAutoCompress: true, suggestedCompressRange: { startSeq: 1, endSeq: 8 } },
+        exposedToolSchemas: [], softBudgetTokens: 64_000, hardBudgetTokens: 100_000,
+        priorMemory: '', loopToolCalls: [], aborted: false,
+        streamImpl: async () => {
+          await gate
+          return { text: 'HARD_BUDGET_SUMMARY_COMMITTED', toolCalls: [], stopReason: 'end_turn' as const, usage: { inputTokens: 60, outputTokens: 20 } }
+        },
+      },
+    })
+
+    // 2a. hard_budget 在新消息进入（busy=true + cancelIfNormal）后仍继续，且 waitForPriorityOrCancel 等待完成落盘
+    ctrl.schedule(makeTask('hard_budget', summaryGate))
+    busy = true
+    ctrl.cancelIfNormal()
+    expect(ctrl.isRunning()).toBe(true)
+    setTimeout(() => releaseSummary(), 15)
+    await ctrl.waitForPriorityOrCancel(2_000)
+    expect(store.readCompressions(DEVICE_HOST_ID)[0]?.summary).toBe('HARD_BUDGET_SUMMARY_COMMITTED')
+
+    // 2b. 超时后立即 cancel 并唤醒，即使慢摘要后续返回也绝不延迟写盘
+    store.writeCompressions(DEVICE_HOST_ID, [])
+    let releaseSlow!: () => void
+    const slowGate = new Promise<void>(r => { releaseSlow = r })
+    ctrl.schedule(makeTask('hard_budget', slowGate))
+    const t0 = Date.now()
+    await ctrl.waitForPriorityOrCancel(30)
+    expect(Date.now() - t0).toBeLessThan(400)
+    releaseSlow()
+    await ctrl.waitForIdle()
+    expect(store.readCompressions(DEVICE_HOST_ID)).toEqual([])
+  })
+
+  it('monotonically preserves totalPrunedToolResults and shadowSummaryAlignedHits across cache diagnostics & compression pruning', () => {
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const now1 = '2026-12-31T08:00:00.000Z'
+    const now2 = '2026-12-31T08:01:00.000Z'
+    // 1. promptTokens > 0 与 promptTokens <= 0 双分支均单调累计且保留 shadowSummaryAlignedHits
+    store.recordShadowSummaryHit(DEVICE_HOST_ID, now1, 2, 1)
+    let diag = store.recordCacheUsage(DEVICE_HOST_ID, {
+      inputTokens: 1_000, cacheReadTokens: 9_000, routeProtocol: 'anthropic-messages',
+      at: now1, prunedToolResults: 3,
+    })
+    expect(diag.totalPrunedToolResults).toBe(3)
+    expect(diag.shadowSummaryHits).toBe(2)
+    expect(diag.shadowSummaryAlignedHits).toBe(1)
+
+    diag = updateHostCacheDiagnostics(diag, { inputTokens: 0, cacheReadTokens: 0, at: now2, prunedToolResults: 2 })
+    expect(diag.totalPrunedToolResults).toBe(5)
+    expect(diag.shadowSummaryAlignedHits).toBe(1)
+
+    diag = recordHostShadowSummaryHit(diag, now2, 1, 1)
+    const summary = summarizeHostCacheDiagnostics(diag)
+    expect(summary?.totalPrunedToolResults).toBe(5)
+    expect(summary?.shadowSummaryHits).toBe(3)
+    expect(summary?.shadowSummaryAlignedHits).toBe(2)
+
+    // 2. Shadow schedule 防抖：已有覆盖 >=50% 且尾漂移 <6 条时跳过重复 LLM 生成
+    const meta = store.ensureMeta(DEVICE_HOST_SCOPE, now1)
+    appendTurnEntries(store, meta, 6, 100) // seq 1..12
+    const entries = store.readTranscriptRange(DEVICE_HOST_ID, 1, 10)
+    store.writeShadowSummaries(DEVICE_HOST_ID, [{
+      startSeq: 1, endSeq: 8, contextStartSeq: 0, summary: 'existing shadow',
+      createdAt: now1, source: 'llm', fingerprint: computeShadowRangeFingerprint(entries, 1, 8),
+    }])
+    const shadowCtrl = new HostShadowSummaryController({ isCancelled: () => false })
+    const scheduled = shadowCtrl.schedule({
+      hostId: DEVICE_HOST_ID, startSeq: 1, endSeq: 10, expectedContextStartSeq: 0,
+      route: DREAM_ROUTE, store, now: () => new Date(now2),
+      streamImpl: async () => { throw new Error('should be debounced') },
+    })
+    expect(scheduled).toBe(false)
   })
 })

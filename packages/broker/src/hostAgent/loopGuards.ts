@@ -1,7 +1,8 @@
 import type { HostAgentStopKind, HostAgentUsage, ModelProtocol } from '@starhive/protocol'
 
 import type { Logger } from '../log.js'
-import { clampTextToTokenBudget, estimateLlmMessageTokens, estimateTokens } from './contextBudget.js'
+import { applyTokenCalibration, clampTextToTokenBudget, estimateLlmMessageTokens, estimateTokens } from './contextBudget.js'
+import { clampTokenCalibrationFactor } from './storeHelpers.js'
 import { computeEffectiveTokens } from './loopBudget.js'
 import {
   buildSameToolSoftReminder,
@@ -95,12 +96,15 @@ export function normalizeToolName(raw: string): string {
   return trimmed.slice(0, MAX_TOOL_NAME_CHARS)
 }
 
-function totalWorkingTokens(fixedTokens: number, messages: readonly LlmMessage[]): number {
+function totalWorkingTokens(fixedTokens: number, messages: readonly LlmMessage[], calFactor?: number): number {
   let total = fixedTokens
-  for (const msg of messages) {
-    total += estimateLlmMessageTokens(msg)
-  }
+  for (const msg of messages) total += applyTokenCalibration(estimateLlmMessageTokens(msg), calFactor)
   return total
+}
+
+function unscaleBudgetForRawTruncation(calibratedAvail: number, factor?: number): number {
+  const clamped = factor !== undefined && Number.isFinite(factor) ? clampTokenCalibrationFactor(factor) : 1
+  return clamped > 1 ? Math.max(128, Math.floor(calibratedAvail / clamped)) : calibratedAvail
 }
 
 function truncateToolResultBlocksToBudget(
@@ -133,9 +137,10 @@ export function enforceLoopStepBudget(
   hardBudgetTokens: number,
   protectedTailIdx: number,
   newMessages?: LlmMessage[],
+  tokenCalibrationFactor?: number,
 ): number {
   let tailIdx = protectedTailIdx
-  if (totalWorkingTokens(fixedTokens, workingMessages) <= hardBudgetTokens) {
+  if (totalWorkingTokens(fixedTokens, workingMessages, tokenCalibrationFactor) <= hardBudgetTokens) {
     return tailIdx
   }
 
@@ -167,13 +172,11 @@ export function enforceLoopStepBudget(
   if (uncachedToolIdx >= 0) {
     const latest = workingMessages[uncachedToolIdx]!
     if (latest.role === 'user_tool_results' && latest.results.length > 0) {
-      const otherTokens = totalWorkingTokens(fixedTokens, workingMessages) - estimateLlmMessageTokens(latest)
-      const truncated = truncateToolResultBlocksToBudget(latest.results, Math.max(256, hardBudgetTokens - otherTokens))
+      const otherTokens = totalWorkingTokens(fixedTokens, workingMessages, tokenCalibrationFactor) - applyTokenCalibration(estimateLlmMessageTokens(latest), tokenCalibrationFactor)
+      const truncated = truncateToolResultBlocksToBudget(latest.results, unscaleBudgetForRawTruncation(Math.max(256, hardBudgetTokens - otherTokens), tokenCalibrationFactor))
       if (truncated.changed) {
         replaceAt(uncachedToolIdx, { role: 'user_tool_results', results: truncated.results })
-        if (totalWorkingTokens(fixedTokens, workingMessages) <= hardBudgetTokens) {
-          return tailIdx
-        }
+        if (totalWorkingTokens(fixedTokens, workingMessages, tokenCalibrationFactor) <= hardBudgetTokens) return tailIdx
       }
     }
   }
@@ -193,13 +196,13 @@ export function enforceLoopStepBudget(
     })
     if (changed) {
       replaceAt(i, { role: 'user_tool_results', results: compacted })
-      if (totalWorkingTokens(fixedTokens, workingMessages) <= hardBudgetTokens) {
+      if (totalWorkingTokens(fixedTokens, workingMessages, tokenCalibrationFactor) <= hardBudgetTokens) {
         return tailIdx
       }
     }
   }
 
-  while (tailIdx > 0 && totalWorkingTokens(fixedTokens, workingMessages) > hardBudgetTokens) {
+  while (tailIdx > 0 && totalWorkingTokens(fixedTokens, workingMessages, tokenCalibrationFactor) > hardBudgetTokens) {
     workingMessages.shift()
     tailIdx -= 1
     while (tailIdx > 0 && workingMessages[0]?.role !== 'user') {
@@ -208,18 +211,16 @@ export function enforceLoopStepBudget(
     }
   }
 
-  if (totalWorkingTokens(fixedTokens, workingMessages) <= hardBudgetTokens) {
+  if (totalWorkingTokens(fixedTokens, workingMessages, tokenCalibrationFactor) <= hardBudgetTokens) {
     return tailIdx
   }
 
   for (let i = workingMessages.length - 1; i > tailIdx; i -= 1) {
     const msg = workingMessages[i]!
     if (msg.role === 'user_tool_results' && msg.results.length > 0) {
-      const otherTokens = totalWorkingTokens(fixedTokens, workingMessages) - estimateLlmMessageTokens(msg)
-      const truncated = truncateToolResultBlocksToBudget(msg.results, Math.max(128, hardBudgetTokens - otherTokens))
-      if (truncated.changed) {
-        replaceAt(i, { role: 'user_tool_results', results: truncated.results })
-      }
+      const otherTokens = totalWorkingTokens(fixedTokens, workingMessages, tokenCalibrationFactor) - applyTokenCalibration(estimateLlmMessageTokens(msg), tokenCalibrationFactor)
+      const truncated = truncateToolResultBlocksToBudget(msg.results, unscaleBudgetForRawTruncation(Math.max(128, hardBudgetTokens - otherTokens), tokenCalibrationFactor))
+      if (truncated.changed) replaceAt(i, { role: 'user_tool_results', results: truncated.results })
       break
     }
   }

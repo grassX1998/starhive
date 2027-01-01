@@ -441,14 +441,18 @@ export class HostIdleCompressor {
       const nowMs = this.deps.now().getTime()
       const existingShadows = this.deps.store.readShadowSummaries(DEVICE_HOST_ID)
       let shadowHits = 0
+      let alignedHits = 0
       for (const range of selection.ranges) {
         if (this.isInterrupted(abortCtrl.signal)) return false
         const res = await summarizeRangePreferShadow({
           entries, startSeq: range.startSeq, endSeq: range.endSeq, contextStartSeq,
-          existingShadows, nowIso, nowMs, ...llmCommon,
+          existingShadows, nowIso, nowMs, allowPrefixAlign: true, ...llmCommon,
         })
         if (this.isInterrupted(abortCtrl.signal)) return false
-        if (res.fromShadow) shadowHits += 1
+        if (res.fromShadow) {
+          shadowHits += 1
+          if (res.shadowMatchKind === 'aligned') alignedHits += 1
+        }
         generated.push(res.span)
       }
 
@@ -501,8 +505,12 @@ export class HostIdleCompressor {
           pruneStaleShadowSummaries(existingShadows, { contextStartSeq, existingSpans: merged, nowMs }),
         )
         if (shadowHits > 0) {
-          this.deps.store.recordShadowSummaryHit(DEVICE_HOST_ID, nowIso, shadowHits)
-          this.logger.info('hostAgent.shadow_summary_applied', { phase: 'idle', shadowHits })
+          this.deps.store.recordShadowSummaryHit(DEVICE_HOST_ID, nowIso, shadowHits, alignedHits)
+          this.logger.info('hostAgent.shadow_summary_applied', {
+            phase: 'idle',
+            shadowHits,
+            ...(alignedHits > 0 ? { alignedHits } : {}),
+          })
         }
       }
       this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)

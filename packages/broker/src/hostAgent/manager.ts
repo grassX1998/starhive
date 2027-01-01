@@ -39,7 +39,7 @@ import { matchSafeBotUiWorkspacePath } from './botUiWorkspaceAuth.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'; import { createHostBotUiBridge } from './toolsBotUi.js'; import { createHostIdeasBridge } from './toolsIdeas.js'
 import type { HostBotCollaborationBridge } from './toolsShared.js'
 import { FailedHostTurnStore, HostTurnRetryCancels, effectiveModelChanged, requireRetryableFailedTurn } from './turnRetry.js'
-import { HostPostTurnCompressionController, type PostTurnCompressionTask } from './turnCompression.js'
+import { DEFAULT_HARD_BUDGET_WAIT_MS, HostPostTurnCompressionController, type PostTurnCompressionTask } from './postTurnController.js'
 import { HostShadowSummaryController, type ShadowPreSummaryTask } from './shadowSummary.js'
 import { ToolContractRouteHealthTracker } from './toolContractHealth.js'
 import { executeHostTurn, type ExecuteHostTurnDeps } from './turnRunner.js'
@@ -197,7 +197,7 @@ export class HostAgentManager {
       onFinalizeStop: () => { this.activeAborts.clear(); this.pendingSeqs.clear(); this.queues.clearAll(); this.chatSummaryTracker.clear() },
     })
     this.checkpoints = this.lifecycle.checkpoints
-    this.postTurnCompression = new HostPostTurnCompressionController({ isCancelled: () => this.stopped || this.lifecycle.draining || this.isHostBusy(), onSettled: () => { if (!this.stopped && !this.lifecycle.draining && !this.isHostBusy()) this.idleCompressor.schedule() } })
+    this.postTurnCompression = new HostPostTurnCompressionController({ isCancelled: priority => this.stopped || this.lifecycle.draining || (priority !== 'hard_budget' && this.isHostBusy()), onSettled: () => { if (!this.stopped && !this.lifecycle.draining && !this.isHostBusy()) this.idleCompressor.schedule() } })
     this.shadowSummary = new HostShadowSummaryController({ isCancelled: () => this.stopped || this.lifecycle.draining })
     this.idleCompressor = new HostIdleCompressor({ ...this.helperDeps(), brokerRoot: options.brokerRoot, ...(options.resolveDreamLlmRoute !== undefined ? { resolveDreamLlmRoute: options.resolveDreamLlmRoute } : {}), ...(options.onBotMemoryMutated !== undefined ? { onBotMemoryMutated: options.onBotMemoryMutated } : {}), ...(options.getTelemetryRoutingContext !== undefined ? { getTelemetryRoutingContext: options.getTelemetryRoutingContext } : {}), isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isBusy: () => this.isHostBusy() || this.postTurnCompression.isRunning(), logger: this.logger }, options.idleCompression)
     this.taskRecycler = new TaskAutoRecycler({ ...this.helperDeps(), brokerRoot: options.brokerRoot, isManagedProject: p => this.isManagedTaskProject(p), ...(botOwnership !== undefined ? { isOwnedTask: meta => matchesAutoRecycleOwner(meta, botOwnership) } : {}), ...(options.isIgnoredChat ? { isIgnoredChat: options.isIgnoredChat } : {}), hasActiveTriggers: cid => triggersRef?.store.listAll().some(t => isActiveTriggerStatus(t.status) && triggerInvolvesChatId(t, cid)) ?? false, isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isTaskActivelyRunning: cid => this.taskBridge.isTaskActivelyRunning(cid), archiveTask: (cid, sc, f, o) => this.taskBridge.archiveTask(cid, sc, f, o), buildStateBoard: sc => this.remote.buildEnrichedBoard(sc), onScheduleChanged: cid => { this.taskBridge.invalidateStateBoardCache(); this.options.getChat()?.invalidateChatSummary?.(cid); this.broadcastDeviceState() }, onAutoArchived: () => this.idleCompressor.notifySilentDreamActivity('auto_archive'), logger: this.logger }, { ...(options.cronAutoRecycleGraceMs !== undefined ? { idleGraceMs: options.cronAutoRecycleGraceMs } : {}), ...(options.taskAutoRecycleStageDoneGraceMs !== undefined ? { stageDoneGraceMs: options.taskAutoRecycleStageDoneGraceMs } : {}) })
@@ -225,6 +225,7 @@ export class HostAgentManager {
   onAgentConfigApplied(): void { this.lifecycle.onAgentConfigApplied() }
   recoverPending(): Promise<number> { return this.lifecycle.recoverPending() }
   private cancelBackgroundCompression(): void { this.idleCompressor.cancel(); this.postTurnCompression.cancel(); this.shadowSummary.cancel() }
+  private cancelBackgroundForNewTurn(): void { this.idleCompressor.cancel(); this.postTurnCompression.cancelIfNormal() }
   beginDrain(reason: 'broker_updating' | 'broker_restarting' = 'broker_restarting'): void { this.cancelBackgroundCompression(); this.taskRecycler.stop(); this.lifecycle.beginDrain(reason) }
   drainAndStop(opts: HostAgentDrainOptions): Promise<void> { this.stateBroadcaster.stop(); this.idleCompressor.stop(); this.postTurnCompression.cancel(); this.shadowSummary.cancel(); this.taskRecycler.stop(); cancelDeviceWorkspaceWarmup(this.options.brokerRoot); return Promise.all([this.lifecycle.drainAndStop(opts), this.postTurnCompression.waitForIdle(), this.shadowSummary.waitForIdle(), waitForDeviceWorkspaceWarmup(this.options.brokerRoot)]).then(() => undefined) }
   invalidateStateBoardCache(): void { this.taskBridge.invalidateStateBoardCache() }; notifyBoardMutated(): void { if (this.stopped) return; this.taskBridge.invalidateStateBoardCache(); void this.broadcastDeviceState().catch(() => undefined) }
@@ -304,7 +305,7 @@ export class HostAgentManager {
   sendUserMessage(scopeInput: HostAgentScope, text: string, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext, opts?: { isRemoteDelegatedTurn?: boolean; delegationContext?: DelegatedTurnContext; onCompleted?: (res: { ok: boolean; text: string; createdTasks?: DelegatedCreatedTask[] }) => void }): Promise<HostAgentSendResponse> {
     return this.trackInflightSend(async () => {
       if (this.stopped) throw new Error('HostAgentManager 已停止')
-      this.cancelBackgroundCompression()
+      this.cancelBackgroundForNewTurn()
       const { seq, validated } = await this.enqueueUserEntry(scopeInput, text, attachments, replyTo, true)
       if (this.lifecycle.draining) {
         this.pendingSeqs.remove(DEVICE_HOST_ID, seq)
@@ -320,7 +321,7 @@ export class HostAgentManager {
   async sendUserMessageAndWait(scopeInput: HostAgentScope, text: string, parentSignal?: AbortSignal, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext, opts?: { isRemoteDelegatedTurn?: boolean; delegationContext?: DelegatedTurnContext }): Promise<{ ok: boolean; text: string; createdTasks?: DelegatedCreatedTask[] }> {
     if (this.stopped) return { ok: false, text: 'HostAgentManager 已停止' }
     if (parentSignal?.aborted) return { ok: false, text: '（已中止）' }
-    this.cancelBackgroundCompression()
+    this.cancelBackgroundForNewTurn()
     const prepared = await this.trackInflightSend(async () => (this.stopped ? null : this.enqueueUserEntry(scopeInput, text, attachments, replyTo, false)))
     if (prepared === null || this.stopped) return { ok: false, text: 'HostAgentManager 已停止' }
     const { seq, validated } = prepared
@@ -343,7 +344,7 @@ export class HostAgentManager {
     return this.trackInflightSend(async () => {
       if (this.stopped) throw new Error('HostAgentManager 已停止')
       this.assertManagedScope(scopeInput)
-      this.cancelBackgroundCompression()
+      this.cancelBackgroundForNewTurn()
       const validated = await validateHostAttachments(input.attachments)
       if (this.stopped) throw new Error('HostAgentManager 已停止')
       return this.queues.submit(DEVICE_HOST_SCOPE, { ...input, ...(validated !== undefined ? { attachments: validated } : {}) })
@@ -527,7 +528,7 @@ export class HostAgentManager {
   }
   private async executeRunTurn(input: { origin: HostTurnOrigin; payloadText: string; currentSeq: number; excludeFailedSeqs?: readonly number[]; parentSignal?: AbortSignal; attachments?: readonly ChatAttachment[]; replyTo?: HostAgentReplyContext; triggerEvents?: readonly HostControlEvent[]; resumeFrom?: HostTurnCheckpoint; isRemoteDelegatedTurn?: boolean; delegationContext?: DelegatedTurnContext }, onSettled: () => void): Promise<{ ok: boolean; text: string; createdTasks?: DelegatedCreatedTask[] }> {
     const turnGen = this.abortGeneration; let aborted = false; let ok = false; let deferredCompression: PostTurnCompressionTask | undefined; let shadowTask: ShadowPreSummaryTask | undefined
-    this.cancelBackgroundCompression()
+    this.cancelBackgroundForNewTurn()
     if (input.resumeFrom === undefined && input.parentSignal === undefined) {
       this.lifecycle.trackQueued({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: input.origin, currentSeq: input.currentSeq, payloadText: input.payloadText, ...(input.attachments && input.attachments.length > 0 ? { attachments: [...input.attachments] } : {}), enqueuedAt: this.now().toISOString() })
     }
@@ -535,6 +536,7 @@ export class HostAgentManager {
     try {
       const res = await this.turnLocks.run(DEVICE_HOST_ID, async () => {
         this.lifecycle.untrackQueued(DEVICE_HOST_ID, input.currentSeq)
+        if (this.postTurnCompression.isRunning()) await this.postTurnCompression.waitForPriorityOrCancel(DEFAULT_HARD_BUDGET_WAIT_MS, input.parentSignal)
         if (this.stopped || this.abortGeneration !== turnGen || input.parentSignal?.aborted) {
           aborted = true
           return { ok: false, text: '（已中止）', aborted: true }
@@ -595,7 +597,8 @@ export class HostAgentManager {
         try {
           const out = await turnPromise
           if (out.aborted === true) aborted = true
-          deferredCompression = out.postTurnCompression
+          if (out.aborted !== true && this.abortGeneration === turnGen && out.postTurnCompression?.priority === 'hard_budget') this.postTurnCompression.schedule(out.postTurnCompression)
+          else deferredCompression = out.postTurnCompression
           shadowTask = out.shadowPreSummary
           return out
         } finally {

@@ -544,7 +544,7 @@ describe('HostAgentTaskConfirmation recommendedAction & taint Fail-Closed', () =
           protocol: 'anthropic-messages',
           endpointUrl: 'http://127.0.0.1:1/v1/messages',
           apiKey: 'test',
-          contextWindow: 12_000,
+          contextWindow: 36_000,
         },
       }),
       publishEvent: () => true,
@@ -572,8 +572,8 @@ describe('HostAgentTaskConfirmation recommendedAction & taint Fail-Closed', () =
         manager.store.appendTranscriptEntry(
           meta,
           i % 2 === 0
-            ? { at: '2026-12-31T08:00:00.000Z', kind: 'user', text: `历史消息 ${i}：${'x'.repeat(1_200)}` }
-            : { at: '2026-12-31T08:00:00.000Z', kind: 'assistant', text: `历史消息 ${i}：${'x'.repeat(1_200)}`, origin: 'user' },
+            ? { at: '2026-12-31T08:00:00.000Z', kind: 'user', text: `历史消息 ${i}：${'x'.repeat(2_400)}` }
+            : { at: '2026-12-31T08:00:00.000Z', kind: 'assistant', text: `历史消息 ${i}：${'x'.repeat(2_400)}`, origin: 'user' },
         )
       }
 
