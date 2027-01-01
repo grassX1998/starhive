@@ -13,6 +13,7 @@ import type { ConnectionPhase } from '../copy'
 import { Icon, type IconName } from '../icons'
 import { isMac } from '../hooks/useHotkeys'
 import type { PrefsPane } from '../state/appState'
+import { resolveWorkspacePermissions } from '../state/workspacePermissions'
 import { IconButton } from '../ui'
 import { Modal } from './Modal'
 import { SettingsAccountPane } from './settings/SettingsAccountPane'
@@ -103,8 +104,12 @@ function KeysPane(): ReactNode {
 }
 
 export function SettingsWindow(props: SettingsWindowProps): ReactNode {
-  const hasWorkspace = props.gatewayInfo?.workspace !== undefined
-  const workspaceCanWrite = props.canWrite && (props.gatewayInfo?.workspace?.canWrite ?? true)
+  const workspacePerms = resolveWorkspacePermissions({
+    connectionCanWrite: props.canWrite,
+    gatewayWorkspace: props.gatewayInfo?.workspace,
+  })
+  const hasWorkspace = workspacePerms.hasWorkspace
+  const workspaceCanWrite = workspacePerms.canWriteWorkspace
   const navItems: Array<{ pane: PrefsPane; label: string; icon: IconName }> = hasWorkspace
     ? [
         { pane: 'general', label: '通用', icon: 'gear' },

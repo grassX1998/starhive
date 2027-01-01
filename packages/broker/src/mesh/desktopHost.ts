@@ -198,6 +198,15 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
       deviceId: string,
       body: { engines: Parameters<MeshUiHub['enginesStatus']>[1] },
     ) => uiHub.enginesStatus(deviceId, body.engines),
+    onAgentConfigApplied: (
+      deviceId: string,
+      body: import('@starhive/protocol').BrokerEvtBody<'agentConfig.applied'>,
+    ) =>
+      uiHub.agentConfigDeviceStatus(
+        body.ok
+          ? { deviceId, appliedRev: body.rev }
+          : { deviceId, pendingRev: body.rev, error: body.error },
+      ),
     onProjectsChanged: (
       deviceId: string,
       body: { projects: readonly { path: string; addedAt: string }[] },

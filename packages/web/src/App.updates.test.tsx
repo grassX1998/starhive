@@ -122,6 +122,44 @@ describe('设备更新', () => {
     )
   })
 
+  it('设置里缺 workspace 上下文时按 fail-closed 禁用发布源与更新写操作', async () => {
+    const devA = makeDevice({
+      deviceId: 'd-1',
+      hostname: 'alpha',
+      version: '0.1.1',
+      updateAvailable: { version: '0.1.2' },
+    })
+    const api = createFakeApi({
+      devices: [devA],
+      gatewayWorkspace: null,
+      githubReleases: {
+        source: {
+          enabled: true,
+          repo: 'grassX1998/starhive',
+          apiBaseUrl: 'https://api.github.com',
+          pollIntervalMs: 900_000,
+          includePrerelease: false,
+          hasToken: false,
+        },
+        syncing: false,
+        releases: [],
+        autoUpdate: { devices: { 'd-1': false } },
+      },
+    })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [devA])
+
+    const dialog = await openUpdatesPane()
+    expect(await within(dialog).findByText(/GitHub 发布源 · grassX1998\/starhive/)).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: '检查更新' })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: '配置' })).toBeDisabled()
+    expect(within(dialog).getByRole('checkbox', { name: 'alpha 自动更新' })).toBeDisabled()
+    const deviceRow = within(dialog).getByText(/alpha · 0\.1\.1/).closest('.gi')
+    expect(deviceRow).not.toBeNull()
+    expect(within(deviceRow as HTMLElement).getByRole('button', { name: '更新' })).toBeDisabled()
+  })
+
   it('隐藏已退役的中心 Gateway 更新项与手动制品上传区域，仅保留 GitHub Releases 直连与设备节点更新', async () => {
     const api = createFakeApi({ devices: [makeDevice()] })
     const { sockets } = renderApp(api)
@@ -292,7 +330,8 @@ describe('设备更新', () => {
     expect(await within(dialog).findByText(/GitHub 发布源 · grassX1998\/starhive/)).toBeInTheDocument()
     expect(within(dialog).getByText('支持 GitHub Release 自动同步')).toBeInTheDocument()
 
-    // 独立切换各设备自动更新开关
+    // 仅展示工作区内设备独立自动更新开关，不含已退役的中心 Gateway 自动更新开关
+    expect(within(dialog).queryByRole('checkbox', { name: 'starhive 服务自动更新' })).not.toBeInTheDocument()
     const alphaToggle = within(dialog).getByRole('checkbox', { name: 'alpha 自动更新' })
     const betaToggle = within(dialog).getByRole('checkbox', { name: 'beta 自动更新' })
     expect(alphaToggle).not.toBeChecked()

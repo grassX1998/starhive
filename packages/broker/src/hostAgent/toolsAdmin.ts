@@ -217,8 +217,9 @@ export function buildAdminControlTools(
           }
         }
 
+        const upsertId = asString(input.id) ?? asString(input.sourceId)
         const payload: UpsertSkillSourceInput = {
-          ...(asString(input.id) !== undefined ? { id: asString(input.id) } : {}),
+          ...(upsertId !== undefined ? { id: upsertId } : {}),
           ...(asString(input.name) !== undefined ? { name: asString(input.name) } : {}),
           ...(asString(input.repoUrl) !== undefined ? { repoUrl: asString(input.repoUrl) } : {}),
           ...(asString(input.url) !== undefined ? { url: asString(input.url) } : {}),

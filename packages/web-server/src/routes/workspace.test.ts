@@ -356,7 +356,7 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
     )
   })
 
-  it('projects/preserves agentConfig.v6 skill fields on GET/PUT and maps UNSUPPORTED_BY_DEVICE on sync to 409', async () => {
+  it('projects/preserves agentConfig.v6 skill fields on GET/PUT, returns apiErrorResponseSchema-compliant 409 conflict with rev, and maps UNSUPPORTED_BY_DEVICE on sync to 501', async () => {
     const webDir = mkdtempSync(join(tmpdir(), 'starhive-web-server-'))
     temps.push(webDir)
     writeFileSync(join(webDir, 'index.html'), '<html><body>ok</body></html>')
@@ -457,6 +457,9 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
           devices: { 'dev-1': { appliedRev: 1, supportsV8: true } },
         }),
         putAgentConfig: async req => {
+          if (req.rev !== storedConfig.rev) {
+            return { ok: false, conflict: true, rev: storedConfig.rev }
+          }
           storedConfig = { ...req.config, rev: storedConfig.rev + 1 }
           return { ok: true, rev: storedConfig.rev, updatedAt: '2026-04-01T00:02:00.000Z' }
         },
@@ -518,12 +521,35 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
     expect(storedConfig.skillSources?.[0]?.devices).toEqual(['dev-member-1'])
     expect(storedConfig.skillSources?.[0]?.syncDeviceId).toBeUndefined()
 
-    // 同步目标未支持 v8：返回 409 + 可读提示
+    // PUT 乐观并发冲突：返回 409，响应体符合 apiErrorResponseSchema 且附带服务端最新 rev
+    const conflictPut = await fetch(`${origin}/api/agent-config`, {
+      method: 'PUT',
+      headers: {
+        origin,
+        cookie: cookieHeader,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        rev: 1,
+        config: storedConfig,
+      }),
+    })
+    expect(conflictPut.status).toBe(409)
+    const conflictBody = (await conflictPut.json()) as {
+      error?: { code?: string; message?: string }
+      rev?: number
+    }
+    expect(conflictBody).toMatchObject({
+      error: { code: 'CONFLICT', message: expect.any(String) },
+      rev: storedConfig.rev,
+    })
+
+    // 同步目标未支持 v8：返回 501 + 可读提示
     const syncRes = await fetch(`${origin}/api/agent-config/skill-sources/src-1/sync`, {
       method: 'POST',
       headers: { origin, cookie: cookieHeader },
     })
-    expect(syncRes.status).toBe(409)
+    expect(syncRes.status).toBe(501)
     const errJson = (await syncRes.json()) as { error?: { code?: string; message?: string } }
     expect(errJson.error?.code).toBe('UNSUPPORTED_BY_DEVICE')
   })

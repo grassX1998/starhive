@@ -70,6 +70,7 @@ export interface PeerPoolCallbacks {
   onHostAgentEvent?(deviceId: string, body: BrokerEvtBody<'hostAgent.event'>): void
   onBotEvent?(deviceId: string, body: BrokerEvtBody<'bot.event'>): void
   onEnginesStatus(deviceId: string, body: BrokerEvtBody<'engines.status'>): void
+  onAgentConfigApplied?(deviceId: string, body: BrokerEvtBody<'agentConfig.applied'>): void
   onProjectsChanged(deviceId: string, body: BrokerEvtBody<'projects.changed'>): void
   onUpdateProgress?(deviceId: string, body: BrokerEvtBody<'update.progress'>): void
   onUpdateFailed?(deviceId: string, body: BrokerEvtBody<'update.failed'>): void
@@ -616,6 +617,7 @@ export class MtlsPeerPool {
       case 'hostAgent.event': this.callbacks.onHostAgentEvent?.(link.deviceId, frame.body); this.eventHub.emit('onHostAgentEvent', link.deviceId, frame.body); return
       case 'bot.event': this.callbacks.onBotEvent?.(link.deviceId, frame.body); this.eventHub.emit('onBotEvent', link.deviceId, frame.body); return
       case 'engines.status': this.callbacks.onEnginesStatus(link.deviceId, frame.body); return
+      case 'agentConfig.applied': this.callbacks.onAgentConfigApplied?.(link.deviceId, frame.body); return
       case 'metrics.update':
         link.summary = { ...link.summary, metrics: frame.body.metrics, ...(frame.body.terminalReady !== undefined ? { terminalReady: frame.body.terminalReady } : {}), lastSeenAt: frame.body.metrics.sampledAt ?? new Date().toISOString() }
         this.callbacks.onDeviceChanged(link.summary); this.eventHub.emit('onDeviceChanged', link.summary); return

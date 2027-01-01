@@ -20,11 +20,12 @@ export interface WorkspacePermissions {
 }
 
 /**
- * Zero-Hub 工作区前端单一真相源权限派生：
+ * Zero-Hub 工作区前端单一真相源权限派生（严格 fail-closed）：
  * - 与服务端 `workspace.ts` / `onboarding.ts` 严格对齐：
  *   approve join / revoke member / remove device / SSH onboarding 均仅 Root 可执行；
  *   invite / reject join / rename device 活跃成员（canWrite）可执行；
- * - 非 Zero-Hub legacy 模式（既无 workspaceStatus 也无 gatewayWorkspace）保持兼容放行。
+ * - 当初始化尚未就绪或 `/api/gateway` 降级缺 `workspace` 字段（既无 workspaceStatus 也无 gatewayWorkspace）时，
+ *   一律按 fail-closed 返回 `canWriteWorkspace: false`、`isRoot: false`。
  */
 export function resolveWorkspacePermissions(params: {
   connectionCanWrite: boolean
@@ -39,14 +40,12 @@ export function resolveWorkspacePermissions(params: {
       ? workspaceStatus.canWrite === true
       : gatewayWorkspace !== undefined
         ? gatewayWorkspace.canWrite === true
-        : true)
+        : false)
   const isRoot =
-    connectionCanWrite &&
-    (hasWorkspace
-      ? workspaceStatus != null
-        ? workspaceStatus.isRoot === true
-        : gatewayWorkspace?.role === 'root'
-      : true)
+    canWriteWorkspace &&
+    (workspaceStatus != null
+      ? workspaceStatus.isRoot === true
+      : gatewayWorkspace?.role === 'root')
 
   return {
     hasWorkspace,

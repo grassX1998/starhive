@@ -747,4 +747,41 @@ describe('Git injection prevention, concurrent FETCH_HEAD, and worktree rollback
     await expect(lstat(join(outsideDir, 'secret.env'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await readFile(join(wt.path, 'safe.env'), 'utf8')).toBe('SAFE=1\n')
   })
+
+  it('worktreeCreate forwards deniedRoots, home, and platform to copyWorktreeIncludes so in-repo dev state is never copied', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'starhive-wt-create-denied-roots-'))
+    dirs.push(base)
+    const fakeHome = join(base, 'home')
+    const repo = join(fakeHome, 'repo')
+    const worktreesDir = join(base, 'worktrees')
+    const inRepoDevState = join(repo, '.tmp', 'dev', 'state')
+    await initRepo(repo, 'main')
+    await mkdir(inRepoDevState, { recursive: true })
+
+    await writeFile(join(repo, '.worktreeinclude'), '*.env\n.tmp/dev/state/**\n', 'utf8')
+    await writeFile(join(inRepoDevState, 'device.key'), 'PRIVATE_KEY_DATA\n', 'utf8')
+    await writeFile(join(inRepoDevState, 'secret.env'), 'ADMIN_TOKEN=topsecret\n', 'utf8')
+    await writeFile(join(repo, 'local.env'), 'OK=1\n', 'utf8')
+
+    const gitMgr = createGitManager({
+      home: fakeHome,
+      worktreesDir,
+      deniedRoots: [inRepoDevState],
+    })
+    const wt = await gitMgr.worktreeCreate({
+      root: repo,
+      baseRef: 'main',
+      branch: 'task/denied-state-guard',
+      fetchRemote: false,
+    })
+
+    expect(wt.copiedFiles).toEqual(['local.env'])
+    expect(await readFile(join(wt.path, 'local.env'), 'utf8')).toBe('OK=1\n')
+    await expect(lstat(join(wt.path, '.tmp', 'dev', 'state', 'device.key'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+    await expect(lstat(join(wt.path, '.tmp', 'dev', 'state', 'secret.env'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+  })
 })

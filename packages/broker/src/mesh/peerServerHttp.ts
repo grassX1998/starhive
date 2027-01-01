@@ -3,7 +3,6 @@ import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
 import type { TLSSocket } from 'node:tls'
 
-import { extractDeviceIdFromCert } from '../shared/tlsMaterial.js'
 import { PairingHttpError } from '../workspace/pairing.js'
 import type { PeerCertClassification } from '../workspace/tls.js'
 
@@ -112,9 +111,5 @@ export function classifyPeerFromSocket(
       ? { status: 'revoked', deviceId: verifiedId }
       : { status: 'ok', deviceId: verifiedId }
   }
-  const legacyId = extractDeviceIdFromCert(peerCert)
-  if (legacyId === undefined) return { status: 'invalid' }
-  return isRevoked(legacyId)
-    ? { status: 'revoked', deviceId: legacyId }
-    : { status: 'ok', deviceId: legacyId }
+  return { status: 'invalid' }
 }

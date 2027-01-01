@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import {
+  ERROR_CODES,
   MAX_AGENT_SKILL_FILE_BASE64_CHARS,
   agentConfigConflictResponseSchema,
   agentConfigGetResponseSchema,
@@ -46,6 +47,7 @@ import {
   parsePayload,
   readJsonBody,
   sendJson,
+  statusForCode,
 } from '../http/helpers.js'
 import type { PeerRouter, WorkspaceRuntimeInfo, ZeroHubWebController } from '../types.js'
 import type { MeshUiHub } from '../ui/hub.js'
@@ -101,23 +103,12 @@ function mapControllerError(error: unknown): never {
   ) {
     throw new WebHttpError(403, 'UNAUTHORIZED', message)
   }
-  if (code === 'NOT_FOUND') {
-    throw new WebHttpError(404, 'NOT_FOUND', message)
+  if (code === 'DEVICE_REVOKED') {
+    throw new WebHttpError(409, 'CONFLICT', message)
   }
-  if (
-    code === 'CONFLICT' ||
-    code === 'DEVICE_REVOKED' ||
-    code === 'BROKER_DISCONNECTED' ||
-    code === 'UNSUPPORTED_BY_DEVICE'
-  ) {
-    throw new WebHttpError(
-      409,
-      code === 'DEVICE_REVOKED' ? 'CONFLICT' : (code as ErrorCode),
-      message,
-    )
-  }
-  if (code === 'BAD_REQUEST') {
-    throw new WebHttpError(400, 'BAD_REQUEST', message)
+  if (code !== undefined && (ERROR_CODES as readonly string[]).includes(code)) {
+    const normalizedCode = code as ErrorCode
+    throw new WebHttpError(statusForCode(normalizedCode), normalizedCode, message)
   }
   throw error
 }
@@ -282,7 +273,13 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
             req,
             res,
             409,
-            agentConfigConflictResponseSchema.parse({ error: 'CONFLICT', rev: result.rev }),
+            agentConfigConflictResponseSchema.parse({
+              error: {
+                code: 'CONFLICT',
+                message: `agent config revision conflict (current rev=${result.rev})`,
+              },
+              rev: result.rev,
+            }),
           )
           return true
         }

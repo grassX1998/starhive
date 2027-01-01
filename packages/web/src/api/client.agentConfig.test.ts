@@ -73,12 +73,15 @@ describe('Agent 配置 REST 客户端', () => {
     expect(fake.calls[0]?.init?.credentials).toBe('include')
   })
 
-  it('PUT 版本冲突抛 409 ApiError', async () => {
-    const fake = fakeFetch(() => ({ status: 409, body: { error: 'CONFLICT', rev: 4 } }))
+  it('PUT 版本冲突抛 409 ApiError 并保留 code 与 rev', async () => {
+    const fake = fakeFetch(() => ({
+      status: 409,
+      body: { error: { code: 'CONFLICT', message: 'agent config revision conflict (current rev=4)' }, rev: 4 },
+    }))
     const client = new ApiClient({ fetchImpl: fake.fetchImpl })
     await expect(
       client.putAgentConfig({ rev: 3, config: validConfig() }),
-    ).rejects.toMatchObject({ status: 409 })
+    ).rejects.toMatchObject({ status: 409, code: 'CONFLICT', rev: 4 })
     const headers = fake.calls[0]?.init?.headers as Record<string, string>
     expect(headers['content-type']).toBe('application/json')
   })

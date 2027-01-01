@@ -17,6 +17,7 @@ import {
 import type { ApiClient } from '../../api/client'
 import { lazyWithRecovery } from '../../lazy'
 import type { AgentSection } from '../../state/agent'
+import { resolveWorkspacePermissions } from '../../state/workspacePermissions'
 import { BotWorkspace } from '../bot/BotWorkspace'
 import type { PendingBotForward } from '../chat/BotForwardContext'
 import type { BotReturnTarget, DesktopBotFocusIntent } from '../bot/useBotShellController'
@@ -456,7 +457,12 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                 devices={ws.devices}
                 connection={props.connection}
                 connectionPhase={props.connectionPhase}
-                canWrite={props.canWrite && (state.gatewayInfo?.workspace?.canWrite ?? true)}
+                canWrite={
+                  resolveWorkspacePermissions({
+                    connectionCanWrite: props.canWrite,
+                    gatewayWorkspace: state.gatewayInfo?.workspace,
+                  }).canWriteWorkspace
+                }
                 sidebarVisible={state.sidebar}
                 onShowSidebar={props.onShowSidebar}
                 onToast={props.onToast}
@@ -475,7 +481,12 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
             <Suspense fallback={null}>
               <NetworkPolicyView
                 api={props.api}
-                canWrite={props.canWrite && (state.gatewayInfo?.workspace?.canWrite ?? true)}
+                canWrite={
+                  resolveWorkspacePermissions({
+                    connectionCanWrite: props.canWrite,
+                    gatewayWorkspace: state.gatewayInfo?.workspace,
+                  }).canWriteWorkspace
+                }
                 {...(state.gatewayInfo?.workspace?.role !== undefined
                   ? { workspaceRole: state.gatewayInfo.workspace.role }
                   : {})}

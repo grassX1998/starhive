@@ -518,7 +518,7 @@ export function createZeroHubWebController(
 /** 为支持运行时配对/解绑热切换的宿主（如 DesktopHost）构建延迟委托控制器。 */
 export function createDelegatingZeroHubWebController(
   getController: () => ZeroHubWebController | undefined,
-): ZeroHubWebController {
+): Required<ZeroHubWebController> {
   const requireCtrl = (): ZeroHubWebController => {
     const ctrl = getController()
     if (ctrl === undefined) throw new BrokerRequestError('CONFLICT', 'workspace not paired')
@@ -535,7 +535,7 @@ export function createDelegatingZeroHubWebController(
     return fn as NonNullable<ZeroHubWebController[K]>
   }
 
-  return {
+  const delegating: Required<ZeroHubWebController> = {
     getWorkspaceStatus: () => requireCtrl().getWorkspaceStatus(),
     createWorkspaceInvite: ttlMs => requireCtrl().createWorkspaceInvite(ttlMs),
     approveWorkspaceJoin: (requestId, body) => requireCtrl().approveWorkspaceJoin(requestId, body),
@@ -550,6 +550,9 @@ export function createDelegatingZeroHubWebController(
     deleteAgentConfigSecret: secretId => requireMethod('deleteAgentConfigSecret')(secretId),
     uploadAgentConfigSkillFile: (skillId, body) => requireMethod('uploadAgentConfigSkillFile')(skillId, body),
     syncAgentConfigSkillSource: sourceId => requireMethod('syncAgentConfigSkillSource')(sourceId),
+    syncAgentConfigProviderModels: body => requireMethod('syncAgentConfigProviderModels')(body),
+    scanAgentConfigImport: deviceId => requireMethod('scanAgentConfigImport')(deviceId),
+    applyAgentConfigImport: body => requireMethod('applyAgentConfigImport')(body),
     getDeviceEngines: deviceId => requireMethod('getDeviceEngines')(deviceId),
     updateDeviceEnginePolicy: (deviceId, policy) =>
       requireMethod('updateDeviceEnginePolicy')(deviceId, policy),
@@ -561,6 +564,13 @@ export function createDelegatingZeroHubWebController(
     updateEngineVersions: body => requireMethod('updateEngineVersions')(body),
     getEngineAutoUpdateStatus: () => requireMethod('getEngineAutoUpdateStatus')(),
     runEngineAutoUpdate: engine => requireMethod('runEngineAutoUpdate')(engine),
+    getGitHubReleases: () => requireMethod('getGitHubReleases')(),
+    updateReleaseSource: patch => requireMethod('updateReleaseSource')(patch),
+    syncGitHubReleases: req => requireMethod('syncGitHubReleases')(req),
+    setAutoUpdate: (target, enabled) => requireMethod('setAutoUpdate')(target, enabled),
+    listUpdates: query => requireMethod('listUpdates')(query),
+    createDirectUpdate: (target, version, options) =>
+      requireMethod('createDirectUpdate')(target, version, options),
     listBots: () => requireMethod('listBots')(),
     getBot: botId => requireMethod('getBot')(botId),
     upsertBot: input => requireMethod('upsertBot')(input),
@@ -576,4 +586,5 @@ export function createDelegatingZeroHubWebController(
     upsertProxyConfigTarget: (id, input) => requireMethod('upsertProxyConfigTarget')(id, input),
     deleteProxyConfigTarget: id => requireMethod('deleteProxyConfigTarget')(id),
   }
+  return delegating
 }

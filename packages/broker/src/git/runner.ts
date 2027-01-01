@@ -39,6 +39,7 @@ import {
   isMissingBase,
   isUnbornHead,
   normalizeGitPath,
+  resolvePorcelainTargetPath,
   runGitChild,
 } from './env.js'
 import type { ResolvedGitAuth } from './gitAuth.js'
@@ -56,7 +57,7 @@ import {
 } from './locate.js'
 import { createGitLocalOps, type GitDirectoryInspection, type GitInitProjectInput, type GitInitProjectResult, type GitMergeLocalInput } from './localOps.js'
 import { createGitPatchMigrateOps, type GitDirtyInspection, type GitMigrateUncommittedInput, type GitMigrateUncommittedResult } from './patchMigrate.js'
-import { isValidGitRefName } from './worktree.js'
+import { isValidGitRefName, resolveExistingRealpath } from './worktree.js'
 import {
   createGitWorktreeOps,
   type GitExecOptions,
@@ -407,6 +408,8 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
   async function discard(input: BrokerReqBody<'git.discard'>): Promise<void> {
     const root = await resolveRoot(input.root)
     const paths = await normalizeAndGuardPaths(root, input.paths, true)
+    const repoRoot = await resolveRepoTopLevel(root)
+    const [realRepoRoot, realRoot] = await Promise.all([resolveExistingRealpath(repoRoot), resolveExistingRealpath(root)])
     const output = await runRead(root, ['status', '--porcelain=v1', '-z', '--', ...paths])
     const records = output.split('\0')
 
@@ -414,32 +417,34 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
       const record = records[index]
       if (record === undefined || record.length < 4) continue
       const x = record.charAt(0)
-      const path = record.slice(3)
-      if (path.length === 0) continue
+      const rawPath = record.slice(3)
+      if (rawPath.length === 0) continue
 
-      const absolute = join(root, path)
-      await assertGitPathAllowed(absolute, { forbidAncestors: true })
+      const target = await resolvePorcelainTargetPath(realRepoRoot, realRoot, rawPath, resolveExistingRealpath)
+      if (target === null) throw new GitError('BAD_REQUEST', `路径超出项目目录边界：${rawPath}`)
+      await assertGitPathAllowed(target.abs, { forbidAncestors: true })
       if (x === 'R' || x === 'C') {
-        const origPath = records[index + 1]
-        if (origPath !== undefined) index += 1
-        await runWrite(root, ['reset', '-q', 'HEAD', '--', path])
-        await rm(absolute, { recursive: true, force: true })
-        if (origPath !== undefined && origPath.length > 0) {
-          await runWrite(root, ['reset', '-q', 'HEAD', '--', origPath])
-          await restoreFromHead(root, origPath, true).catch(() => undefined)
+        const origRaw = records[index + 1]
+        if (origRaw !== undefined) index += 1
+        await runWrite(repoRoot, ['reset', '-q', 'HEAD', '--', target.repoRel])
+        await rm(target.abs, { recursive: true, force: true })
+        if (origRaw !== undefined && origRaw.length > 0) {
+          const orig = await resolvePorcelainTargetPath(realRepoRoot, realRoot, origRaw, resolveExistingRealpath)
+          if (orig !== null) {
+            await assertGitPathAllowed(orig.abs, { forbidAncestors: true })
+            await runWrite(repoRoot, ['reset', '-q', 'HEAD', '--', orig.repoRel])
+            await restoreFromHead(repoRoot, orig.repoRel, true).catch(() => undefined)
+          }
         }
         continue
       }
-      if (x === '?') {
-        await rm(absolute, { recursive: true, force: true })
-        continue
-      }
+      if (x === '?') { await rm(target.abs, { recursive: true, force: true }); continue }
       if (x === 'A') {
-        await runWrite(root, ['rm', '--cached', '-q', '--ignore-unmatch', '--', path])
-        await rm(absolute, { recursive: true, force: true })
+        await runWrite(repoRoot, ['rm', '--cached', '-q', '--ignore-unmatch', '--', target.repoRel])
+        await rm(target.abs, { recursive: true, force: true })
         continue
       }
-      await restoreFromHead(root, path, false)
+      await restoreFromHead(repoRoot, target.repoRel, false)
     }
   }
 
@@ -549,6 +554,9 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
 
   const worktreeOps = createGitWorktreeOps({
     env,
+    home,
+    platform,
+    deniedRoots,
     worktreesDir,
     writeTimeoutMs,
     fetchTimeoutMs,
