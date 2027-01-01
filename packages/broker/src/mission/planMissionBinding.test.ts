@@ -650,4 +650,58 @@ describe('PR 2 · Plan Task 提议与绑定 Mission（双向绑定 / Draft-First
     expect(okPropose.result?.isError).toBeUndefined()
     expect(JSON.parse(okPropose.result!.content![0]!.text).phase).toBe('planning')
   })
+
+  it('scales maxChildTasks ceiling dynamically for large auto_fix Missions and rejects git-remote worktree advanceOn=completed', async () => {
+    const planChatId = 'plan00000099'
+    await writeChatMeta(root, makeMeta(planChatId))
+
+    // 10 个实施阶段 + 自动追加 __verify__ = 11 阶段，onFail=auto_fix (maxFixRounds=2 -> +4) => 上限 15
+    const tenStages = Array.from({ length: 10 }, (_, idx) => ({
+      ...makeStage(`w${idx + 1}`),
+      ...(idx > 0 ? { dependsOn: [`w${idx}`] } : {}),
+    }))
+    await expect(
+      service.createMission({
+        goal: '大 Wave 超限拒单',
+        ownerPlanChatId: planChatId,
+        stages: tenStages,
+        verificationPolicy: { mode: 'auto', onFail: 'auto_fix', maxFixRounds: 2 },
+        budget: { maxChildTasks: 16 },
+        autoStart: false,
+      }),
+    ).rejects.toThrow(/maxChildTasks/)
+
+    const created = await service.createMission({
+      goal: '大 Wave 放宽上限',
+      ownerPlanChatId: planChatId,
+      stages: tenStages,
+      verificationPolicy: { mode: 'auto', onFail: 'auto_fix', maxFixRounds: 2 },
+      budget: { maxChildTasks: 15 },
+      autoStart: false,
+    })
+    expect(created.ledger.budget.maxChildTasks).toBe(15)
+
+    // git-remote + worktree 阶段显式传 advanceOn='completed' 建单直接 BAD_REQUEST 拒单
+    const gitRunner = new MissionRunner({
+      brokerRoot: root,
+      createStageTask: async () => ({ chatId: 'noop-chat' }),
+      getTaskDetail: async () => null,
+      inspectProject: async () => ({ vcsKind: 'git-remote', defaultBranch: 'main' }),
+      now: () => new Date(NOW),
+    })
+    const gitService = new MissionService({
+      brokerRoot: root,
+      runner: gitRunner,
+      getChat: () => ({ dispatch: vi.fn(), invalidateChatSummary: vi.fn() }) as unknown as ChatManager,
+      listManagedProjects: () => ['/repo/starhive'],
+      now: () => new Date(NOW),
+    })
+    await expect(
+      gitService.createMission({
+        goal: '禁止 git-remote worktree 配 completed',
+        stages: [{ ...makeStage('s1'), advanceOn: 'completed' }],
+        autoStart: false,
+      }),
+    ).rejects.toThrow(/advanceOn="completed"/)
+  })
 })

@@ -125,6 +125,10 @@ function mapGitHubPr(
     autoMergeObj !== null ? true : raw.auto_merge === null ? false : undefined
   const autoMergeMethod =
     autoMergeObj !== null ? mapGitHubMergeMethod(autoMergeObj.merge_method) : undefined
+  const mergeCommitSha =
+    typeof raw.merge_commit_sha === 'string' && raw.merge_commit_sha.length > 0
+      ? raw.merge_commit_sha.slice(0, 64)
+      : undefined
   const pr: TaskPrInfo = {
     number,
     title: typeof raw.title === 'string' ? raw.title.slice(0, 512) : '',
@@ -136,6 +140,7 @@ function mapGitHubPr(
     ...(mergeState !== undefined ? { mergeState } : {}),
     ...(autoMergeEnabled !== undefined ? { autoMergeEnabled } : {}),
     ...(autoMergeMethod !== undefined ? { autoMergeMethod } : {}),
+    ...(mergeCommitSha !== undefined ? { mergeCommitSha } : {}),
     ...(mergedAt !== undefined ? { mergedAt } : {}),
     ...(updatedAt !== undefined ? { updatedAt } : {}),
   }

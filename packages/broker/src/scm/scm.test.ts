@@ -1102,4 +1102,90 @@ describe('broker scm.v1 模块', () => {
     const explicitDisabled = await scm.projectGet(repoDir)
     expect(explicitDisabled.config.ciMonitorEnabled).toBe(false)
   })
+
+  it('GitHub & GitLab 适配器提取 mergeCommitSha（GitLab 兜底 squash_commit_sha）', async () => {
+    const ghAdapter = createGitHubAdapter(async req => {
+      if (req.url.includes('/pulls?')) {
+        return {
+          status: 200,
+          headers: {},
+          text: '',
+          json: [
+            {
+              number: 42,
+              title: 'feat: wave 1',
+              html_url: 'https://github.com/org/repo/pull/42',
+              state: 'closed',
+              draft: false,
+              merged_at: '2026-12-20T00:00:00Z',
+              merge_commit_sha: 'deadbeef1234567890abcdef1234567890abcdef',
+              head: { sha: '1111111111111111111111111111111111111111' },
+            },
+          ],
+        }
+      }
+      return { status: 200, headers: {}, text: '', json: { check_runs: [] } }
+    })
+    const ghRes = await ghAdapter.fetchBranchRemoteStatus({
+      account: {
+        accountId: 'a1',
+        provider: 'github',
+        name: 'GH',
+        host: 'github.com',
+        apiBaseUrl: 'https://api.github.com',
+        proxyMode: 'direct',
+        tokenSet: true,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      },
+      token: 'tok',
+      ownerRepo: 'org/repo',
+      branch: 'task/wave1',
+      baseBranch: 'main',
+    })
+    expect(ghRes.pr?.state).toBe('merged')
+    expect(ghRes.pr?.mergeCommitSha).toBe('deadbeef1234567890abcdef1234567890abcdef')
+    expect(taskRemoteStatusSchema.safeParse(ghRes).success).toBe(true)
+
+    const glAdapter = createGitLabAdapter(async req => {
+      if (req.url.includes('/merge_requests?')) {
+        return {
+          status: 200,
+          headers: {},
+          text: '',
+          json: [
+            {
+              iid: 7,
+              title: 'feat: wave 1',
+              web_url: 'https://gitlab.example/org/repo/-/merge_requests/7',
+              state: 'merged',
+              draft: false,
+              merged_at: '2026-12-20T00:00:00Z',
+              squash_commit_sha: 'cafebabe1234567890abcdef1234567890abcdef',
+              sha: '2222222222222222222222222222222222222222',
+            },
+          ],
+        }
+      }
+      return { status: 200, headers: {}, text: '', json: [] }
+    })
+    const glRes = await glAdapter.fetchBranchRemoteStatus({
+      account: {
+        accountId: 'a2',
+        provider: 'gitlab',
+        name: 'GL',
+        host: 'gitlab.example',
+        apiBaseUrl: 'https://gitlab.example/api/v4',
+        proxyMode: 'direct',
+        tokenSet: true,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+      },
+      token: 'tok',
+      ownerRepo: 'org/repo',
+      branch: 'task/wave1',
+      baseBranch: 'main',
+    })
+    expect(glRes.pr?.state).toBe('merged')
+    expect(glRes.pr?.mergeCommitSha).toBe('cafebabe1234567890abcdef1234567890abcdef')
+    expect(taskRemoteStatusSchema.safeParse(glRes).success).toBe(true)
+  })
 })

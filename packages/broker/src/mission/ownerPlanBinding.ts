@@ -7,6 +7,7 @@ import {
   deriveDefaultRecyclePolicy,
   type MissionBudgetInput,
   type MissionStageInput,
+  type MissionVerificationPolicy,
   type TaskIntent,
   type TaskRecyclePolicy,
 } from '@starhive/protocol'
@@ -192,9 +193,29 @@ export async function assertNoActiveManagedMission(
   }
 }
 
+/** 按阶段数与自动验收修复策略动态计算 Plan Mission 的 maxChildTasks 上限（单阶段仍为 12，上限封顶 64）。 */
+export function computePlanMissionMaxChildTasks(input: {
+  stages: ReadonlyArray<Pick<MissionStageInput, 'kind'>>
+  verificationPolicy?: MissionVerificationPolicy
+}): number {
+  const hasExplicitVerify = input.stages.some(s => s.kind === 'verify')
+  const stageCount =
+    input.verificationPolicy?.mode === 'skip' || hasExplicitVerify
+      ? input.stages.length
+      : input.stages.length + 1
+  const onFail = input.verificationPolicy?.onFail
+  const effectiveMaxFixRounds = Math.max(
+    0,
+    Math.min(input.verificationPolicy?.maxFixRounds ?? 2, 2),
+  )
+  const extra = onFail === 'auto_fix' ? effectiveMaxFixRounds * 2 : 2
+  return Math.min(64, Math.max(DEFAULT_MISSION_MAX_CHILD_TASKS, stageCount + extra))
+}
+
 /** 校验 Plan Task 提议 Mission 的预算与阶段硬上限。 */
 export function assertPlanMissionBudgetGuard(input: {
   stages: readonly MissionStageInput[]
+  verificationPolicy?: MissionVerificationPolicy
   budget?: MissionBudgetInput
   maxStageFailures?: number
 }): void {
@@ -207,13 +228,17 @@ export function assertPlanMissionBudgetGuard(input: {
       `Mission 阶段数量超出上限（最多 ${MAX_MISSION_STAGES} 个，当前 ${input.stages.length} 个）`,
     )
   }
+  const maxAllowedChildTasks = computePlanMissionMaxChildTasks({
+    stages: input.stages,
+    ...(input.verificationPolicy !== undefined ? { verificationPolicy: input.verificationPolicy } : {}),
+  })
   if (
     input.budget?.maxChildTasks !== undefined &&
-    input.budget.maxChildTasks > DEFAULT_MISSION_MAX_CHILD_TASKS
+    input.budget.maxChildTasks > maxAllowedChildTasks
   ) {
     throw new BrokerRequestError(
       'BAD_REQUEST',
-      `Plan Task 提议 Mission 的 maxChildTasks 超出上限（最多 ${DEFAULT_MISSION_MAX_CHILD_TASKS}）`,
+      `Plan Task 提议 Mission 的 maxChildTasks 超出上限（最多 ${maxAllowedChildTasks}）`,
     )
   }
   if (

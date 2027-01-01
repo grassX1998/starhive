@@ -32,6 +32,8 @@ export interface MissionTaskSignal {
   reason?: string
   /** 任务回合已终止（如 interrupted / host_restart）且不会再产生后续输出时置 true，触发立即失败/暂停。 */
   terminal?: boolean
+  /** 对账/看门狗/防抖复检触发的 completed 信号，跳过 20s 首次防抖窗口直接进入终判。 */
+  skipDebounce?: boolean
   remoteStatus?: TaskRemoteStatus
   at?: string
 }
@@ -46,6 +48,8 @@ export interface CreateMissionStageTaskInput {
   prompt: string
   /** Git 项目确定性同步远端最新基线；非 Git 项目或跨工作区阶段为 false。 */
   fetchRemote: boolean
+  /** 仅 verify 只读 detached worktree 置 true：git fetch 失败直接抛错，严禁静默降级为陈旧本地 ref。 */
+  strictFetch?: boolean
   deliveryOverride?: TaskDeliveryOverride
   autoApplyCopy?: boolean
   baseRef?: string
@@ -132,6 +136,25 @@ export interface MissionRunnerDeps {
     stageId: string
     chatId: string
   }) => Promise<MissionBotUiReconcileResult>
+  /** 可选：派发 __verify__ 前校验远端 `origin/<baseRef>` 已同步全部上游合并提交。 */
+  verifyRemoteBaseAlignment?: (input: {
+    projectPath: string
+    baseRef: string
+    requiredShas: readonly string[]
+  }) => Promise<{
+    aligned: boolean
+    missingShas?: string[]
+    transientError?: string
+    resolvedHeadSha?: string
+  }>
+  /** 可选：自定义 idle 无 PR 防抖时长（默认 20s，单测可注入更短值）。 */
+  idleNoPrDebounceMs?: number
+  /** 可选：自定义 idle 无 PR 限流/瞬态错复检延迟（默认 30s）。 */
+  idleNoPrRetryDelayMs?: number
+  /** 可选：自定义 0-Token idle-no-PR 看门狗轮询间隔（默认 60s）。 */
+  idleNoPrWatchdogIntervalMs?: number
+  /** 可选：自定义 0-Token idle-no-PR 看门狗宽限期（默认 60s）。 */
+  idleNoPrWatchdogGraceMs?: number
   /** 可选：无 PR 阶段产出提取落盘后，将阶段子任务调度为 `on_stage_done` 自动安全回收（严禁 force=true）。 */
   scheduleStageTaskRecycle?: (input: {
     chatId: string

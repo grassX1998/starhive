@@ -158,6 +158,7 @@ describe('verifyAutoFix planner (Strategy B opt-in)', () => {
     expect(plan.fixStage.prompt).toContain('[P1] 验收节点缺少分层徽章')
     expect(plan.fixStage.prompt).toContain('AssertionError: verify badge missing')
     expect(plan.fixStage.prompt).toContain('PR #401')
+    expect(plan.fixStage.prompt).toContain('保持工作区零改动')
 
     const nextStages = plan.nextLedger.stages!
     expect(nextStages.map(s => s.id)).toEqual(['s1', 'verify-fix-1', MISSION_VERIFY_STAGE_ID])
@@ -334,6 +335,14 @@ describe('verifyAutoFix planner (Strategy B opt-in)', () => {
       childTasksCreated: 10,
       maxChildTasks: 10,
       expectedMatch: '已达子任务数量上限',
+    },
+    {
+      name: 'falls back to pause when fewer than 2 budget slots remain (1 slot left)',
+      maxFixRounds: 2,
+      usedFixIds: [],
+      childTasksCreated: 9,
+      maxChildTasks: 10,
+      expectedMatch: '剩余预算不足 2 槽',
     },
   ])('$name', ({ maxFixRounds, usedFixIds, childTasksCreated, maxChildTasks, expectedMatch }) => {
     const ledger = makeLedgerWithVerify({
@@ -739,5 +748,38 @@ describe('MissionRunner Strategy B opt-in auto-fix integration', () => {
     expect(dispatched[3]?.fetchRemote).toBe(true)
     expect(runner.isStageTask('rv-task-3')).toBe(false)
     expect(runner.isStageTask('rv-task-4')).toBe(true)
+  })
+
+  it('triggers anti-loop pause when previous verify-fix stage was skipped as noOp', () => {
+    const ledger = makeLedgerWithVerify({
+      verificationPolicy: { mode: 'auto', onFail: 'auto_fix', maxFixRounds: 2 },
+    })
+    const s1 = ledger.stages![0]!
+    const verify = ledger.stages![1]!
+    ledger.stages = [
+      s1,
+      {
+        ...s1,
+        id: 'verify-fix-1',
+        title: '验收缺陷修复（第 1 轮）',
+        status: 'skipped',
+        artifacts: { noOp: true, summary: 'no-op' },
+        dependsOn: ['s1'],
+      },
+      { ...verify, dependsOn: ['verify-fix-1'] },
+    ]
+    const plan = planVerifyAutoFix({
+      ledger,
+      verifyStage: ledger.stages[2]!,
+      verifyResult: makeFailVerifyResult(),
+      failReason: '重跑验收依然失败',
+      vcsKind: 'git-remote',
+      nowIso: NOW,
+    })
+    expect(plan.action).toBe('pause')
+    if (plan.action === 'pause') {
+      expect(plan.reason).toContain('no-op')
+      expect(plan.reason).toContain('反循环保护')
+    }
   })
 })

@@ -162,6 +162,8 @@ export const gitWorktreeCreateBodySchema = z
     baseRef: nonEmptyStringSchema,
     branch: nonEmptyStringSchema.optional(),
     fetchRemote: z.boolean().optional(),
+    /** detached 且 fetchRemote 为 true 时，fetch 失败直接抛错禁止静默降级为陈旧本地 ref。 */
+    strictFetch: z.boolean().optional(),
     copyPatterns: z.array(nonEmptyStringSchema).max(128).optional(),
     /** 创建只读 detached HEAD worktree（不建本地分支）。 */
     detached: z.boolean().optional(),

@@ -733,6 +733,19 @@ describe('MissionAutoRecycler & event archive gate', () => {
       { eligible: true },
     ],
     [
+      'no-op skipped verify-fix-* (artifacts.noOp=true) + __verify__ PASS -> eligible',
+      (() => {
+        const l = makeLedger('completed', [
+          { id: 's1', status: 'merged', prNumber: 702 },
+          { id: 'verify-fix-1', status: 'skipped' },
+          { id: '__verify__', kind: 'verify', status: 'completed', verifyVerdict: 'pass' },
+        ])
+        l.stages![1]!.artifacts = { noOp: true, summary: 'zero-diff no-op' }
+        return l
+      })(),
+      { eligible: true },
+    ],
+    [
       'verificationPolicy.mode === skip -> blocked',
       makeLedger('completed', [{ id: 's1', status: 'merged' }], undefined, {
         verificationPolicy: { mode: 'skip', skipReason: '手动跳过' },

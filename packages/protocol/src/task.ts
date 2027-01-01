@@ -140,6 +140,8 @@ export const taskCreateBodyObjectSchema = z
     baseRef: nonEmptyStringSchema.optional(),
     branch: nonEmptyStringSchema.optional(),
     fetchRemote: z.boolean().optional(),
+    /** 只读 detached worktree 启用严格 fetch（fetch 失败直接报错，禁止静默降级为陈旧本地 ref）。 */
+    strictFetch: z.boolean().optional(),
     setupCommand: z.string().max(2000).optional(),
     copyPatterns: z.array(nonEmptyStringSchema).max(128).optional(),
     /** tasks.v2：工作区隔离载体模式，缺省 auto（按项目 VCS 自动选择）。 */

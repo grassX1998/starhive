@@ -22,26 +22,8 @@ import {
   defaultAllowedGitRoots,
   defaultSensitiveRoots,
 } from '../shared/sensitivePaths.js'
-import {
-  resolveEffectiveBaseRef,
-  resolveRefSha as resolveCommitRefSha,
-  runBranchMergeCheck,
-  runDiffBranch,
-  runDiffPatch,
-} from './baseRef.js'
-import {
-  GitError,
-  SAFE_GIT_CONFIG_ARGS,
-  buildGitEnv,
-  buildSafeGitArgs,
-  classifyFailure,
-  collectRepoDriverDisableArgs,
-  isMissingBase,
-  isUnbornHead,
-  normalizeGitPath,
-  resolvePorcelainTargetPath,
-  runGitChild,
-} from './env.js'
+import { checkIsAncestor, countAheadOfBase, resolveEffectiveBaseRef, resolveRefSha as resolveCommitRefSha, runBranchMergeCheck, runDiffBranch, runDiffPatch } from './baseRef.js'
+import { GitError, SAFE_GIT_CONFIG_ARGS, buildGitEnv, buildSafeGitArgs, classifyFailure, collectRepoDriverDisableArgs, isMissingBase, isUnbornHead, normalizeGitPath, resolvePorcelainTargetPath, runGitChild } from './env.js'
 import type { ResolvedGitAuth } from './gitAuth.js'
 import {
   BRANCH_REF_FORMAT,
@@ -128,6 +110,10 @@ export interface GitManager {
   mergeCheck(input: BrokerReqBody<'git.mergeCheck'>): Promise<BrokerResBody<'git.mergeCheck'>>
   /** 解析单个 git ref（如 `refs/remotes/origin/main`）对应的 commit SHA。 */
   resolveRefSha?(root: string, ref: string): Promise<string | null>
+  /** 校验 `commitSha` 是否已被 `targetRef` 包含（`git merge-base --is-ancestor`）。 */
+  isAncestor?(root: string, commitSha: string, targetRef: string): Promise<boolean>
+  /** 计算分支相对有效基线的领先提交数与祖先关系。 */
+  aheadOfBase?(root: string, baseRef: string, branch?: string): Promise<{ aheadOfBase: number; isAncestorOfBase: boolean; effectiveBaseRef: string }>
   /** 仅读取当前分支并触发 onBranchChanged，避免大仓 status -uall 阻塞归档。 */
   syncBranch?(root: string): Promise<string | null>
   remoteInfo(input: BrokerReqBody<'git.remoteInfo'>): Promise<BrokerResBody<'git.remoteInfo'>>
@@ -513,10 +499,20 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
 
   async function resolveRefSha(inputRoot: string, ref: string): Promise<string | null> {
     const root = await resolveRoot(inputRoot)
-    if (!isValidGitRefName(ref)) {
-      throw new GitError('BAD_REQUEST', `非法引用名：${ref}`)
-    }
+    if (!isValidGitRefName(ref)) throw new GitError('BAD_REQUEST', `非法引用名：${ref}`)
     return resolveCommitRefSha(execGitWithStatus, root, ref)
+  }
+
+  async function isAncestor(inputRoot: string, commitSha: string, targetRef: string): Promise<boolean> {
+    const root = await resolveRoot(inputRoot)
+    if (!isValidGitRefName(commitSha) || !isValidGitRefName(targetRef)) throw new GitError('BAD_REQUEST', '非法引用名')
+    return checkIsAncestor(execGitWithStatus, root, commitSha, targetRef)
+  }
+
+  async function aheadOfBase(inputRoot: string, baseRef: string, branch?: string): Promise<{ aheadOfBase: number; isAncestorOfBase: boolean; effectiveBaseRef: string }> {
+    const root = await resolveRoot(inputRoot)
+    if (!isValidGitRefName(baseRef) || (branch !== undefined && !isValidGitRefName(branch))) throw new GitError('BAD_REQUEST', '非法分支名')
+    return countAheadOfBase({ execGitWithStatus, root, baseRef, ...(branch !== undefined ? { branch } : {}) })
   }
 
   async function diffBranch(
@@ -632,6 +628,8 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     },
     mergeCheck,
     resolveRefSha,
+    isAncestor,
+    aheadOfBase,
     syncBranch,
     remoteInfo: remoteOps.remoteInfo,
     fetch: remoteOps.fetchRemote,

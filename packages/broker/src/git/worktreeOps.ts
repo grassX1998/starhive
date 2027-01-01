@@ -203,6 +203,9 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
               throw new GitError('BAD_REQUEST', '已取消创建 Worktree')
             }
             if (detached) {
+              if (input.strictFetch === true) {
+                throw fetchError
+              }
               // 只读 detached worktree 允许离线/超时优雅降级：优先使用本地已有 refs/remotes/<remote>/<branch>，再回退本地分支。
               const fallbackCandidates = [
                 `refs/remotes/${remoteName}/${remoteBranch}^{commit}`,

@@ -465,9 +465,21 @@ export async function prepareStageDispatchInput(args: {
   stage: MissionStage
   vcsKind?: ProjectVcsKind
   fetchRemote: boolean
+  strictFetch?: boolean
+  baseRef?: string
   autoApplyCopy: boolean
 }): Promise<CreateMissionStageTaskInput> {
-  const { brokerRoot, missionChatId, ledger, stage, vcsKind, fetchRemote, autoApplyCopy } = args
+  const {
+    brokerRoot,
+    missionChatId,
+    ledger,
+    stage,
+    vcsKind,
+    fetchRemote,
+    strictFetch,
+    baseRef,
+    autoApplyCopy,
+  } = args
   if (!isVerifyMissionStage(stage)) {
     return buildCreateStageTaskInput(missionChatId, ledger, stage, { fetchRemote, autoApplyCopy })
   }
@@ -481,9 +493,14 @@ export async function prepareStageDispatchInput(args: {
   const executeStages = (ledger.stages ?? []).filter(
     s => !isVerifyMissionStage(s) && s.kind !== 'time_gate',
   )
-  const effectiveFetchRemote = isPureNonProjectExecuteStages(executeStages) ? false : fetchRemote
+  const isPureNonProject = isPureNonProjectExecuteStages(executeStages)
+  const effectiveFetchRemote = isPureNonProject || vcsKind === 'git-local' ? false : fetchRemote
+  const effectiveStrictFetch =
+    effectiveFetchRemote && (strictFetch ?? (vcsKind !== 'non-git' && vcsKind !== 'git-local'))
   return buildCreateStageTaskInput(missionChatId, ledger, stage, {
     fetchRemote: effectiveFetchRemote,
+    ...(effectiveStrictFetch ? { strictFetch: true } : {}),
+    ...(baseRef !== undefined ? { baseRef } : {}),
     workspaceMode: 'auto',
     overridePrompt,
   })

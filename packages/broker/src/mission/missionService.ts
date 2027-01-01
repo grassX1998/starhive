@@ -3,32 +3,14 @@ import { readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import {
-  areProjectPathsEqual,
-  DEFAULT_ENGINE,
-  MAX_MISSION_STAGES,
-  missionAcceptanceCriterionSchema,
-  validateMissionAcceptanceCriteria,
-  validateMissionStagesDag,
-  type EngineName,
-  type MissionAcceptanceCriterion,
-  type MissionAcceptanceCriterionInput,
-  type MissionBudgetInput,
-  type MissionControlBody,
-  type MissionControlResponse,
-  type MissionCreateBody,
-  type MissionGetResponse,
-  type MissionLedger,
-  type MissionListBody,
-  type MissionListItem,
-  type MissionListResponse,
-  type MissionProgress,
-  type MissionStageInput,
-  type MissionUpdateStagesBody,
-  type MissionUpdateStagesResponse,
-  type MissionVerificationPolicy,
-  type TaskDeliveryOverride,
-  type TaskRecyclePolicy,
-  type TaskTriggerRecord,
+  areProjectPathsEqual, DEFAULT_ENGINE, DEFAULT_MISSION_MAX_CHILD_TASKS, MAX_MISSION_STAGES,
+  missionAcceptanceCriterionSchema, validateMissionAcceptanceCriteria, validateMissionStagesDag,
+  type EngineName, type MissionAcceptanceCriterion, type MissionAcceptanceCriterionInput,
+  type MissionBudgetInput, type MissionControlBody, type MissionControlResponse,
+  type MissionCreateBody, type MissionGetResponse, type MissionLedger, type MissionListBody,
+  type MissionListItem, type MissionListResponse, type MissionProgress, type MissionStageInput,
+  type MissionUpdateStagesBody, type MissionUpdateStagesResponse, type MissionVerificationPolicy,
+  type TaskDeliveryOverride, type TaskRecyclePolicy, type TaskTriggerRecord,
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
@@ -51,6 +33,7 @@ import {
   assertNoActiveManagedMission,
   assertPlanMissionBudgetGuard,
   bindPlanTaskToMission,
+  computePlanMissionMaxChildTasks,
 } from './ownerPlanBinding.js'
 import { buildPlanEscalationSummary } from './ownerPlanNotify.js'
 import { ensureVerificationStage } from './verifyStageBuilder.js'
@@ -196,12 +179,19 @@ export class MissionService {
         ...(input.verificationPolicy !== undefined ? { verificationPolicy: input.verificationPolicy } : {}),
         primaryProjectPath,
       })
+      await this.deps.runner.validateProjectStages?.(effectiveStages)
+      let effectiveBudget = input.budget
       if (ownerPlanChatId !== undefined) {
         assertPlanMissionBudgetGuard({
           stages: effectiveStages,
+          ...(input.verificationPolicy !== undefined ? { verificationPolicy: input.verificationPolicy } : {}),
           ...(input.budget !== undefined ? { budget: input.budget } : {}),
           ...(input.maxStageFailures !== undefined ? { maxStageFailures: input.maxStageFailures } : {}),
         })
+        if (effectiveBudget?.maxChildTasks === undefined) {
+          const dynMax = computePlanMissionMaxChildTasks({ stages: effectiveStages, ...(input.verificationPolicy !== undefined ? { verificationPolicy: input.verificationPolicy } : {}) })
+          if (dynMax > DEFAULT_MISSION_MAX_CHILD_TASKS) effectiveBudget = { ...(effectiveBudget ?? {}), maxChildTasks: dynMax }
+        }
       }
       const dag = validateMissionStagesDag(
         effectiveStages.map(s => ({
@@ -261,7 +251,7 @@ export class MissionService {
         title,
         missionGoal: goal,
         missionScopeProjects: scopeProjects,
-        ...(input.budget !== undefined ? { missionBudget: input.budget } : {}),
+        ...(effectiveBudget !== undefined ? { missionBudget: effectiveBudget } : {}),
         clientProto: 3,
       })) as { chatId: string }
 
@@ -271,7 +261,7 @@ export class MissionService {
         stages: effectiveStages,
         ...(normalizedAcceptanceCriteria !== undefined ? { acceptanceCriteria: normalizedAcceptanceCriteria } : {}),
         scopeProjects,
-        ...(input.budget !== undefined ? { budget: input.budget } : {}),
+        ...(effectiveBudget !== undefined ? { budget: effectiveBudget } : {}),
         ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
         ...(input.autoApplyCopy !== undefined ? { autoApplyCopy: input.autoApplyCopy } : {}),
         ...(input.verificationPolicy !== undefined ? { verificationPolicy: input.verificationPolicy } : {}),
@@ -472,6 +462,7 @@ export class MissionService {
       selfDeviceId,
       false,
     )
+    await this.deps.runner.validateProjectStages?.(resolvedIncoming)
     const updated = await this.deps.runner.updateMissionStages(input.chatId, resolvedIncoming, {
       ...(input.acceptanceCriteria !== undefined
         ? { acceptanceCriteria: input.acceptanceCriteria }
