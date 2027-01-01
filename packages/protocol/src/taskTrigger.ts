@@ -319,6 +319,8 @@ export const taskTriggerRecordSchema = z
     chainId: nonEmptyStringSchema.max(128),
     chainDepth: z.number().int().min(0).max(MAX_TASK_TRIGGER_CHAIN_DEPTH).default(0),
     createdOrigin: z.enum(['user', 'event']).default('user'),
+    taintSources: z.array(nonEmptyStringSchema.max(256)).max(50).optional(),
+    autoChainDepth: z.number().int().min(0).max(10).optional(),
     firedAt: timestampSchema.optional(),
     cancelReason: z.string().max(400).optional(),
     lastError: z.string().max(1000).optional(),

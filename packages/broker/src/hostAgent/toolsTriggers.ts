@@ -193,6 +193,14 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
       execute: async (input, ctx) => {
+        const taintSources =
+          ctx.taintSources?.map(s => s.trim()).filter(s => s.length > 0) ?? []
+        if (ctx.origin === 'event' && taintSources.length > 0) {
+          return {
+            text: `安全拦截：当前后台事件轮次携带外部不可信/CI 失败污点来源（${taintSources.join(', ')}），禁止通过 upsert_task_trigger 创建或更新触发器，请将建议动作放入「待你拍板」由用户确认`,
+            isError: true,
+          }
+        }
         const name = asString(input.name)
         if (name === undefined) return { text: '缺少必填参数 name', isError: true }
         const when = parseWhenInput(input.when)
@@ -220,6 +228,8 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
             origin: ctx.origin,
             ...(ctx.triggerChainId !== undefined ? { triggerChainId: ctx.triggerChainId } : {}),
             ...(ctx.triggerDepth !== undefined ? { triggerDepth: ctx.triggerDepth } : {}),
+            ...(taintSources.length > 0 ? { taintSources } : {}),
+            ...(ctx.autoChainDepth !== undefined ? { autoChainDepth: ctx.autoChainDepth } : {}),
           },
         )
         return { text: JSON.stringify({ ok: true, ...res }) }

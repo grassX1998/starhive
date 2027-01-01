@@ -48,6 +48,7 @@ function shouldFenceEventSummary(ev: HostControlEvent): boolean {
     ev.source === 'task.error' ||
     ev.source === 'task.decision_needed' ||
     ev.source === 'task.delivery_paused' ||
+    ev.source === 'trigger.fired' ||
     ev.source === 'bot.delegation_completed'
   )
 }
@@ -55,6 +56,7 @@ function shouldFenceEventSummary(ev: HostControlEvent): boolean {
 function eventFenceSource(ev: HostControlEvent): string {
   if (ev.source === 'task.ci_failed') return 'ci_log'
   if (ev.deviceId !== undefined) return 'remote_output'
+  if (ev.source === 'trigger.fired') return 'trigger_output'
   if ((ev.taintSources?.length ?? 0) > 0) return 'external_text'
   return 'external_text'
 }

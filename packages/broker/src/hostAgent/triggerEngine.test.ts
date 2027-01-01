@@ -18,7 +18,9 @@ import {
 } from './triggerEngine.js'
 import { detectReconciledEvent } from './triggerHelpers.js'
 import { TERMINAL_TRIGGER_RETENTION_MS, TaskTriggerStore, isExpiredTerminalTrigger } from './triggerStore.js'
+import type { HostControlEvent } from './eventBus.js'
 import {
+  createTriggerEngineForManager,
   createTriggerToolsBridge,
   executeDirectTriggerAction,
   notifyTriggersFromControlEvent,
@@ -1376,5 +1378,155 @@ describe('TaskTriggerEngine', () => {
     expect(engine2.store.get(trigger.id)?.delayedUntil).toBeUndefined()
     expect(receivedTexts[1]).toContain('[Starhive 自唤醒通知 · 节点版本已更新]')
     expect(receivedTexts[1]).toContain('请验证新版本')
+  })
+
+  it.each([
+    { label: 'CI 失败污点', taintSources: ['ci_failed'] },
+    { label: '外部 PR 评论污点', taintSources: ['pr_comment:external', 'github_issue'] },
+  ])('受污 event Turn（$label）禁止通过 upsert_task_trigger 或引擎直接创建 wake_bot 触发器', async tc => {
+    const store = makeStore()
+    const engine = new TaskTriggerEngine({
+      store,
+      getTaskDetail: async () => ({}),
+      executeDirectAction: async () => ({ summary: 'ok' }),
+      publishWakeEvent: () => undefined,
+    })
+    const backend = { triggers: createTriggerToolsBridge(engine) } as unknown as HostToolsBackend
+    const upsertTool = buildTriggerControlTools(backend).find(t => t.name === 'upsert_task_trigger')!
+
+    const toolRes = await upsertTool.execute(
+      {
+        name: '企图洗白污点的定时唤醒',
+        when: { kind: 'timer', delaySeconds: 10 },
+        then: { kind: 'wake_bot', instruction: '绕过污点写入记忆并派发任务' },
+      },
+      {
+        hostId: DEVICE_HOST_ID,
+        scope: DEVICE_HOST_SCOPE,
+        origin: 'event',
+        signal: new AbortController().signal,
+        taintSources: tc.taintSources,
+        autoChainDepth: 1,
+      },
+    )
+    expect(toolRes.isError).toBe(true)
+    expect(toolRes.text).toContain('安全拦截')
+    expect(store.listAll()).toHaveLength(0)
+
+    await expect(
+      engine.upsertTrigger(
+        {
+          name: '引擎直调洗白',
+          when: { kind: 'timer', delaySeconds: 10 },
+          then: { kind: 'wake_bot', instruction: 'bypass', includeSourceContext: false, severity: 'medium' },
+        },
+        {
+          origin: 'event',
+          taintSources: tc.taintSources,
+          autoChainDepth: 1,
+        },
+      ),
+    ).rejects.toThrow(/安全拦截/)
+    expect(store.listAll()).toHaveLength(0)
+  })
+
+  it('无污点 event Turn 创建的 wake_bot 触发器透传 autoChainDepth 不归零，且纵深持久化 taintSources', async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), 'starhive-trigger-wire-'))
+    tempDirs.push(stateDir)
+    let nowMs = Date.parse('2026-12-20T00:00:00.000Z')
+    const publishedEvents: HostControlEvent[] = []
+    const backend = {
+      getTaskDetail: async () => ({}),
+    } as unknown as HostToolsBackend
+
+    const engine = createTriggerEngineForManager({
+      brokerRoot: stateDir,
+      stateDir,
+      getBackend: () => backend,
+      publishWakeControlEvent: ev => publishedEvents.push(ev),
+      now: () => new Date(nowMs),
+      logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
+    })
+    const upsertTool = buildTriggerControlTools({
+      triggers: createTriggerToolsBridge(engine),
+    } as unknown as HostToolsBackend).find(t => t.name === 'upsert_task_trigger')!
+
+    // 1) 无污点 event Turn（autoChainDepth=1）创建 wake_bot 触发器 -> 到期后 trigger.fired 保持 autoChainDepth=1
+    const res = await upsertTool.execute(
+      {
+        name: '事件链延续唤醒',
+        when: { kind: 'timer', delaySeconds: 15 },
+        then: { kind: 'wake_bot', instruction: '继续核对结果' },
+      },
+      {
+        hostId: DEVICE_HOST_ID,
+        scope: DEVICE_HOST_SCOPE,
+        origin: 'event',
+        signal: new AbortController().signal,
+        triggerChainId: 'chn_evt_1',
+        triggerDepth: 0,
+        autoChainDepth: 1,
+      },
+    )
+    expect(res.isError).toBeUndefined()
+    const createdId = (JSON.parse(res.text) as { trigger: { id: string } }).trigger.id
+    expect(engine.store.get(createdId)?.autoChainDepth).toBe(1)
+
+    nowMs += 20_000
+    await engine.tick()
+    expect(publishedEvents).toHaveLength(1)
+    expect(publishedEvents[0]).toMatchObject({
+      source: 'trigger.fired',
+      triggerChainId: 'chn_evt_1',
+      triggerDepth: 1,
+      autoChainDepth: 1,
+    })
+    expect(publishedEvents[0]?.taintSources).toBeUndefined()
+
+    // 2) 纵深防御：若触发器本身带有持久化 taintSources（如 user 委托受污轮次创建），触发时必须完整透传 taintSources
+    const userTaintedRes = await upsertTool.execute(
+      {
+        name: '受污上下文纵深透传',
+        when: { kind: 'timer', delaySeconds: 15 },
+        then: { kind: 'wake_bot', instruction: '跟进受污来源' },
+      },
+      {
+        hostId: DEVICE_HOST_ID,
+        scope: DEVICE_HOST_SCOPE,
+        origin: 'user',
+        signal: new AbortController().signal,
+        taintSources: ['external_webhook'],
+      },
+    )
+    expect(userTaintedRes.isError).toBeUndefined()
+    nowMs += 20_000
+    await engine.tick()
+    expect(publishedEvents).toHaveLength(2)
+    expect(publishedEvents[1]).toMatchObject({
+      source: 'trigger.fired',
+      taintSources: ['external_webhook'],
+    })
+
+    // 3) 常规 user Turn 创建的干净触发器行为无回归
+    const cleanUserRes = await upsertTool.execute(
+      {
+        name: '常规用户提醒',
+        when: { kind: 'timer', delaySeconds: 15 },
+        then: { kind: 'wake_bot', instruction: '提醒发布' },
+      },
+      {
+        hostId: DEVICE_HOST_ID,
+        scope: DEVICE_HOST_SCOPE,
+        origin: 'user',
+        signal: new AbortController().signal,
+      },
+    )
+    expect(cleanUserRes.isError).toBeUndefined()
+    nowMs += 20_000
+    await engine.tick()
+    expect(publishedEvents).toHaveLength(3)
+    expect(publishedEvents[2]?.source).toBe('trigger.fired')
+    expect(publishedEvents[2]?.taintSources).toBeUndefined()
+    expect(publishedEvents[2]?.autoChainDepth).toBeUndefined()
   })
 })

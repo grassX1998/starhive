@@ -577,6 +577,12 @@ export function createTriggerEngineForManager(input: {
         ...(wake.deviceId !== undefined ? { deviceId: wake.deviceId } : {}),
         triggerChainId: wake.chainId,
         triggerDepth: wake.chainDepth,
+        ...(wake.taintSources !== undefined && wake.taintSources.length > 0
+          ? { taintSources: [...wake.taintSources] }
+          : {}),
+        ...(wake.autoChainDepth !== undefined && wake.autoChainDepth > 0
+          ? { autoChainDepth: wake.autoChainDepth }
+          : {}),
         at: input.now().toISOString(),
       })
     },

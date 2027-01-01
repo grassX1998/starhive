@@ -147,8 +147,12 @@ describe('taskTrigger RPC & stream protocol', () => {
       ...sampleTrigger,
       then: minimal,
       retryCount: 2,
+      taintSources: ['ci_failed', 'pr_comment:external'],
+      autoChainDepth: 1,
     })
     expect(record.retryCount).toBe(2)
+    expect(record.taintSources).toEqual(['ci_failed', 'pr_comment:external'])
+    expect(record.autoChainDepth).toBe(1)
 
     const run = taskTriggerRunRecordSchema.parse({
       runId: 'run_promote_1',
