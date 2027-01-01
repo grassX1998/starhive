@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createGitManager } from './runner.js'
+import { buildRemoteFetchRefspec } from './remoteOps.js'
 
 const tempDirs: string[] = []
 
@@ -91,5 +92,75 @@ describe('git/localOps inspectDirectory branch health', () => {
     expect(detached.defaultBranch).toBe('main')
     expect(detached.behindDefaultBranch).toBe(1)
     expect(detached.dirty).toBe(false)
+  })
+
+  it.each([
+    ['main', '+refs/heads/main:refs/remotes/origin/main', 'refs/remotes/origin/main'],
+    ['origin/main', '+refs/heads/main:refs/remotes/origin/main', 'refs/remotes/origin/main'],
+    ['refs/remotes/origin/release/v2', '+refs/heads/release/v2:refs/remotes/origin/release/v2', 'refs/remotes/origin/release/v2'],
+    ['refs/heads/master', '+refs/heads/master:refs/remotes/origin/master', 'refs/remotes/origin/master'],
+    ['refs/tags/v1.0.0', 'refs/tags/v1.0.0', undefined],
+  ])('buildRemoteFetchRefspec normalizes %s -> %s', (rawRef, expectedRefspec, expectedTracking) => {
+    const out = buildRemoteFetchRefspec('origin', rawRef)
+    expect(out.refspec).toBe(expectedRefspec)
+    expect(out.trackingRef).toBe(expectedTracking)
+  })
+
+  it('verifyRemoteBaseAlignment atomically updates origin/<base> via explicit refspec and separates not_ancestor vs exitCode=128 error', async () => {
+    const { repo, bare } = await createRepoWithOrigin()
+    const peer = await mkdtemp(join(tmpdir(), 'starhive-localops-peer-'))
+    tempDirs.push(peer)
+    gitSync(peer, ['clone', '-b', 'main', bare, '.'])
+
+    // peer 推送新提交到 bare/main，此时 repo 本地 refs/remotes/origin/main 仍停留在旧提交
+    await writeFile(join(peer, 'peer.txt'), 'from peer\n', 'utf8')
+    gitSync(peer, ['add', 'peer.txt'])
+    gitSync(peer, ['commit', '-m', 'peer merge'])
+    const peerMergedSha = gitSync(peer, ['rev-parse', 'HEAD'])
+    gitSync(peer, ['push', 'origin', 'main'])
+
+    // repo 本地构造一个未合入 main 的分支提交
+    gitSync(repo, ['checkout', '-b', 'feat/unmerged'])
+    await writeFile(join(repo, 'local.txt'), 'unmerged\n', 'utf8')
+    gitSync(repo, ['add', 'local.txt'])
+    gitSync(repo, ['commit', '-m', 'unmerged commit'])
+    const unmergedSha = gitSync(repo, ['rev-parse', 'HEAD'])
+
+    const git = createGitManager({ allowedRoots: [tmpdir()] })
+
+    // 1) 锁内原子显式 refspec fetch 后，refs/remotes/origin/main 刷新为 peerMergedSha，判 aligned=true
+    const aligned = await git.verifyRemoteBaseAlignment!({
+      root: repo,
+      baseRef: 'origin/main',
+      requiredShas: [peerMergedSha],
+    })
+    expect(aligned.aligned).toBe(true)
+    expect(aligned.resolvedHeadSha).toBe(peerMergedSha)
+    expect(gitSync(repo, ['rev-parse', 'refs/remotes/origin/main'])).toBe(peerMergedSha)
+
+    // 2) 未合入分支提交（exitCode=1）-> missingShas，无 transientError
+    const notAncestor = await git.verifyRemoteBaseAlignment!({
+      root: repo,
+      baseRef: 'main',
+      requiredShas: [unmergedSha],
+    })
+    expect(notAncestor.aligned).toBe(false)
+    expect(notAncestor.missingShas).toEqual([unmergedSha])
+    expect(notAncestor.transientError).toBeUndefined()
+    expect(notAncestor.resolvedHeadSha).toBe(peerMergedSha)
+
+    // 3) 不存在的提交对象（exitCode=128）-> transientError + errorShas + resolvedHeadSha，绝不吞错为 missingShas
+    const fakeSha = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'
+    const errored = await git.verifyRemoteBaseAlignment!({
+      root: repo,
+      baseRef: 'main',
+      requiredShas: [fakeSha],
+    })
+    expect(errored.aligned).toBe(false)
+    expect(errored.missingShas).toBeUndefined()
+    expect(errored.errorShas).toEqual([fakeSha])
+    expect(errored.transientError).toContain(peerMergedSha.slice(0, 8))
+    expect(errored.transientError).toMatch(/exit=128/)
+    expect(errored.resolvedHeadSha).toBe(peerMergedSha)
   })
 })

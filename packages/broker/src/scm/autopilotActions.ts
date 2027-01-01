@@ -344,6 +344,7 @@ export async function runBrokerFallbackMerge(params: {
   async function finalizeMerged(
     mergedAt = deps.now().toISOString(),
     remoteStatus?: TaskRemoteStatus,
+    mergeCommitSha?: string,
   ): Promise<{ handled: boolean; result: TaskRemoteStatus }> {
     clearRetryTrackers(chatId)
     state = { ...state, phase: 'merged', updatedAt: mergedAt }
@@ -353,11 +354,26 @@ export async function runBrokerFallbackMerge(params: {
     await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
     const base = remoteStatus ?? incoming
     const basePr = remoteStatus?.pr ?? pr
+    const { mergeCommitSha: _staleMergeCommitSha, ...sanitizedBasePr } = basePr
+    const authoritativeMergeSha = (
+      typeof mergeCommitSha === 'string' && mergeCommitSha.trim().length > 0
+        ? mergeCommitSha.trim()
+        : remoteStatus?.pr?.state === 'merged' &&
+            typeof remoteStatus.pr.mergeCommitSha === 'string' &&
+            remoteStatus.pr.mergeCommitSha.trim().length > 0
+          ? remoteStatus.pr.mergeCommitSha.trim()
+          : undefined
+    )?.slice(0, 64)
     return {
       handled: true,
       result: {
         ...base,
-        pr: { ...basePr, state: 'merged', mergedAt: basePr.mergedAt ?? mergedAt },
+        pr: {
+          ...sanitizedBasePr,
+          state: 'merged',
+          mergedAt: sanitizedBasePr.mergedAt ?? mergedAt,
+          ...(authoritativeMergeSha !== undefined ? { mergeCommitSha: authoritativeMergeSha } : {}),
+        },
         mergedIntoBase: true,
         delivery: state,
       },
@@ -393,7 +409,7 @@ export async function runBrokerFallbackMerge(params: {
       ...(incoming.headSha !== undefined ? { headSha: incoming.headSha } : {}),
     })
     if (mergeRes.merged) {
-      return finalizeMerged(deps.now().toISOString())
+      return finalizeMerged(deps.now().toISOString(), undefined, mergeRes.sha)
     }
     const retry = consumeTransientMergeRetry(
       transientMergeRetries,

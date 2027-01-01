@@ -126,7 +126,9 @@ function mapGitHubPr(
   const autoMergeMethod =
     autoMergeObj !== null ? mapGitHubMergeMethod(autoMergeObj.merge_method) : undefined
   const mergeCommitSha =
-    typeof raw.merge_commit_sha === 'string' && raw.merge_commit_sha.length > 0
+    state === 'merged' &&
+    typeof raw.merge_commit_sha === 'string' &&
+    raw.merge_commit_sha.length > 0
       ? raw.merge_commit_sha.slice(0, 64)
       : undefined
   const pr: TaskPrInfo = {
@@ -521,7 +523,10 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         pr = mapped.pr
         if (mapped.headSha !== undefined) resolvedSha = mapped.headSha
         else if (pr.state === 'merged') resolvedSha = undefined
-        if (pr.state === 'open' && pr.mergeable === undefined) {
+        if (
+          (pr.state === 'open' && pr.mergeable === undefined) ||
+          (pr.state === 'merged' && pr.mergeCommitSha === undefined)
+        ) {
           const detailRes = await request(
             input.account,
             input.token,

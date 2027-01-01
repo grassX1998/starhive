@@ -279,6 +279,46 @@ describe('verifyAutoFix planner (Strategy B opt-in)', () => {
     }
   })
 
+  it('guards verifyAutoFix edge cases: vcsKind=undefined never assumes non-git inplace, git-local uses worktree + completed', () => {
+    const ledger = makeLedgerWithVerify({
+      verificationPolicy: { mode: 'auto', onFail: 'auto_fix' },
+    })
+    ledger.stages = ledger.stages!.map(s =>
+      s.id === 's1' ? { ...s, workspaceMode: 'inplace' as const, advanceOn: 'completed' as const } : s,
+    )
+    const verifyStage = ledger.stages.find(s => s.id === MISSION_VERIFY_STAGE_ID)!
+
+    // 1) inspectProject 瞬态失败（vcsKind=undefined）绝不误判 non-git 透传 inplace
+    const unknownPlan = planVerifyAutoFix({
+      ledger,
+      verifyStage,
+      verifyResult: makeFailVerifyResult(),
+      failReason: '验收未通过',
+      nowIso: NOW,
+    })
+    expect(unknownPlan.action).toBe('auto_fix')
+    if (unknownPlan.action === 'auto_fix') {
+      expect(unknownPlan.fixStage.workspaceMode).toBe('worktree')
+      expect(unknownPlan.fixStage.advanceOn).toBe('pr_merged')
+    }
+
+    // 2) git-local 无远端 -> worktree + advanceOn=completed（不要求创建 PR）
+    const localPlan = planVerifyAutoFix({
+      ledger,
+      verifyStage,
+      verifyResult: makeFailVerifyResult(),
+      failReason: '验收未通过',
+      vcsKind: 'git-local',
+      nowIso: NOW,
+    })
+    expect(localPlan.action).toBe('auto_fix')
+    if (localPlan.action === 'auto_fix') {
+      expect(localPlan.fixStage.workspaceMode).toBe('worktree')
+      expect(localPlan.fixStage.advanceOn).toBe('completed')
+      expect(localPlan.fixStage.prompt).toContain('本地仓无远端')
+    }
+  })
+
   it('planRerunVerify skips unfinished verify-fix stages and resets __verify__ dependsOn to active execute leaves', () => {
     const ledger = makeLedgerWithVerify({ phase: 'paused', pausedReason: 'verify-fix-1 卡死' })
     const s1 = ledger.stages![0]!

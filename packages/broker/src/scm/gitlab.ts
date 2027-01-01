@@ -114,11 +114,13 @@ function mapGitLabMr(
         ? false
         : undefined
   const rawMergeSha =
-    typeof raw.merge_commit_sha === 'string' && raw.merge_commit_sha.length > 0
-      ? raw.merge_commit_sha
-      : typeof raw.squash_commit_sha === 'string' && raw.squash_commit_sha.length > 0
-        ? raw.squash_commit_sha
-        : undefined
+    state === 'merged'
+      ? typeof raw.merge_commit_sha === 'string' && raw.merge_commit_sha.length > 0
+        ? raw.merge_commit_sha
+        : typeof raw.squash_commit_sha === 'string' && raw.squash_commit_sha.length > 0
+          ? raw.squash_commit_sha
+          : undefined
+      : undefined
   const mergeCommitSha = rawMergeSha?.slice(0, 64)
   const pr: TaskPrInfo = {
     number,
@@ -362,9 +364,15 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     )
     if (res.status >= 200 && res.status < 300 && typeof res.json === 'object' && res.json !== null) {
       const json = res.json as Record<string, unknown>
+      const rawSha =
+        typeof json.merge_commit_sha === 'string' && json.merge_commit_sha.length > 0
+          ? json.merge_commit_sha
+          : typeof json.squash_commit_sha === 'string' && json.squash_commit_sha.length > 0
+            ? json.squash_commit_sha
+            : undefined
       return {
         merged: json.state === 'merged' || res.status === 200,
-        ...(typeof json.merge_commit_sha === 'string' ? { sha: json.merge_commit_sha } : {}),
+        ...(rawSha !== undefined ? { sha: rawSha.slice(0, 64) } : {}),
       }
     }
     throw mapScmHttpError('GitLab', '项目', res, input.token, '合并 GitLab Merge Request 失败')

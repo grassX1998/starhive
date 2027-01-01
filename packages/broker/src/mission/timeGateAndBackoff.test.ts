@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createInitialMissionLedger, readMissionLedger, writeMissionLedger } from '../chat/storage/missionStore.js'
 import { TaskTriggerEngine } from '../hostAgent/triggerEngine.js'
 import { TaskTriggerStore } from '../hostAgent/triggerStore.js'
+import { extractStageArtifactsFromDetail } from './contextBuilder.js'
 import { computeMissionProgress } from './ledgerTransitions.js'
 import { MissionRunner } from './missionRunner.js'
 import { computeInplaceBackoffMs, computeNextTimeGateDueAt } from './timeGate.js'
@@ -294,6 +295,264 @@ describe('MissionRunner runtime E2E: time_gate & INPLACE_LOCKED auto-backoff', (
     expect(afterRelease?.stages?.[0]?.chatId).toBe('stage-task-retried-1')
     expect(afterRelease?.stages?.[0]?.waitingHolderChatId).toBeUndefined()
     expect(afterRelease?.stages?.[0]?.failureCount).toBe(0)
+    runner.stop()
+  })
+
+  it('extractStageArtifactsFromDetail never writes or inherits mergeCommitSha outside merged state', () => {
+    const openRes = extractStageArtifactsFromDetail({
+      remoteStatus: {
+        pr: { number: 10, state: 'open', mergeCommitSha: 'stale-open-sha' },
+      },
+    })
+    expect(openRes.artifacts?.prState).toBe('open')
+    expect(openRes.artifacts?.mergeCommitSha).toBeUndefined()
+
+    // 即使旧账本在 pr_open 态残留了 mergeCommitSha，转 merged 时若新 detail 无权威 SHA（如 GitLab FF-Rebase）绝不继承脏值
+    const mergedWithoutSha = extractStageArtifactsFromDetail(
+      { remoteStatus: { pr: { number: 10, state: 'merged' }, mergedIntoBase: true } },
+      { prNumber: 10, prState: 'open', mergeCommitSha: 'stale-open-sha' },
+    )
+    expect(mergedWithoutSha.artifacts?.prState).toBe('merged')
+    expect(mergedWithoutSha.artifacts?.mergeCommitSha).toBeUndefined()
+
+    // 已确认 merged 态的权威 SHA 在无 remoteStatus 的后续刷新中保留
+    const mergedKept = extractStageArtifactsFromDetail(
+      { lastAssistantText: 'done' },
+      { prNumber: 10, prState: 'merged', mergeCommitSha: 'real-merged-sha' },
+    )
+    expect(mergedKept.artifacts?.mergeCommitSha).toBe('real-merged-sha')
+  })
+
+  it('self-heals stale upstream mergeCommitSha via 0-Token SCM refresh, persists waitingAttempt across restarts, resamples clock after IO, and falls back to timer when wakeup returns false', async () => {
+    let clockMs = Date.parse('2026-12-27T10:00:00.000Z')
+    const now = () => new Date(clockMs)
+
+    // 1) 在途脏账本（GitHub open 态测试合并 SHA -> exit=128 errorShas）经 0-Token refreshTaskRemoteStatus 修正后一次自愈放行 __verify__
+    const healId = 'mission-self-heal-1'
+    await writeMissionLedger(root, healId, {
+      ...createInitialMissionLedger({
+        goal: '在途脏账本自愈',
+        nowIso: now().toISOString(),
+        stages: [
+          { id: 's1', title: 'S1', prompt: 'p1', projectPath: '/repo/demo', baseRef: 'main' },
+          { id: '__verify__', kind: 'verify', title: '验收', prompt: 'v', projectPath: '/repo/demo', dependsOn: ['s1'], advanceOn: 'completed' },
+        ],
+      }),
+      phase: 'waiting_trigger',
+      waitingReason: '旧基线等待',
+      stages: [
+        {
+          id: 's1', title: 'S1', prompt: 'p1', projectPath: '/repo/demo', dependsOn: [], status: 'merged', advanceOn: 'pr_merged',
+          chatId: 's1-chat', baseRef: 'main', artifacts: { prNumber: 101, prState: 'merged', mergeCommitSha: 'poisoned0000' },
+          failureCount: 0, updatedAt: now().toISOString(),
+        },
+        {
+          id: '__verify__', kind: 'verify', title: '验收', prompt: 'v', projectPath: '/repo/demo', dependsOn: ['s1'], status: 'pending',
+          advanceOn: 'completed', waitingUntil: '2026-12-27T10:05:00.000Z', waitingAttempt: 2, failureCount: 0, updatedAt: now().toISOString(),
+        },
+      ],
+    })
+
+    const dispatched: CreateMissionStageTaskInput[] = []
+    const alignCalls: Array<readonly string[]> = []
+    const healRunner = new MissionRunner({
+      brokerRoot: root,
+      selfDeviceId: 'dev-local',
+      now,
+      createStageTask: async input => {
+        dispatched.push(input)
+        return { chatId: `heal-v-${dispatched.length}` }
+      },
+      getTaskDetail: async () => null,
+      inspectProject: async () => ({ vcsKind: 'git-remote', defaultBranch: 'main' }),
+      verifyRemoteBaseAlignment: async req => {
+        alignCalls.push([...req.requiredShas])
+        if (req.requiredShas.includes('poisoned0000')) {
+          return {
+            aligned: false,
+            errorShas: ['poisoned0000'],
+            transientError: 'git merge-base --is-ancestor 校验异常：exit=128 Not a valid commit name poisoned0000',
+            resolvedHeadSha: 'auth99990000',
+          }
+        }
+        return { aligned: true, resolvedHeadSha: 'auth99990000' }
+      },
+      refreshTaskRemoteStatus: async () => ({
+        provider: 'github',
+        host: 'github.com',
+        ownerRepo: 'org/repo',
+        branch: 'feat/s1',
+        baseBranch: 'main',
+        pr: { number: 101, title: 'S1', url: 'https://github.com/org/repo/pull/101', state: 'merged', draft: false, mergeCommitSha: 'auth99990000' },
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+        mergedIntoBase: true,
+        syncedAt: now().toISOString(),
+      }),
+    })
+
+    // resumeMission 清理陈旧 waitingUntil / waitingAttempt，触发自愈并一次放行 __verify__（绝不空转）
+    const healed = await healRunner.resumeMission(healId)
+    expect(healed.phase).toBe('running')
+    expect(healed.stages?.[0]?.artifacts?.mergeCommitSha).toBe('auth99990000')
+    expect(healed.stages?.[1]?.status).toBe('running')
+    expect(healed.stages?.[1]?.waitingUntil).toBeUndefined()
+    expect(healed.stages?.[1]?.waitingAttempt).toBeUndefined()
+    expect(alignCalls).toEqual([['poisoned0000'], ['auth99990000']])
+    expect(dispatched).toHaveLength(1)
+    healRunner.stop()
+
+    // 2) 跨设备边界：stage.deviceId !== selfDeviceId 时不误查本机 verifyRemoteBaseAlignment
+    const remoteDevId = 'mission-remote-dev-verify'
+    await writeMissionLedger(root, remoteDevId, {
+      ...createInitialMissionLedger({
+        goal: '跨设备 verify 不误查本机',
+        nowIso: now().toISOString(),
+        stages: [
+          { id: 's1', title: 'S1', prompt: 'p', projectPath: '/remote/repo', deviceId: 'dev-remote' },
+          { id: '__verify__', kind: 'verify', title: '验收', prompt: 'v', projectPath: '/remote/repo', deviceId: 'dev-remote', dependsOn: ['s1'], advanceOn: 'completed' },
+        ],
+      }),
+      phase: 'running',
+      stages: [
+        { id: 's1', title: 'S1', prompt: 'p', projectPath: '/remote/repo', deviceId: 'dev-remote', dependsOn: [], status: 'merged', advanceOn: 'pr_merged', artifacts: { prNumber: 1, prState: 'merged', mergeCommitSha: 'remote-sha' }, failureCount: 0, updatedAt: now().toISOString() },
+        { id: '__verify__', kind: 'verify', title: '验收', prompt: 'v', projectPath: '/remote/repo', deviceId: 'dev-remote', dependsOn: ['s1'], status: 'pending', advanceOn: 'completed', failureCount: 0, updatedAt: now().toISOString() },
+      ],
+    })
+    const verifySpy = vi.fn(async () => ({ aligned: false, transientError: 'must not run locally' }))
+    const remoteRunner = new MissionRunner({
+      brokerRoot: root,
+      selfDeviceId: 'dev-local',
+      now,
+      createStageTask: async () => ({ chatId: 'remote-verify-chat' }),
+      getTaskDetail: async () => null,
+      inspectProject: async () => ({ vcsKind: 'git-remote', defaultBranch: 'main' }),
+      verifyRemoteBaseAlignment: verifySpy,
+    })
+    await remoteRunner.recoverOnStart()
+    expect(verifySpy).not.toHaveBeenCalled()
+    expect((await readMissionLedger(root, remoteDevId))?.stages?.[1]?.status).toBe('running')
+    remoteRunner.stop()
+
+    // 3) 后置时钟重采样（verify 耗时 6s -> retryAtIso = afterCheck + 10s）+ waitingAttempt 跨重启 1->2->3->paused + scheduleMissionWakeup=false 降级兜底定时器
+    const persistId = 'mission-persist-backoff'
+    await writeMissionLedger(root, persistId, {
+      ...createInitialMissionLedger({
+        goal: '退避重启续接与双保险唤醒',
+        nowIso: now().toISOString(),
+        stages: [
+          { id: 's1', title: 'S1', prompt: 'p', projectPath: '/repo/demo', baseRef: 'main' },
+          { id: '__verify__', kind: 'verify', title: '验收', prompt: 'v', projectPath: '/repo/demo', dependsOn: ['s1'], advanceOn: 'completed' },
+        ],
+      }),
+      phase: 'running',
+      stages: [
+        { id: 's1', title: 'S1', prompt: 'p', projectPath: '/repo/demo', dependsOn: [], status: 'merged', advanceOn: 'pr_merged', baseRef: 'main', artifacts: { prNumber: 2, prState: 'merged', mergeCommitSha: 'lag-sha' }, failureCount: 0, updatedAt: now().toISOString() },
+        { id: '__verify__', kind: 'verify', title: '验收', prompt: 'v', projectPath: '/repo/demo', dependsOn: ['s1'], status: 'pending', advanceOn: 'completed', failureCount: 0, updatedAt: now().toISOString() },
+      ],
+    })
+    const makePersistRunner = () =>
+      new MissionRunner({
+        brokerRoot: root,
+        now,
+        createStageTask: async () => ({ chatId: 'never' }),
+        getTaskDetail: async () => null,
+        inspectProject: async () => ({ vcsKind: 'git-remote', defaultBranch: 'main' }),
+        verifyRemoteBaseAlignment: async () => {
+          clockMs += 6_000 // 模拟 git fetch 耗时 6s
+          return { aligned: false, missingShas: ['lag-sha'], resolvedHeadSha: 'oldhead00' }
+        },
+        scheduleMissionWakeup: async () => false, // 模拟持久化触发器引擎不可用 -> 降级内存兜底
+      })
+
+    const r1 = makePersistRunner()
+    await r1.recoverOnStart() // attempt 1 (10s after check)
+    let st = (await readMissionLedger(root, persistId))?.stages?.[1]
+    expect(st?.waitingAttempt).toBe(1)
+    expect(st?.waitingUntil).toBe(new Date(clockMs + 10_000).toISOString())
+    r1.stop()
+
+    // 重启新实例 r2，推进至超期并由健康看门狗自动唤醒 -> attempt 2 (20s)
+    const r2 = makePersistRunner()
+    await r2.recoverOnStart()
+    clockMs += 11_000
+    await r2.runIdleNoPrWatchdogTick()
+    st = (await readMissionLedger(root, persistId))?.stages?.[1]
+    expect(st?.waitingAttempt).toBe(2)
+    expect(st?.waitingUntil).toBe(new Date(clockMs + 20_000).toISOString())
+
+    // attempt 3 (40s)
+    clockMs += 21_000
+    await r2.handleMissionWakeup(persistId, '__verify__')
+    st = (await readMissionLedger(root, persistId))?.stages?.[1]
+    expect(st?.waitingAttempt).toBe(3)
+    expect(st?.waitingUntil).toBe(new Date(clockMs + 40_000).toISOString())
+
+    // attempt 4 -> Fail-Closed paused 且清空 waitingAttempt / waitingUntil
+    clockMs += 41_000
+    await r2.handleMissionWakeup(persistId, '__verify__')
+    const finalPaused = await readMissionLedger(root, persistId)
+    expect(finalPaused?.phase).toBe('paused')
+    expect(finalPaused?.stages?.[1]?.waitingAttempt).toBeUndefined()
+    expect(finalPaused?.stages?.[1]?.waitingUntil).toBeUndefined()
+    r2.stop()
+  })
+
+  it('converges archived/missing stage tasks on live event, startup reconcile, and resume without leaving stuck running stages', async () => {
+    const nowIso = '2026-12-27T11:00:00.000Z'
+    const missionId = 'mission-archived-stage'
+    await writeMissionLedger(root, missionId, {
+      ...createInitialMissionLedger({
+        goal: '子任务归档收敛测试',
+        nowIso,
+        stages: [{ id: 's1', title: 'S1', prompt: 'p', projectPath: '/repo/demo', advanceOn: 'pr_merged' }],
+      }),
+      phase: 'running',
+      stages: [
+        {
+          id: 's1', title: 'S1', prompt: 'p', projectPath: '/repo/demo', dependsOn: [], status: 'running',
+          advanceOn: 'pr_merged', chatId: 'child-arch-1', failureCount: 0, updatedAt: nowIso,
+        },
+      ],
+    })
+
+    const details = new Map<string, Record<string, unknown>>([
+      ['child-arch-1', { chatId: 'child-arch-1', turnState: 'idle', archived: true }],
+    ])
+    const runner = new MissionRunner({
+      brokerRoot: root,
+      now: () => new Date(nowIso),
+      createStageTask: async () => ({ chatId: 'child-arch-retry-2' }),
+      getTaskDetail: async id => details.get(id) ?? null,
+    })
+
+    // 1) 启动对账命中 archived=true -> Fail-Closed pause 且解绑 taskToStage，绝不僵死 running
+    await runner.recoverOnStart()
+    let ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.phase).toBe('paused')
+    expect(ledger?.stages?.[0]?.status).toBe('paused')
+    expect(ledger?.pausedReason).toContain('已归档')
+    expect(runner.isStageTask('child-arch-1')).toBe(false)
+
+    // 2) resumeMission(retryFailedStages=true) 对 detail===null 的残留 running 阶段同样重置重派
+    await writeMissionLedger(root, missionId, {
+      ...ledger!,
+      phase: 'paused',
+      stages: [{ ...ledger!.stages![0]!, status: 'running', chatId: 'child-missing-99' }],
+    })
+    const resumed = await runner.resumeMission(missionId)
+    expect(resumed.phase).toBe('running')
+    expect(resumed.stages?.[0]?.status).toBe('running')
+    expect(resumed.stages?.[0]?.chatId).toBe('child-arch-retry-2')
+    expect(runner.isStageTask('child-missing-99')).toBe(false)
+    expect(runner.isStageTask('child-arch-retry-2')).toBe(true)
+
+    // 3) 运行中收到实时 onTaskArchived -> 立即暂停并解绑
+    details.set('child-arch-retry-2', { chatId: 'child-arch-retry-2', turnState: 'running', archived: true })
+    await runner.onTaskArchived('child-arch-retry-2')
+    ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.phase).toBe('paused')
+    expect(ledger?.stages?.[0]?.status).toBe('paused')
+    expect(runner.isStageTask('child-arch-retry-2')).toBe(false)
     runner.stop()
   })
 })

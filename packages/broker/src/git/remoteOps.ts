@@ -2,6 +2,7 @@ import { basename, dirname, isAbsolute, resolve } from 'node:path'
 
 import type { BrokerReqBody, BrokerResBody, GitRemoteEntry } from '@starhive/protocol'
 
+import { checkIsAncestorTriState, resolveRefSha } from './baseRef.js'
 import { withGitAuth, type ResolvedGitAuth } from './gitAuth.js'
 import { parseGitRemoteUrl } from './remoteUrl.js'
 import { isValidGitRefName } from './worktree.js'
@@ -92,9 +93,61 @@ export interface GitInitRepoResult {
   branch?: string
 }
 
+export interface GitVerifyRemoteBaseInput {
+  root: string
+  baseRef: string
+  remote?: string
+  requiredShas: readonly string[]
+}
+
+export interface GitVerifyRemoteBaseResult {
+  aligned: boolean
+  missingShas?: string[]
+  errorShas?: string[]
+  transientError?: string
+  resolvedHeadSha?: string
+  resolvedRef?: string
+}
+
+/**
+ * 规范化单分支 fetch 目标：
+ * - 剥离 `<remote>/`、`refs/remotes/<remote>/` 与 `refs/heads/` 前缀；
+ * - 常规分支返回显式 refspec `+refs/heads/<branch>:refs/remotes/<remote>/<branch>`，确保强刷远端跟踪引用；
+ * - 其他 `refs/...` 保留原 ref 原样拉取。
+ */
+export function buildRemoteFetchRefspec(
+  remote: string,
+  rawRef: string,
+): { refspec: string; trackingRef?: string; branch?: string } {
+  const trimmed = rawRef.trim()
+  const remoteTrackingPrefix = `refs/remotes/${remote}/`
+  const remoteShortPrefix = `${remote}/`
+  const headsPrefix = 'refs/heads/'
+  let branch: string | undefined
+  if (trimmed.startsWith(remoteTrackingPrefix)) {
+    branch = trimmed.slice(remoteTrackingPrefix.length)
+  } else if (trimmed.startsWith(headsPrefix)) {
+    branch = trimmed.slice(headsPrefix.length)
+  } else if (trimmed.startsWith(remoteShortPrefix)) {
+    branch = trimmed.slice(remoteShortPrefix.length)
+  } else if (!trimmed.startsWith('refs/')) {
+    branch = trimmed
+  }
+  if (branch !== undefined && branch.length > 0 && isValidGitRefName(branch)) {
+    const trackingRef = `refs/remotes/${remote}/${branch}`
+    return {
+      refspec: `+refs/heads/${branch}:${trackingRef}`,
+      trackingRef,
+      branch,
+    }
+  }
+  return { refspec: trimmed }
+}
+
 export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
   remoteInfo(input: BrokerReqBody<'git.remoteInfo'>): Promise<BrokerResBody<'git.remoteInfo'>>
   fetchRemote(input: BrokerReqBody<'git.fetch'>): Promise<void>
+  verifyRemoteBaseAlignment(input: GitVerifyRemoteBaseInput): Promise<GitVerifyRemoteBaseResult>
   pushRemote(input: BrokerReqBody<'git.push'>): Promise<BrokerResBody<'git.push'>>
   resolveMainRepoRoot(rootPath: string): Promise<string | null>
   initRepo(rootPath: string): Promise<GitInitRepoResult>
@@ -204,8 +257,13 @@ export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
     const auth = (await deps.resolveGitAuth?.(root, remote)) ?? null
     await deps.serialize(lockKey, async () => {
       await withGitAuth(auth, deps.getBaseEnv(), async gitAuth => {
-        const args = [...gitAuth.extraArgs, 'fetch', '--prune', '--no-tags', '--', remote]
-        if (input.ref !== undefined) args.push(input.ref)
+        const args = [...gitAuth.extraArgs, 'fetch']
+        if (input.ref === undefined) {
+          args.push('--prune', '--no-tags', '--', remote)
+        } else {
+          const { refspec } = buildRemoteFetchRefspec(remote, input.ref)
+          args.push('--no-tags', '--', remote, refspec)
+        }
         await deps.execGit(repoRoot, args, {
           write: true,
           timeoutMs: deps.fetchTimeoutMs,
@@ -213,6 +271,111 @@ export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
           redactSecretsList: gitAuth.secrets,
         })
       })
+    })
+  }
+
+  async function verifyRemoteBaseAlignment(
+    input: GitVerifyRemoteBaseInput,
+  ): Promise<GitVerifyRemoteBaseResult> {
+    const baseRef = input.baseRef.trim()
+    if (baseRef.length === 0) return { aligned: true }
+    if (!isValidGitRefName(baseRef)) {
+      return { aligned: false, transientError: `非法远端基线引用名：${baseRef}` }
+    }
+    const root = await deps.resolveRoot(input.root)
+    const repoRoot = await deps.resolveRepoTopLevel(root)
+    const lockKey = await deps.resolveRepoLockKey(repoRoot)
+    const remote = await pickTargetRemote(repoRoot, input.remote)
+    const { refspec, trackingRef, branch } = buildRemoteFetchRefspec(remote, baseRef)
+    const auth = (await deps.resolveGitAuth?.(root, remote)) ?? null
+
+    return deps.serialize(lockKey, async () => {
+      const fetchRes = await withGitAuth(auth, deps.getBaseEnv(), async gitAuth => {
+        const args = [...gitAuth.extraArgs, 'fetch', '--no-tags', '--', remote, refspec]
+        return deps.execGitWithStatus(repoRoot, args, {
+          write: true,
+          timeoutMs: deps.fetchTimeoutMs,
+          envOverrides: gitAuth.envOverrides,
+          redactSecretsList: gitAuth.secrets,
+        })
+      })
+      if (fetchRes.exitCode !== 0) {
+        const errText = fetchRes.stderr.trim().slice(0, 240)
+        return {
+          aligned: false,
+          transientError: `git fetch ${remote} ${branch ?? baseRef} 失败（exit=${String(fetchRes.exitCode)}）：${errText || '未知错误'}`,
+        }
+      }
+
+      const [trackingSha, fetchHeadSha] = await Promise.all([
+        trackingRef !== undefined ? resolveRefSha(deps.execGitWithStatus, repoRoot, trackingRef) : Promise.resolve(null),
+        resolveRefSha(deps.execGitWithStatus, repoRoot, 'FETCH_HEAD'),
+      ])
+      const resolvedRef =
+        trackingRef !== undefined && trackingSha !== null && (fetchHeadSha === null || trackingSha === fetchHeadSha)
+          ? trackingRef
+          : fetchHeadSha !== null
+            ? 'FETCH_HEAD'
+            : trackingRef !== undefined && trackingSha !== null
+              ? trackingRef
+              : undefined
+      const resolvedHeadSha =
+        resolvedRef === 'FETCH_HEAD'
+          ? (fetchHeadSha ?? undefined)
+          : (trackingSha ?? fetchHeadSha ?? undefined)
+
+      if (resolvedRef === undefined || resolvedHeadSha === undefined) {
+        return {
+          aligned: false,
+          transientError: `无法解析远端基线提交（${trackingRef ?? baseRef} 与 FETCH_HEAD 均无效）`,
+        }
+      }
+
+      if (input.requiredShas.length === 0) {
+        return { aligned: true, resolvedHeadSha, resolvedRef }
+      }
+
+      const missingShas: string[] = []
+      const errorShas: string[] = []
+      const errorDetails: string[] = []
+      for (const rawSha of input.requiredShas) {
+        const sha = rawSha.trim()
+        if (sha.length === 0) continue
+        if (!isValidGitRefName(sha)) {
+          errorShas.push(sha)
+          errorDetails.push(`${sha.slice(0, 12)}: 非法提交引用名`)
+          continue
+        }
+        const check = await checkIsAncestorTriState(deps.execGitWithStatus, repoRoot, sha, resolvedRef)
+        if (check.status === 'ancestor') continue
+        if (check.status === 'not_ancestor') {
+          missingShas.push(sha)
+          continue
+        }
+        errorShas.push(sha)
+        const stderrHint = check.stderr && check.stderr.length > 0 ? check.stderr.slice(0, 160) : '未知 git 错误'
+        errorDetails.push(`${sha.slice(0, 8)} (exit=${String(check.exitCode)}): ${stderrHint}`)
+      }
+
+      if (errorDetails.length > 0) {
+        return {
+          aligned: false,
+          ...(missingShas.length > 0 ? { missingShas } : {}),
+          errorShas,
+          transientError: `git merge-base --is-ancestor 校验异常（${resolvedRef}=${resolvedHeadSha.slice(0, 8)}）：${errorDetails.join('; ')}`.slice(
+            0,
+            400,
+          ),
+          resolvedHeadSha,
+          resolvedRef,
+        }
+      }
+      return {
+        aligned: missingShas.length === 0,
+        ...(missingShas.length > 0 ? { missingShas } : {}),
+        resolvedHeadSha,
+        resolvedRef,
+      }
     })
   }
 
@@ -328,6 +491,7 @@ export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
   return {
     remoteInfo,
     fetchRemote,
+    verifyRemoteBaseAlignment,
     pushRemote,
     resolveMainRepoRoot,
     initRepo,

@@ -16,8 +16,8 @@ import type { MissionProjectInspection } from './nonGitHandoff.js'
 import { isVerifyAutoFixStageId } from './verifyAutoFix.js'
 import { isVerifyMissionStage } from './verifyStageBuilder.js'
 
-/** Pre-Verify 远端基线同步退避间隔：5s -> 15s -> 30s，最多 3 次退避重试（0-Token，不扣子任务预算）。 */
-export const VERIFY_BASELINE_BACKOFF_DELAYS_MS = [5_000, 15_000, 30_000] as const
+/** Pre-Verify 远端基线同步退避间隔：10s -> 20s -> 40s，最多 3 次退避重试（0-Token，不扣子任务预算）。 */
+export const VERIFY_BASELINE_BACKOFF_DELAYS_MS = [10_000, 20_000, 40_000] as const
 
 /** `advanceOn='pr_merged'` 阶段首次检测到 `idle` 且无 PR 时的防抖复检延迟（20s）。 */
 export const DEFAULT_IDLE_NO_PR_DEBOUNCE_MS = 20_000
@@ -49,8 +49,10 @@ export interface VerifyRemoteBaseAlignmentInput {
 export interface VerifyRemoteBaseAlignmentResult {
   aligned: boolean
   missingShas?: string[]
+  errorShas?: string[]
   transientError?: string
   resolvedHeadSha?: string
+  resolvedRef?: string
 }
 
 export type PreVerifyGateResult =
@@ -201,7 +203,7 @@ export function evaluatePreVerifyGate(
   }
 }
 
-/** 通过主仓 `git fetch` + `git merge-base --is-ancestor` 核验远端 `origin/<baseRef>` 已包含全部上游合并提交。 */
+/** 通过主仓锁内原子 `git fetch` + 三态 `merge-base --is-ancestor` 核验远端基线已包含全部上游合并提交。 */
 export async function verifyRemoteBaseAlignmentWithGit(
   git: GitManager | null,
   input: VerifyRemoteBaseAlignmentInput,
@@ -209,6 +211,18 @@ export async function verifyRemoteBaseAlignmentWithGit(
   if (git === null) return { aligned: true }
   const baseRef = input.baseRef.trim()
   if (baseRef.length === 0) return { aligned: true }
+  if (git.verifyRemoteBaseAlignment !== undefined) {
+    try {
+      return await git.verifyRemoteBaseAlignment({
+        root: input.projectPath,
+        baseRef,
+        requiredShas: input.requiredShas,
+      })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      return { aligned: false, transientError: `远端基线校验异常：${msg.slice(0, 240)}` }
+    }
+  }
   try {
     await git.fetch({ root: input.projectPath, ref: baseRef })
   } catch (err) {
@@ -245,14 +259,36 @@ export async function verifyRemoteBaseAlignmentWithGit(
   }
 
   const missingShas: string[] = []
+  const errorShas: string[] = []
+  const errorDetails: string[] = []
   for (const sha of input.requiredShas) {
-    const ok = await git.isAncestor(input.projectPath, sha, targetRef).catch(() => false)
-    if (!ok) missingShas.push(sha)
+    try {
+      const ok = await git.isAncestor(input.projectPath, sha, targetRef)
+      if (!ok) missingShas.push(sha)
+    } catch (err) {
+      errorShas.push(sha)
+      const msg = err instanceof Error ? err.message : String(err)
+      errorDetails.push(`${sha.slice(0, 8)}: ${msg.slice(0, 160)}`)
+    }
+  }
+  if (errorDetails.length > 0) {
+    return {
+      aligned: false,
+      ...(missingShas.length > 0 ? { missingShas } : {}),
+      errorShas,
+      transientError: `git merge-base --is-ancestor 校验异常（${targetRef}=${resolvedHeadSha?.slice(0, 8) ?? 'unknown'}）：${errorDetails.join('; ')}`.slice(
+        0,
+        400,
+      ),
+      ...(resolvedHeadSha !== undefined ? { resolvedHeadSha } : {}),
+      resolvedRef: targetRef,
+    }
   }
   return {
     aligned: missingShas.length === 0,
     ...(missingShas.length > 0 ? { missingShas } : {}),
     ...(resolvedHeadSha !== undefined ? { resolvedHeadSha } : {}),
+    resolvedRef: targetRef,
   }
 }
 
@@ -424,6 +460,7 @@ export function applyStageNoOpSkipped(
       delete next.errorReason
       delete next.waitingUntil
       delete next.waitingHolderChatId
+      delete next.waitingAttempt
       return next
     },
     nowIso,
@@ -436,18 +473,27 @@ export function applyStageNoOpSkipped(
   return mapped
 }
 
-/** Pre-Verify 远端基线同步退避：保持阶段 `pending`、不扣预算、不增 `failureCount`，挂起 `waiting_trigger`。 */
+/** Pre-Verify 远端基线同步退避：保持阶段 `pending`、不扣预算、不增 `failureCount`，持久化 `waitingAttempt` 并挂起 `waiting_trigger`。 */
 export function applyVerifyBaselineWaiting(
   prev: MissionLedger,
   stageId: string,
   retryAtIso: string,
   waitingReason: string,
   nowIso: string,
+  attempt?: number,
 ): MissionLedger {
+  const safeAttempt =
+    attempt !== undefined ? Math.min(10, Math.max(0, Math.floor(attempt))) : undefined
   const next = mapMissionStage(
     prev,
     stageId,
-    s => ({ ...s, status: 'pending' as const, waitingUntil: retryAtIso, updatedAt: nowIso }),
+    s => ({
+      ...s,
+      status: 'pending' as const,
+      waitingUntil: retryAtIso,
+      ...(safeAttempt !== undefined ? { waitingAttempt: safeAttempt } : {}),
+      updatedAt: nowIso,
+    }),
     nowIso,
   )
   return {

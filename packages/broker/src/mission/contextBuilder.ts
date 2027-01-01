@@ -67,7 +67,9 @@ export function extractStageArtifactsFromDetail(
       : typeof pr?.draft === 'boolean'
         ? pr.draft
         : existing?.prDraft
-  const mergeCommitSha = asStr(pr?.mergeCommitSha) ?? existing?.mergeCommitSha
+  const existingMergeSha = existing?.prState === 'merged' ? existing.mergeCommitSha : undefined
+  const mergeCommitSha =
+    prState === 'merged' ? (asStr(pr?.mergeCommitSha) ?? existingMergeSha) : undefined
   const noOp = existing?.noOp
   const rawChanged = Array.isArray(detail.changedFiles)
     ? detail.changedFiles

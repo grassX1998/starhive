@@ -43,8 +43,9 @@ function buildFixStagePrompt(input: {
   round: number
   maxRounds: number
   isNonGit: boolean
+  isGitLocal: boolean
 }): string {
-  const { ledger, verifyResult, round, maxRounds, isNonGit } = input
+  const { ledger, verifyResult, round, maxRounds, isNonGit, isGitLocal } = input
   const blocking = verifyResult.findings.filter(f => f.severity === 'P0' || f.severity === 'P1')
   const unmetCriteria = (verifyResult.criteriaResults ?? []).filter(c => c.status === 'unmet')
   const acById = new Map((ledger.acceptanceCriteria ?? []).map(ac => [ac.id, ac]))
@@ -127,7 +128,9 @@ function buildFixStagePrompt(input: {
     '2. 在本地重新运行失败检查项及仓库验证命令，确保全部通过；',
     isNonGit
       ? '3. 完成后汇报修复摘要与验证证据，等待主控重跑终态自动验收。'
-      : '3. 按仓库交付规范提交修复、创建 PR 并推进合入主分支；PR 合并后 Broker 将自动重跑终态验收。若对齐最新远端基线（`origin/<base>`）后确认缺陷已不存在且全部验收命令全绿，请保持工作区零改动并输出实测证据后结束（无需创建空提交或空 PR），Broker 将自动跳过本修复阶段并重跑终态验收。',
+      : isGitLocal
+        ? '3. 在当前隔离 worktree 分支完成本地提交并汇报修复摘要与验证证据（本地仓无远端，无需 push 或创建 PR），等待主控重跑终态自动验收。'
+        : '3. 按仓库交付规范提交修复、创建 PR 并推进合入主分支；PR 合并后 Broker 将自动重跑终态验收。若对齐最新远端基线（`origin/<base>`）后确认缺陷已不存在且全部验收命令全绿，请保持工作区零改动并输出实测证据后结束（无需创建空提交或空 PR），Broker 将自动跳过本修复阶段并重跑终态验收。',
   )
 
   const text = sections.join('\n')
@@ -223,14 +226,12 @@ export function planVerifyAutoFix(input: {
   }
 
   const executeStages = stages.filter(s => !isVerifyMissionStage(s))
-  const isNonGit =
-    vcsKind === 'non-git' ||
-    (vcsKind === undefined &&
-      executeStages.length > 0 &&
-      executeStages.every(s => s.advanceOn === 'completed'))
-  const advanceOn = isNonGit ? 'completed' : 'pr_merged'
+  // 严禁在 inspectProject 瞬态失败（vcsKind === undefined）时仅凭 advanceOn === 'completed' 误判为 non-git 并透传 inplace
+  const isNonGit = vcsKind === 'non-git'
+  const isGitLocal = vcsKind === 'git-local'
+  const advanceOn = isNonGit || isGitLocal ? 'completed' : 'pr_merged'
 
-  // Git 仓优先选取最后一个非 inplace（且 advanceOn === 'pr_merged'）的实施阶段继承配置，严禁透传 inplace
+  // Git 仓（含未知/瞬态失败兜底）强制走 worktree，优先选取非 inplace 的实施阶段继承配置，严禁透传 inplace
   const reversedExec = [...executeStages].reverse()
   const templateStage = isNonGit
     ? executeStages[executeStages.length - 1]
@@ -257,6 +258,7 @@ export function planVerifyAutoFix(input: {
       round: nextRound,
       maxRounds,
       isNonGit,
+      isGitLocal,
     }),
     projectPath: verifyStage.projectPath,
     dependsOn: [...verifyStage.dependsOn],

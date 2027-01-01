@@ -7,48 +7,27 @@
 import { lstat, rm } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 
-import {
-  FS_CHUNK_BYTES,
-  MAX_EDITABLE_FILE_BYTES,
-  type BrokerReqBody,
-  type BrokerResBody,
-} from '@starhive/protocol'
+import { FS_CHUNK_BYTES, MAX_EDITABLE_FILE_BYTES, type BrokerReqBody, type BrokerResBody } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import { expandHome } from '../shared/paths.js'
-import {
-  assertPathAllowed as assertSensitivePathAllowed,
-  defaultAllowedGitRoots,
-  defaultSensitiveRoots,
-} from '../shared/sensitivePaths.js'
+import { assertPathAllowed as assertSensitivePathAllowed, defaultAllowedGitRoots, defaultSensitiveRoots } from '../shared/sensitivePaths.js'
 import { checkIsAncestor, countAheadOfBase, resolveEffectiveBaseRef, resolveRefSha as resolveCommitRefSha, runBranchMergeCheck, runDiffBranch, runDiffPatch } from './baseRef.js'
 import { GitError, SAFE_GIT_CONFIG_ARGS, buildGitEnv, buildSafeGitArgs, classifyFailure, collectRepoDriverDisableArgs, isMissingBase, isUnbornHead, normalizeGitPath, resolvePorcelainTargetPath, runGitChild } from './env.js'
 import type { ResolvedGitAuth } from './gitAuth.js'
-import {
-  BRANCH_REF_FORMAT,
-  parseBranches,
-  parseStatus,
-} from './parser.js'
-import { createGitRemoteOps } from './remoteOps.js'
-import {
-  locateGitBinary,
-  mergePathIntoEnv,
-  type LocatedGit,
-  type WindowsRegistryPathReader,
-} from './locate.js'
+import { BRANCH_REF_FORMAT, parseBranches, parseStatus } from './parser.js'
+import { createGitRemoteOps, type GitVerifyRemoteBaseInput, type GitVerifyRemoteBaseResult } from './remoteOps.js'
+import { locateGitBinary, mergePathIntoEnv, type LocatedGit, type WindowsRegistryPathReader } from './locate.js'
 import { createGitLocalOps, type GitDirectoryInspection, type GitInitProjectInput, type GitInitProjectResult, type GitMergeLocalInput } from './localOps.js'
 import { createGitPatchMigrateOps, type GitDirtyInspection, type GitMigrateUncommittedInput, type GitMigrateUncommittedResult } from './patchMigrate.js'
 import { isValidGitRefName, resolveExistingRealpath } from './worktree.js'
-import {
-  createGitWorktreeOps,
-  type GitExecOptions,
-  type WorktreeCreateHooks,
-} from './worktreeOps.js'
+import { createGitWorktreeOps, type GitExecOptions, type WorktreeCreateHooks } from './worktreeOps.js'
 
 export { GitError, SAFE_GIT_CONFIG_ARGS, buildGitEnv, buildSafeGitArgs, normalizeGitPath }
 export type { GitDirectoryInspection, GitInitProjectInput, GitInitProjectResult, GitMergeLocalInput } from './localOps.js'
 export type { GitDirtyInspection, GitMigrateUncommittedInput, GitMigrateUncommittedResult } from './patchMigrate.js'
+export type { GitVerifyRemoteBaseInput, GitVerifyRemoteBaseResult } from './remoteOps.js'
 export type { WorktreeCreateHooks } from './worktreeOps.js'
 
 export interface GitManagerOptions {
@@ -118,6 +97,8 @@ export interface GitManager {
   syncBranch?(root: string): Promise<string | null>
   remoteInfo(input: BrokerReqBody<'git.remoteInfo'>): Promise<BrokerResBody<'git.remoteInfo'>>
   fetch(input: BrokerReqBody<'git.fetch'>): Promise<void>
+  /** 锁内原子 fetch 显式 refspec 并三态校验 requiredShas 是否均已合入远端基线。 */
+  verifyRemoteBaseAlignment?(input: GitVerifyRemoteBaseInput): Promise<GitVerifyRemoteBaseResult>
   push(input: BrokerReqBody<'git.push'>): Promise<BrokerResBody<'git.push'>>
   resolveMainRepoRoot?(rootPath: string): Promise<string | null>
   initRepo?(rootPath: string): Promise<{ initialized: boolean; createdInitialCommit: boolean; branch?: string }>
@@ -633,6 +614,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     syncBranch,
     remoteInfo: remoteOps.remoteInfo,
     fetch: remoteOps.fetchRemote,
+    verifyRemoteBaseAlignment: remoteOps.verifyRemoteBaseAlignment,
     push: remoteOps.pushRemote,
     resolveMainRepoRoot: remoteOps.resolveMainRepoRoot,
     initRepo: remoteOps.initRepo,

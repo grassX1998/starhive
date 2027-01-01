@@ -5,11 +5,13 @@ import { join } from 'node:path'
 
 import {
   DEFAULT_ENGINE,
+  MIN_TASK_TRIGGER_DELAY_SECONDS,
   STARHIVE_BOT_ID,
   chatSendAnyBodySchema,
   chatSendV3BodySchema,
   type HostAgentStreamEvent,
   type MissionLedger,
+  type TaskTriggerRecord,
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -627,5 +629,96 @@ describe('wireBroker 跨工作区派发与 bot_ui Fail-Closed 校验广播', () 
     } else {
       expect(starhivePublish).not.toHaveBeenCalled()
     }
+  })
+
+  it('schedules timer wakeups with bounded delaySeconds, falls back on trigger error, and surfaces wake_mission in listRelatedTriggers', async () => {
+    const root = await makeRoot()
+    const missionId = 'misswakeup01'
+    const nowIso = new Date().toISOString()
+    await writeChatMeta(root, makeMeta(missionId, { taskKind: 'orchestrator' }))
+    await writeMissionLedger(
+      root,
+      missionId,
+      makeLedger({
+        phase: 'running',
+        stages: [
+          {
+            id: 'gate',
+            kind: 'time_gate',
+            title: '短延迟门禁',
+            prompt: 'wait',
+            projectPath: '/repo/demo',
+            dependsOn: [],
+            status: 'pending',
+            advanceOn: 'completed',
+            timeGate: { notBefore: new Date(Date.now() + 1_500).toISOString() },
+            failureCount: 0,
+            updatedAt: nowIso,
+          },
+        ],
+      }),
+    )
+
+    const upsertedInputs: Array<Record<string, unknown>> = []
+    const storedTriggers: TaskTriggerRecord[] = []
+    const fakeTriggers = {
+      upsertTrigger: vi.fn(async (req: Record<string, unknown>) => {
+        upsertedInputs.push(req)
+        const rec: TaskTriggerRecord = {
+          id: 'trg-wake-1',
+          name: String(req.name ?? 'wake'),
+          status: 'pending',
+          createdOrigin: 'user',
+          chainId: 'chain-wake-1',
+          chainDepth: 0,
+          category: 'orchestrator',
+          ownerChatId: missionId,
+          when: { kind: 'timer', fireAt: new Date(Date.now() + 5_000).toISOString(), misfirePolicy: 'fire_immediately', graceSeconds: 300 },
+          then: { kind: 'wake_mission', missionChatId: missionId, stageId: 'gate' },
+          onExpire: 'silent',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        }
+        storedTriggers.push(rec)
+        return rec
+      }),
+      cancelTriggers: vi.fn(),
+      store: {
+        listAll: () => storedTriggers,
+        listPending: () => storedTriggers,
+        list: () => storedTriggers,
+      },
+    }
+
+    const fakeChat = { dispatch: vi.fn(async () => ({})), invalidateChatSummary: vi.fn() }
+    const runner = createBrokerMissionRunner({
+      brokerRoot: root,
+      getChat: () => fakeChat as never,
+      getGit: () => null,
+      getBotManager: () => null,
+      getDeviceRuntime: () => ({ triggers: fakeTriggers, getTaskBridge: () => null }) as never,
+      logger: silentLogger,
+    })
+    const service = createBrokerMissionService({
+      brokerRoot: root,
+      runner,
+      getChat: () => fakeChat as never,
+      getGit: () => null,
+      getBotManager: () => null,
+      getDeviceRuntime: () => ({ triggers: fakeTriggers, getTaskBridge: () => null }) as never,
+      logger: silentLogger,
+    })
+
+    await runner.startMission(missionId)
+    expect(upsertedInputs).toHaveLength(1)
+    const when = upsertedInputs[0]!.when as { kind: string; delaySeconds?: number; at?: string }
+    expect(when.kind).toBe('timer')
+    expect(when.at).toBeUndefined()
+    expect(when.delaySeconds).toBeGreaterThanOrEqual(MIN_TASK_TRIGGER_DELAY_SECONDS)
+
+    const mission = await service.getMission(missionId)
+    expect(mission?.triggers?.map(t => t.id)).toContain('trg-wake-1')
+    runner.stop()
   })
 })

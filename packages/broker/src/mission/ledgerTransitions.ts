@@ -56,6 +56,9 @@ export function applyStageDone(
         updatedAt: nowIso,
       }
       delete next.errorReason
+      delete next.waitingUntil
+      delete next.waitingHolderChatId
+      delete next.waitingAttempt
       return next
     },
     nowIso,
@@ -107,23 +110,33 @@ export function applyMissionPaused(
   },
 ): MissionLedger {
   const stages =
-    stageUpdate === undefined
-      ? prev.stages
-      : (prev.stages ?? []).map(s =>
-          s.id === stageUpdate.stageId
-            ? {
-                ...s,
-                status: stageUpdate.status,
-                ...(stageUpdate.failureCount !== undefined
-                  ? { failureCount: stageUpdate.failureCount }
-                  : {}),
-                errorReason: reason.slice(0, 1000),
-                ...(stageUpdate.artifacts !== undefined ? { artifacts: stageUpdate.artifacts } : {}),
-                ...(stageUpdate.summary !== undefined ? { summary: stageUpdate.summary } : {}),
-                updatedAt: nowIso,
-              }
-            : s,
-        )
+    prev.stages === undefined
+      ? undefined
+      : prev.stages.map(s => {
+          if (stageUpdate !== undefined && s.id === stageUpdate.stageId) {
+            const nextStage: MissionStage = {
+              ...s,
+              status: stageUpdate.status,
+              ...(stageUpdate.failureCount !== undefined
+                ? { failureCount: stageUpdate.failureCount }
+                : {}),
+              errorReason: reason.slice(0, 1000),
+              ...(stageUpdate.artifacts !== undefined ? { artifacts: stageUpdate.artifacts } : {}),
+              ...(stageUpdate.summary !== undefined ? { summary: stageUpdate.summary } : {}),
+              updatedAt: nowIso,
+            }
+            delete nextStage.waitingUntil
+            delete nextStage.waitingHolderChatId
+            delete nextStage.waitingAttempt
+            return nextStage
+          }
+          if (s.waitingAttempt !== undefined) {
+            const cleaned: MissionStage = { ...s, updatedAt: nowIso }
+            delete cleaned.waitingAttempt
+            return cleaned
+          }
+          return s
+        })
   return {
     ...prev,
     phase: 'paused',
@@ -141,6 +154,7 @@ export function resetStageToPending(stage: MissionStage, nowIso: string): Missio
   delete reset.chatId
   delete reset.waitingUntil
   delete reset.waitingHolderChatId
+  delete reset.waitingAttempt
   delete reset.startedAt
   delete reset.completedAt
   delete reset.artifacts
@@ -182,12 +196,18 @@ export function applyMissionCancelled(
       }
       delete skipped.waitingUntil
       delete skipped.waitingHolderChatId
+      delete skipped.waitingAttempt
       return skipped
     }
-    if (s.waitingUntil !== undefined || s.waitingHolderChatId !== undefined) {
+    if (
+      s.waitingUntil !== undefined ||
+      s.waitingHolderChatId !== undefined ||
+      s.waitingAttempt !== undefined
+    ) {
       const cleaned: MissionStage = { ...s, updatedAt: nowIso }
       delete cleaned.waitingUntil
       delete cleaned.waitingHolderChatId
+      delete cleaned.waitingAttempt
       return cleaned
     }
     return s
@@ -222,6 +242,7 @@ export function applyStageSkipped(
       }
       delete nextStage.waitingUntil
       delete nextStage.waitingHolderChatId
+      delete nextStage.waitingAttempt
       return nextStage
     },
     nowIso,
@@ -245,17 +266,23 @@ export function applyStageDispatched(
     ...mapMissionStage(
       prev,
       stageId,
-      s => ({
-        ...s,
-        status: 'running' as const,
-        chatId: created.chatId,
-        ...(created.deviceId !== undefined ? { deviceId: created.deviceId } : {}),
-        ...(created.branch !== undefined
-          ? { artifacts: { ...s.artifacts, branch: created.branch } }
-          : {}),
-        startedAt: nowIso,
-        updatedAt: nowIso,
-      }),
+      s => {
+        const dispatched: MissionStage = {
+          ...s,
+          status: 'running' as const,
+          chatId: created.chatId,
+          ...(created.deviceId !== undefined ? { deviceId: created.deviceId } : {}),
+          ...(created.branch !== undefined
+            ? { artifacts: { ...s.artifacts, branch: created.branch } }
+            : {}),
+          startedAt: nowIso,
+          updatedAt: nowIso,
+        }
+        delete dispatched.waitingUntil
+        delete dispatched.waitingHolderChatId
+        delete dispatched.waitingAttempt
+        return dispatched
+      },
       nowIso,
     ),
     budget: { ...prev.budget, childTasksCreated: prev.budget.childTasksCreated + 1 },

@@ -9,12 +9,16 @@ import {
 import {
   MAX_MISSION_ACCEPTANCE_CRITERIA,
   missionAcceptanceCriterionSchema,
-  missionVerifyCriterionResultSchema,
 } from './missionRtm.js'
+import {
+  missionVerificationPolicySchema,
+  missionVerifyResultSchema,
+} from './missionVerify.js'
 import { taskDeliveryOverrideSchema } from './scmStatus.js'
 
 export * from './missionDag.js'
 export * from './missionRtm.js'
+export * from './missionVerify.js'
 
 /**
  * 长程编排任务（Orchestrator / Mission Task）核心协议模型。
@@ -114,92 +118,11 @@ export const missionTimeGateSchema = z
 
 export type MissionTimeGate = z.infer<typeof missionTimeGateSchema>
 
-/** Broker 自动兜底追加的终态验收阶段默认 ID。 */
-export const MISSION_VERIFY_STAGE_ID = '__verify__'
-
 export const MISSION_STAGE_ADVANCE_ON = ['pr_merged', 'completed'] as const
 
 export const missionStageAdvanceOnSchema = z.enum(MISSION_STAGE_ADVANCE_ON)
 
 export type MissionStageAdvanceOn = z.infer<typeof missionStageAdvanceOnSchema>
-
-export const MISSION_VERIFICATION_MODES = ['auto', 'skip'] as const
-export const missionVerificationModeSchema = z.enum(MISSION_VERIFICATION_MODES)
-export type MissionVerificationMode = z.infer<typeof missionVerificationModeSchema>
-
-export const MISSION_VERIFICATION_DEPTHS = ['auto', 'standard', 'e2e'] as const
-export const missionVerificationDepthSchema = z.enum(MISSION_VERIFICATION_DEPTHS)
-export type MissionVerificationDepth = z.infer<typeof missionVerificationDepthSchema>
-
-export const MISSION_VERIFICATION_ON_FAIL = ['pause', 'auto_fix'] as const
-export const missionVerificationOnFailSchema = z.enum(MISSION_VERIFICATION_ON_FAIL)
-export type MissionVerificationOnFail = z.infer<typeof missionVerificationOnFailSchema>
-
-export const missionVerificationPolicySchema = z
-  .object({
-    mode: missionVerificationModeSchema.default('auto'),
-    skipReason: nonEmptyStringSchema.max(500).optional(),
-    depth: missionVerificationDepthSchema.optional(),
-    onFail: missionVerificationOnFailSchema.optional(),
-    maxFixRounds: z.number().int().min(0).max(5).optional(),
-  })
-  .strict()
-  .superRefine((val, ctx) => {
-    if (val.mode === 'skip' && (val.skipReason === undefined || val.skipReason.trim().length === 0)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['skipReason'],
-        message: '当 verificationPolicy.mode 为 skip 时，必须提供非空的 skipReason',
-      })
-    }
-  })
-
-export type MissionVerificationPolicy = z.infer<typeof missionVerificationPolicySchema>
-
-export const MISSION_VERIFY_TIERS = ['L1', 'L2', 'L3'] as const
-
-export const missionVerifyTierSchema = z.enum(MISSION_VERIFY_TIERS)
-
-export type MissionVerifyTier = z.infer<typeof missionVerifyTierSchema>
-
-export const missionVerifyCheckSchema = z
-  .object({
-    name: nonEmptyStringSchema.max(200),
-    command: z.string().max(1000).optional(),
-    status: z.enum(['pass', 'fail', 'skipped']),
-    evidence: z.string().max(2000).optional(),
-  })
-  .strict()
-
-export type MissionVerifyCheck = z.infer<typeof missionVerifyCheckSchema>
-
-export const missionVerifyFindingSchema = z
-  .object({
-    severity: z.enum(['P0', 'P1', 'P2']),
-    title: nonEmptyStringSchema.max(300),
-    detail: z.string().min(1).max(2000),
-    file: z.string().max(512).optional(),
-  })
-  .strict()
-
-export type MissionVerifyFinding = z.infer<typeof missionVerifyFindingSchema>
-
-export const missionVerifyResultSchema = z
-  .object({
-    verdict: z.enum(['pass', 'fail']),
-    tier: missionVerifyTierSchema,
-    summary: z.string().min(1).max(2000),
-    checks: z.array(missionVerifyCheckSchema).max(50),
-    findings: z.array(missionVerifyFindingSchema).max(100),
-    criteriaResults: z
-      .array(missionVerifyCriterionResultSchema)
-      .max(MAX_MISSION_ACCEPTANCE_CRITERIA)
-      .optional(),
-    reportPath: z.string().max(512).optional(),
-  })
-  .strict()
-
-export type MissionVerifyResult = z.infer<typeof missionVerifyResultSchema>
 
 export const missionStageArtifactsSchema = z
   .object({
@@ -240,10 +163,12 @@ export const missionStageSchema = z
     advanceOn: missionStageAdvanceOnSchema.default('pr_merged'),
     /** 时间门禁配置（仅 kind === 'time_gate' 必填）。 */
     timeGate: missionTimeGateSchema.optional(),
-    /** 运行态下一次到点/退避重试时间（用于 time_gate 与 INPLACE_LOCKED 退避）。 */
+    /** 运行态下一次到点/退避重试时间（用于 time_gate、INPLACE_LOCKED 与 Pre-Verify 基线同步退避）。 */
     waitingUntil: timestampSchema.optional(),
     /** 运行态记录 INPLACE_LOCKED 持锁任务 chatId。 */
     waitingHolderChatId: opaqueIdSchema.optional(),
+    /** 运行态退避重试次数（用于 Pre-Verify 基线同步与 INPLACE_LOCKED 退避，重启后持久化续接）。 */
+    waitingAttempt: z.number().int().min(0).max(10).optional(),
     /** 单阶段交付策略覆盖（优先级高于 Mission 级 deliveryOverride 与项目默认）。 */
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
     baseRef: nonEmptyStringSchema.max(200).optional(),

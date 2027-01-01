@@ -102,13 +102,14 @@ export function decideStageAfterReconcile(args: {
   const canResetFailed =
     retryFailed && (targetStageId === undefined || targetStageId === stage.id)
 
-  // 无关联子任务：直接决定是否重置为待派发（含 time_gate 恢复重检与 INPLACE_LOCKED 退避重置）
+  // 无关联子任务：直接决定是否重置为待派发（含 time_gate、INPLACE_LOCKED 与 Pre-Verify 基线退避等待态）
   if (stage.chatId === undefined) {
     if (
       stage.status === 'paused' ||
       (stage.status === 'failed' && canResetFailed) ||
       (stage.kind === 'time_gate' && stage.status === 'running') ||
-      stage.waitingHolderChatId !== undefined
+      stage.waitingHolderChatId !== undefined ||
+      stage.waitingUntil !== undefined
     ) {
       return { stage: resetStageToPending(stage, nowIso) }
     }
@@ -290,7 +291,31 @@ export function decideStageAfterReconcile(args: {
     return { stage: resumedRunning }
   }
 
-  // 5) 无活跃 PR（未建 PR 或 PR 已 closed）且处于 paused / 允许重试的 failed / 已中断的 running -> 彻底重置为 pending（或 Fail-Closed 失败）
+  // 5) 无活跃 PR（未建 PR 或 PR 已 closed）且处于 paused / 允许重试的 failed / 已中断或已归档的 running/pr_open -> 重置为 pending 或 Fail-Closed 暂停
+  if ((stage.status === 'running' || stage.status === 'pr_open') && (detail === null || isArchived)) {
+    if (canResetFailed) {
+      return {
+        stage: resetStageToPending(stage, nowIso),
+        unbindChatId: stage.chatId,
+      }
+    }
+    const reason =
+      detail === null
+        ? `阶段「${stage.title}」关联子任务不存在或已被清理，无法继续跟踪`
+        : `阶段「${stage.title}」关联子任务已归档且未完成交付，无法继续跟踪`
+    return {
+      stage: {
+        ...stage,
+        status: 'paused',
+        errorReason: reason.slice(0, 1000),
+        ...(extracted.artifacts !== undefined ? { artifacts: extracted.artifacts } : {}),
+        ...(extracted.summary !== undefined ? { summary: extracted.summary } : {}),
+        updatedAt: nowIso,
+      },
+      blockingPauseReason: reason,
+      unbindChatId: stage.chatId,
+    }
+  }
   if (stage.status === 'running' && detail !== null && detail.turnState === 'interrupted') {
     if (canResetFailed) {
       return {
@@ -431,6 +456,9 @@ export function extractReconcileSignal(
   }
   if (hasUnmergedOpenPr(detail, stage)) {
     return stage.status === 'running' ? { chatId: stage.chatId, event: 'pr_open' } : null
+  }
+  if (detail.archived === true) {
+    return { chatId: stage.chatId, event: 'archived' }
   }
   if (
     stage.advanceOn === 'completed' &&

@@ -524,7 +524,7 @@ describe('PR 3 · Plan Task 监护闭环、通知去重与动态改图', () => {
     ).rejects.toThrow(/禁止直接取消/)
     await expect(
       callSubtaskIpc(ipc.socketPath, ownerToken, 'control_mission', { action: 'resume' }),
-    ).rejects.toThrow(/仅允许在 paused 态/)
+    ).rejects.toThrow(/仅允许在 paused 或 waiting_trigger 态/)
 
     // 4. 跨 Plan Task 越权改图与越权控制被拦截
     await expect(
@@ -588,6 +588,25 @@ describe('PR 3 · Plan Task 监护闭环、通知去重与动态改图', () => {
     expect(rerun.ok).toBe(true)
     expect(rerun.action).toBe('rerun_verify')
     expect(rerun.phase).toBe('running')
+
+    // 8. waiting_trigger 态下放行 Owner Plan Task 调用 resume（仍拦截 skip_stage）
+    await patchMissionLedger(root, proposed.missionChatId, prev => ({
+      ...prev,
+      phase: 'waiting_trigger',
+      waitingReason: '等待远端基线同步',
+    }))
+    await expect(
+      callSubtaskIpc(ipc.socketPath, ownerToken, 'control_mission', {
+        action: 'skip_stage',
+        stageId: '__verify__',
+      }),
+    ).rejects.toThrow(/仅允许在 paused 态/)
+    const resumedFromWait = (await callSubtaskIpc(ipc.socketPath, ownerToken, 'control_mission', {
+      action: 'resume',
+    })) as { ok: boolean; action: string; phase: string }
+    expect(resumedFromWait.ok).toBe(true)
+    expect(resumedFromWait.action).toBe('resume')
+    expect(resumedFromWait.phase).toBe('running')
   })
 
   it('skips waking ownerPlanChatId on fully-completed auto-recyclable mission (0-Token) while still notifying HostAgent', async () => {
