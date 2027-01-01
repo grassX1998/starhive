@@ -18,7 +18,10 @@ import {
   type TaskTriggerSignal, type TaskTriggerWakeEvent, type UpsertTaskTriggerContext,
   type UpsertTaskTriggerInput,
 } from './triggerHelpers.js'
-import { TaskTriggerStore, triggerInvolvesChatId } from './triggerStore.js'
+import {
+  normalizeTriggerAutoChainDepth, normalizeTriggerTaintSources, TaskTriggerStore,
+  triggerInvolvesChatId, triggerWakeSecurityFields,
+} from './triggerStore.js'
 
 export {
   renderTriggerText, type TaskTriggerDirectActionMeta, type TaskTriggerDirectActionResult,
@@ -53,9 +56,7 @@ export class TaskTriggerEngine {
     this.logger = deps.logger ?? silentLogger
   }
 
-  get store(): TaskTriggerStore {
-    return this.deps.store
-  }
+  get store(): TaskTriggerStore { return this.deps.store }
 
   start(): void {
     if (this.started) return
@@ -73,10 +74,7 @@ export class TaskTriggerEngine {
 
   stop(): void {
     this.started = false
-    if (this.timer !== null) {
-      clearInterval(this.timer)
-      this.timer = null
-    }
+    if (this.timer !== null) { clearInterval(this.timer); this.timer = null }
   }
 
   async upsertTrigger(
@@ -84,7 +82,12 @@ export class TaskTriggerEngine {
     ctx: UpsertTaskTriggerContext,
   ): Promise<{ trigger: TaskTriggerRecord; warning?: string }> {
     const currentDepth = ctx.triggerDepth ?? 0
+    const incomingTaints = normalizeTriggerTaintSources(ctx.taintSources)
+    const incomingAutoDepth = normalizeTriggerAutoChainDepth(ctx.autoChainDepth)
     if (ctx.origin === 'event') {
+      if (incomingTaints.length > 0) {
+        throw new Error(`安全拦截：当前后台事件轮次携带外部不可信/CI 失败污点来源（${incomingTaints.join(', ')}），禁止创建或更新触发器`)
+      }
       if (input.then.kind !== 'wake_bot') {
         throw new Error('权限拒绝：后台事件轮次仅允许创建 wake_bot 类型的触发器，禁止直接创建写动作触发器')
       }
@@ -128,23 +131,24 @@ export class TaskTriggerEngine {
         ? ctx.triggerChainId
         : `chn_${randomUUID().slice(0, 12)}`
 
+    const mergedTaints = normalizeTriggerTaintSources(existingById?.taintSources, incomingTaints)
+    const mergedAutoDepth = normalizeTriggerAutoChainDepth(
+      Math.max(existingById?.autoChainDepth ?? 0, incomingAutoDepth ?? 0),
+    )
+
     const saved = this.deps.store.save({
       id: existingById?.id ?? `trg_${randomUUID().slice(0, 12)}`,
-      name: input.name.trim().slice(0, 160),
-      status: 'pending',
-      when,
-      then,
-      createdAt: existingById?.createdAt ?? nowIso,
-      updatedAt: nowIso,
+      name: input.name.trim().slice(0, 160), status: 'pending', when, then,
+      createdAt: existingById?.createdAt ?? nowIso, updatedAt: nowIso,
       ...(expiresAt !== undefined ? { expiresAt } : {}),
       onExpire: input.onExpire ?? 'wake_bot',
       ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
       ...(input.ownerChatId !== undefined ? { ownerChatId: input.ownerChatId } : {}),
       category: input.category ?? 'host',
       ...(input.subtaskLinkId !== undefined ? { subtaskLinkId: input.subtaskLinkId } : {}),
-      chainId,
-      chainDepth: nextDepth,
-      createdOrigin: ctx.origin,
+      chainId, chainDepth: nextDepth, createdOrigin: ctx.origin,
+      ...(mergedTaints.length > 0 ? { taintSources: mergedTaints } : {}),
+      ...(mergedAutoDepth !== undefined ? { autoChainDepth: mergedAutoDepth } : {}),
     })
     this.notifyChanged()
 
@@ -253,13 +257,11 @@ export class TaskTriggerEngine {
       changed = true
       this.recordRun(failed, 'failed', 'Broker 重启中断执行，未自动重放', nowIso, undefined, 'interrupted_during_fire')
       this.deps.publishWakeEvent({
-        triggerId: failed.id,
-        triggerName: failed.name,
+        triggerId: failed.id, triggerName: failed.name,
         summary: `触发器「${failed.name}」在 Broker 重启期间中断，未自动重放，请确认是否需要手动补发。`,
         instruction: `请告知用户触发器「${failed.name}」因 Broker 重启中断，并确认后续处理。`,
-        severity: 'high',
-        chainId: failed.chainId,
-        chainDepth: failed.chainDepth,
+        severity: 'high', chainId: failed.chainId, chainDepth: failed.chainDepth,
+        ...triggerWakeSecurityFields(failed),
       })
     }
     if (this.deps.store.pruneExpiredTerminals(this.now().getTime()) > 0) changed = true
@@ -474,6 +476,7 @@ export class TaskTriggerEngine {
         this.deps.publishWakeEvent({
           triggerId: locked.id, triggerName: locked.name, summary: `触发器「${locked.name}」已命中，唤醒处理`,
           instruction: rendered, severity: action.severity, chainId: locked.chainId, chainDepth: locked.chainDepth,
+          ...triggerWakeSecurityFields(locked),
           ...(first?.chatId !== undefined ? { chatId: first.chatId } : {}),
           ...(first?.deviceId !== undefined ? { deviceId: first.deviceId } : {}),
         })
@@ -514,6 +517,7 @@ export class TaskTriggerEngine {
         this.deps.publishWakeEvent({
           triggerId: locked.id, triggerName: locked.name, summary: notifyBot.summary, instruction: notifyBot.instruction,
           severity: notifyBot.severity ?? 'low', chainId: locked.chainId, chainDepth: locked.chainDepth,
+          ...triggerWakeSecurityFields(locked),
           ...(affectedChatId !== undefined ? { chatId: affectedChatId } : {}),
         })
       }
@@ -551,13 +555,11 @@ export class TaskTriggerEngine {
     this.notifyChanged()
     if (updated.onExpire === 'wake_bot') {
       this.deps.publishWakeEvent({
-        triggerId: updated.id,
-        triggerName: updated.name,
+        triggerId: updated.id, triggerName: updated.name,
         summary: `触发器「${updated.name}」已过期：${reason}`,
         instruction: `触发器「${updated.name}」未能按期触发（${reason}），请向用户同步或决定是否重新安排。`,
-        severity: 'medium',
-        chainId: updated.chainId,
-        chainDepth: updated.chainDepth,
+        severity: 'medium', chainId: updated.chainId, chainDepth: updated.chainDepth,
+        ...triggerWakeSecurityFields(updated),
       })
     } else if (updated.onExpire === 'send_to_task' && updated.then.kind === 'send_to_task') {
       const curVer =

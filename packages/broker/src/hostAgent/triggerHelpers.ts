@@ -1,21 +1,13 @@
 import {
-  DEFAULT_TASK_TRIGGER_GRACE_SECONDS,
-  MIN_TASK_TRIGGER_DELAY_SECONDS,
-  taskTriggerConditionSchema,
-  taskTriggerTargetKey,
-  type TaskTriggerAction,
-  type TaskTriggerBaseline,
-  type TaskTriggerCategory,
-  type TaskTriggerCondition,
-  type TaskTriggerEvent,
-  type TaskTriggerRecord,
-  type TaskTriggerSourceSnapshot,
-  type TaskTriggerTargetRef,
+  DEFAULT_TASK_TRIGGER_GRACE_SECONDS, MIN_TASK_TRIGGER_DELAY_SECONDS, taskTriggerConditionSchema,
+  taskTriggerTargetKey, type TaskTriggerAction, type TaskTriggerBaseline, type TaskTriggerCategory,
+  type TaskTriggerCondition, type TaskTriggerEvent, type TaskTriggerRecord,
+  type TaskTriggerSourceSnapshot, type TaskTriggerTargetRef,
 } from '@starhive/protocol'
 
 import type { Logger } from '../log.js'
 import { formatHeadTailText } from '../shared/textSlice.js'
-import type { TaskTriggerStore } from './triggerStore.js'
+import { triggerWakeSecurityFields, type TaskTriggerStore } from './triggerStore.js'
 import type { HostTurnOrigin } from './types.js'
 
 const MAX_RENDERED_CONTEXT_CHARS = 4_000
@@ -35,6 +27,8 @@ export interface TaskTriggerWakeEvent {
   severity: 'low' | 'medium' | 'high'
   chainId: string
   chainDepth: number
+  taintSources?: readonly string[]
+  autoChainDepth?: number
   chatId?: string
   deviceId?: string
 }
@@ -132,6 +126,8 @@ export interface UpsertTaskTriggerContext {
   origin: HostTurnOrigin
   triggerChainId?: string
   triggerDepth?: number
+  taintSources?: readonly string[]
+  autoChainDepth?: number
 }
 
 function asStr(v: unknown): string | undefined {
@@ -533,13 +529,11 @@ export function buildDirectActionFailureWakeEvent(
       : snapshots[0]?.deviceId
   const conciseErr = errMsg.slice(0, 400)
   return {
-    triggerId: trigger.id,
-    triggerName: trigger.name,
+    triggerId: trigger.id, triggerName: trigger.name,
     summary: `触发器「${trigger.name}」执行 ${trigger.then.kind} 失败：${conciseErr}`,
     instruction: `触发器「${trigger.name}」（动作 ${trigger.then.kind}${targetChatId ? `，目标 ${targetChatId}` : ''}）后台执行失败：${conciseErr}。请向用户说明失败原因并提出下一步处理建议。`,
-    severity: 'high',
-    chainId: trigger.chainId,
-    chainDepth: trigger.chainDepth,
+    severity: 'high', chainId: trigger.chainId, chainDepth: trigger.chainDepth,
+    ...triggerWakeSecurityFields(trigger),
     ...(targetChatId !== undefined ? { chatId: targetChatId } : {}),
     ...(targetDeviceId !== undefined ? { deviceId: targetDeviceId } : {}),
   }
@@ -551,13 +545,11 @@ export function buildUpstreamPrClosedWakeEvent(
   target: TaskTriggerTargetRef,
 ): TaskTriggerWakeEvent {
   return {
-    triggerId: trigger.id,
-    triggerName: trigger.name,
+    triggerId: trigger.id, triggerName: trigger.name,
     summary: `触发器「${trigger.name}」已提前终止：${reason}`,
     instruction: `触发器「${trigger.name}」监听的上游任务 ${target.chatId} 的 PR 已关闭且未合并（${reason}），已自动取消该触发器，请告知用户并确认后续安排。`,
-    severity: 'medium',
-    chainId: trigger.chainId,
-    chainDepth: trigger.chainDepth,
+    severity: 'medium', chainId: trigger.chainId, chainDepth: trigger.chainDepth,
+    ...triggerWakeSecurityFields(trigger),
     chatId: target.chatId,
     ...(target.deviceId !== undefined ? { deviceId: target.deviceId } : {}),
   }

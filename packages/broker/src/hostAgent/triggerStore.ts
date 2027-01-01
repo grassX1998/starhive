@@ -21,6 +21,43 @@ export function isActiveTriggerStatus(status: TaskTriggerStatus): boolean {
   return status === 'pending' || status === 'delayed' || status === 'firing'
 }
 
+export function normalizeTriggerTaintSources(
+  ...lists: ReadonlyArray<readonly string[] | undefined>
+): string[] {
+  const out: string[] = []
+  for (const list of lists) {
+    if (list === undefined) continue
+    for (const raw of list) {
+      const trimmed = raw.trim().slice(0, 256)
+      if (trimmed.length > 0 && !out.includes(trimmed)) {
+        out.push(trimmed)
+        if (out.length >= 50) return out
+      }
+    }
+  }
+  return out
+}
+
+export function normalizeTriggerAutoChainDepth(raw?: number): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined
+  const val = Math.trunc(raw)
+  return val > 0 ? Math.min(10, val) : undefined
+}
+
+export function triggerWakeSecurityFields(trigger: TaskTriggerRecord): {
+  taintSources?: readonly string[]
+  autoChainDepth?: number
+} {
+  return {
+    ...(trigger.taintSources !== undefined && trigger.taintSources.length > 0
+      ? { taintSources: [...trigger.taintSources] }
+      : {}),
+    ...(trigger.autoChainDepth !== undefined && trigger.autoChainDepth > 0
+      ? { autoChainDepth: trigger.autoChainDepth }
+      : {}),
+  }
+}
+
 export function isExpiredTerminalTrigger(
   record: TaskTriggerRecord,
   nowMs: number,
