@@ -516,7 +516,6 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         },
         input,
       ),
-    listCrons: () => ({ jobs: [], recentRuns: [] }),
     ...(deps.getFlowToolsContext !== undefined
       ? {
           canManageCrossBotFlows: () => {

@@ -476,7 +476,6 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
 
       const boardText = renderLayer2LiveStateBoard({
         board: agentRes.board,
-        crons: [],
       })
       expect(boardText).toContain('⏳已滞留>24h(需手动处理/归档)')
 
@@ -820,7 +819,6 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
       brokerRoot: root,
       getChat: () => ({ dispatch } as unknown as ChatManager),
       listManagedProjects: () => [proj],
-      countEnabledCrons: () => 0,
     })
     const board = await bridge.buildStateBoard(DEVICE_HOST_SCOPE)
     const dirtyDigest = board.activeTasks.find(t => t.chatId === 't-copy-dirty')
@@ -847,7 +845,6 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
       answerDecision: async () => ({ ok: true }),
       resumeTaskDelivery: async () => ({ ok: true, resumed: false, chatId: 'x' }),
       setTaskConfirmationState: async () => ({ ok: true, state: 'resolved' }),
-      listCrons: () => ({ jobs: [], recentRuns: [] }),
       compressHistory: () => ({ spans: 0 }),
       getTaskDiff: input => bridge.getTaskDiff(input),
       applyTaskCopy: input => bridge.applyTaskCopy(input),

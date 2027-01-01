@@ -56,8 +56,6 @@ export interface HostTaskBridgeDeps {
   onTriggerTaskMonitorRepo?: (repoRoot: string) => void; logger?: Logger
   listManagedProjects: () => string[]
   confirmations?: TaskConfirmationStore
-  /** 已退场旧 Cron 计数钩子（保留可选占位以兼容未触碰的 chat 测试调用点，运行期恒为 0）。 */
-  countEnabledCrons?: (scope?: HostAgentScope) => number
   countActiveTriggers?: () => number
   isIgnoredChat?: (chatId: string) => boolean
   getExtraActiveChatIds?: () => ReadonlySet<string>

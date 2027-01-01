@@ -5,10 +5,9 @@ import type { ApiClient } from '../api/client'
 import { keyForProject } from '../state/workspaceState'
 import { makeDevice } from '../test/fixtures'
 import { EmptyState } from './EmptyState'
-import { CronPanel } from './hostAgent/CronPanel'
 import { Sidebar } from './Sidebar'
 
-describe('EmptyState 3-step checklist, Sidebar alert badge & CronPanel presets', () => {
+describe('EmptyState 3-step checklist & Sidebar alert badge', () => {
   it('EmptyState 展示 3 步 Checklist 并支持一键导入本机配置', async () => {
     const getAgentConfig = vi.fn(async () => ({ config: { rev: 3 } }))
     const scanAgentConfigImport = vi.fn(async () => ({
@@ -187,29 +186,6 @@ describe('EmptyState 3-step checklist, Sidebar alert badge & CronPanel presets',
     )
 
     expect(screen.getByTestId('sidebar-agent-config-alert')).toBeInTheDocument()
-  })
-
-  it('CronPanel 新建表单展示常用预设模板并一键填充字段', () => {
-    render(
-      <CronPanel
-        scope={{ kind: 'project', projectPath: '/repo/starhive' }}
-        jobs={[]}
-        recentRuns={[]}
-        disabled={false}
-        onUpsert={vi.fn(async () => true)}
-        onToggle={vi.fn(async () => true)}
-        onDelete={vi.fn(async () => true)}
-        onRunNow={vi.fn(async () => true)}
-      />,
-    )
-
-    fireEvent.click(screen.getByRole('button', { name: '+ 新建定时任务' }))
-    expect(screen.getByTestId('cron-presets')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByTestId('cron-preset-ci-auto-triage'))
-    expect(screen.getByLabelText('任务名称')).toHaveValue('CI 失败自动排查与修复')
-    expect(screen.getByLabelText('触发类型')).toHaveValue('event')
-    expect(screen.getByLabelText('触发事件')).toHaveValue('ci_failed')
   })
 
   it('EmptyState 有已就绪项目时点击「发起首个 Task」调用 onCreateTask', () => {

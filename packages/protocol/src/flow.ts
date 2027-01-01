@@ -7,7 +7,6 @@ import {
   sourceTrustSchema,
   timestampSchema,
 } from './common.js'
-import type { CronJob } from './cron.js'
 import { engineNameSchema } from './engines.js'
 import { taskDeliveryOverrideSchema } from './scmStatus.js'
 import { taskIntentSchema } from './taskWorkspacePrimitives.js'
@@ -15,8 +14,8 @@ import { taskIntentSchema } from './taskWorkspacePrimitives.js'
 /**
  * Vibe Flow（Scenario Flow）跨机声明式自动化编排协议。
  *
- * 向下兼容既有单机 `CronJob`（映射为单步 `dispatch_task` Flow），
- * 并扩展支持跨设备并行扇出、零 Token 预检、`remote_check`、Bot 汇总以及 `AttentionGate` 降噪。
+ * 支持定时/事件/指标/GitHub 触发、跨设备并行扇出、零 Token 预检、`remote_check`、
+ * Bot 汇总以及 `AttentionGate` 降噪。
  */
 
 export const WORKSPACE_BOT_FLOWS_PREFIX = 'bots.flows.'
@@ -515,111 +514,4 @@ export function flowContainsShellCommand(
     return true
   }
   return flow.steps.some(step => step.kind === 'remote_check')
-}
-
-/**
- * 将既有单机 `CronJob` 无损映射为对应 `bot:host:<deviceId>` 的单步 `ScenarioFlow`。
- */
-export function cronJobToScenarioFlow(
-  job: CronJob,
-  botId: string,
-  hostDeviceId: string,
-): ScenarioFlow {
-  const trigger: FlowTrigger =
-    job.trigger.kind === 'schedule'
-      ? {
-          kind: 'schedule',
-          expr: job.trigger.expr,
-          ...(job.trigger.timezone !== undefined ? { timezone: job.trigger.timezone } : {}),
-        }
-      : {
-          kind: 'event',
-          on: job.trigger.on,
-        }
-
-  const preflight: FlowPreflightGate | undefined =
-    job.gate !== undefined
-      ? {
-          target: { deviceId: hostDeviceId },
-          ...(job.gate.requireGitChangesSinceLastRun !== undefined
-            ? { requireGitChangesSinceLastRun: job.gate.requireGitChangesSinceLastRun }
-            : {}),
-          ...(job.gate.requireDirChangesSinceLastRun !== undefined
-            ? { requireDirChangesSinceLastRun: job.gate.requireDirChangesSinceLastRun }
-            : {}),
-          ...(job.gate.command !== undefined ? { command: job.gate.command } : {}),
-          ...(job.gate.commandTriggerOn !== undefined
-            ? { commandTriggerOn: job.gate.commandTriggerOn }
-            : {}),
-          ...(job.gate.timeoutMs !== undefined ? { timeoutMs: job.gate.timeoutMs } : {}),
-        }
-      : undefined
-
-  const isWorktreeTask = job.action.mode === 'task'
-  const step: FlowStep = {
-    id: 'step-1',
-    kind: 'dispatch_task',
-    target: {
-      deviceId: hostDeviceId,
-      ...(job.scope.kind === 'project' ? { projectPath: job.scope.projectPath } : {}),
-    },
-    mode: isWorktreeTask ? 'worktree_task' : 'readonly_scout',
-    engine: job.action.engine,
-    ...(job.action.model !== undefined ? { model: job.action.model } : {}),
-    promptTemplate: job.action.promptTemplate,
-    awaitCompletion: true,
-    ...(!isWorktreeTask ? { autoRecycleWorktree: true } : {}),
-  }
-
-  const approvalPolicy: FlowApprovalPolicy = {
-    mode:
-      job.action.mode === 'report_only'
-        ? 'report_only'
-        : job.action.mode === 'task'
-          ? 'auto_if_trusted'
-          : 'manual',
-  }
-
-  const notifyWhen: FlowNotifyWhen =
-    job.action.mode === 'report_only'
-      ? 'always'
-      : job.action.mode === 'plan'
-        ? 'on_anomaly_or_finding'
-        : 'on_failure_only'
-
-  const updatedMs = Date.parse(job.updatedAt)
-  const lastRunMs = job.lastRunAt !== undefined ? Date.parse(job.lastRunAt) : undefined
-
-  return {
-    id: `cron_${job.id}`,
-    botId,
-    name: job.name,
-    description: job.description ?? '',
-    enabled: job.enabled,
-    sourceTrust: 'trusted',
-    trigger,
-    ...(preflight !== undefined ? { preflight } : {}),
-    steps: [step],
-    approvalPolicy,
-    attentionGate: {
-      notifyWhen,
-      minSeverity: 'medium',
-      dedupeCooldownMinutes: 60,
-      recordDigestOnSilent: true,
-    },
-    guardrails: {
-      maxConcurrent: job.guardrails.maxConcurrent,
-      maxConsecutiveFailures: job.guardrails.maxConsecutiveFailures,
-      timeoutMs: job.guardrails.timeoutMs,
-    },
-    createdBy: 'cron_migration',
-    version: 1,
-    updatedAt: Number.isFinite(updatedMs) ? updatedMs : Date.now(),
-    ...(lastRunMs !== undefined && Number.isFinite(lastRunMs) ? { lastRunAt: lastRunMs } : {}),
-    ...(job.lastHeadSha !== undefined ? { lastHeadSha: job.lastHeadSha } : {}),
-    ...(job.lastSummary !== undefined ? { lastSummary: job.lastSummary } : {}),
-    consecutiveFailures: job.consecutiveFailures ?? 0,
-    ...(job.pausedReason !== undefined ? { pausedReason: job.pausedReason } : {}),
-    silentCount: 0,
-  }
 }

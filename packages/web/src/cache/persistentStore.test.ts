@@ -85,8 +85,6 @@ describe('PersistentCacheStore (IndexedDB SWR 跨端缓存引擎)', () => {
     await store.writeHostAgentSnapshot('bot:ops', {
       summary: botSummary,
       board: null,
-      crons: [],
-      recentRuns: [],
       models: [],
       entries,
       hasMore: true,
@@ -140,8 +138,6 @@ describe('PersistentCacheStore (IndexedDB SWR 跨端缓存引擎)', () => {
       await store.writeHostAgentSnapshot(`bot:b${i}`, {
         summary: makeSummary(`bot:b${i}`, i),
         board: null,
-        crons: [],
-        recentRuns: [],
         models: [],
         entries: [makeEntry(i)],
         hasMore: false,
@@ -157,8 +153,6 @@ describe('PersistentCacheStore (IndexedDB SWR 跨端缓存引擎)', () => {
       await store.writeHostAgentSnapshot(id, {
         summary: makeSummary(id, 30),
         board: null,
-        crons: [],
-        recentRuns: [],
         models: [],
         entries: [makeEntry(30)],
         hasMore: false,
@@ -194,8 +188,6 @@ describe('PersistentCacheStore (IndexedDB SWR 跨端缓存引擎)', () => {
     await v1.writeHostAgentSnapshot('bot:starhive', {
       summary: makeSummary('bot:starhive', 5),
       board: null,
-      crons: [],
-      recentRuns: [],
       models: [],
       entries: [makeEntry(5)],
       hasMore: false,
@@ -220,8 +212,6 @@ describe('PersistentCacheStore (IndexedDB SWR 跨端缓存引擎)', () => {
     await store.writeHostAgentSnapshot('bot:ops', {
       summary: makeSummary('bot:ops', 3),
       board: null,
-      crons: [],
-      recentRuns: [],
       models: [],
       entries: [makeEntry(3)],
       hasMore: false,
@@ -249,8 +239,6 @@ describe('PersistentCacheStore (IndexedDB SWR 跨端缓存引擎)', () => {
     await store.writeHostAgentSnapshot('bot:ops', {
       summary: makeSummary('bot:ops', 8),
       board: null,
-      crons: [],
-      recentRuns: [],
       models: [],
       entries: [makeEntry(8)],
       hasMore: false,
@@ -281,8 +269,6 @@ describe('PersistentCacheStore (IndexedDB SWR 跨端缓存引擎)', () => {
       ownerBotId: 'bot:ops',
       summary: makeSummary('bot:ops', 65),
       board: null,
-      crons: [],
-      recentRuns: [],
       models: [],
       entries,
       hasMore: false,
@@ -326,8 +312,6 @@ describe('PersistentCacheStore (IndexedDB SWR 跨端缓存引擎)', () => {
       ownerBotId: 'bot:other',
       summary: makeSummary('bot:other', 2),
       board: null,
-      crons: [],
-      recentRuns: [],
       models: [],
       entries: [makeEntry(1), makeEntry(2)],
       hasMore: false,

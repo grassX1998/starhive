@@ -1,5 +1,5 @@
 import {
-  isTaskOwnedByBot, shouldTaskWakeBot, summarizeBotBoardCounts, type BotTaskOwnershipFilter, type BrokerEvtBody, type ChatAttachment, type ChatSummaryChangeTracker, type CronJob, type HostAgentClearResponse, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentLastAssistantReply, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentScope, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSummary, type HostAgentTurnState, type TaskRemoteStatus,
+  isTaskOwnedByBot, shouldTaskWakeBot, summarizeBotBoardCounts, type BotTaskOwnershipFilter, type BrokerEvtBody, type ChatAttachment, type ChatSummaryChangeTracker, type HostAgentClearResponse, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentLastAssistantReply, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentScope, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSummary, type HostAgentTurnState, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute, SupportedHostLlmProtocol } from '../agentConfig/hostLlmRoute.js'
@@ -45,7 +45,6 @@ export interface ManagerHelperDeps {
   buildStateBoard?: (scope: HostAgentScope, projectFilter?: string) => Promise<HostAgentStateBoard>
   ensureMeta: () => HostAgentMetaRecord
   listManagedProjects: () => string[]
-  listCrons: () => CronJob[]
   resolveLlmRoute: (
     sel?: HostAgentMetaRecord['modelSelection'],
   ) => { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }

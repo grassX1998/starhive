@@ -5,7 +5,6 @@ import {
   isHighPriorityTaskConfirmation,
   projectDisplayName,
   type BotKind,
-  type CronJob,
   type EngineName,
   type EventTurnAutonomyMode,
   type HostAgentScope,
@@ -181,14 +180,13 @@ export function buildLayer0SystemPrefix(input: {
  */
 export function renderLayer2LiveStateBoard(input: {
   board: HostAgentStateBoard
-  crons: readonly CronJob[]
   pendingTriggers?: readonly TaskTriggerRecord[]
   deviceWorkspace?: DeviceWorkspaceStateView
   archiveDigests?: readonly ArchiveDigestRecord[]
   /** 可选：最近一次历史压缩时间；传入时仅增量注入 at > lastCompressedAt 的归档条目，避免重复消耗 uncached tail tokens。 */
   lastCompressedAt?: string
 }): string {
-  const { board, crons, pendingTriggers, deviceWorkspace, archiveDigests, lastCompressedAt } = input
+  const { board, pendingTriggers, deviceWorkspace, archiveDigests, lastCompressedAt } = input
   const lines: string[] = [`【实时状态板 · ${board.generatedAt}】`]
 
   if (board.scope.kind === 'device' && deviceWorkspace !== undefined) {
@@ -412,20 +410,6 @@ export function renderLayer2LiveStateBoard(input: {
     }
     if (board.pendingDecisions.length > 15) {
       lines.push(`- …其余 ${board.pendingDecisions.length - 15} 条待决策省略`)
-    }
-  }
-
-  if (crons.length > 0) {
-    lines.push(`### 定时/事件任务 (${crons.length})`)
-    for (const c of crons.slice(0, 20)) {
-      const scopeLabel = c.scope.kind === 'project' ? projectTag(c.scope.projectPath) : '[设备]'
-      const trig = c.trigger.kind === 'schedule' ? c.trigger.expr : `event:${c.trigger.on}`
-      const st = c.enabled ? '启用' : '暂停'
-      const last = c.lastStatus !== undefined ? `上次:${c.lastStatus}` : '未运行'
-      lines.push(`- ${c.id} ${scopeLabel} | ${oneLine(c.name, 80)} (${st}, ${trig}, ${last})`)
-    }
-    if (crons.length > 20) {
-      lines.push(`- …其余 ${crons.length - 20} 个定时任务省略`)
     }
   }
 

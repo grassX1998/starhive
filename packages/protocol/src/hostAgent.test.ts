@@ -2,11 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import {
   BROKER_FEATURES,
-  HANDSHAKE_ONLY_FEATURES,
   HOST_AGENT_REMOTE_V1_OPS,
   HOST_AGENT_V1_OPS,
   brokerOps,
-  cronJobUpsertInputSchema,
   hostAgentScopeSchema,
   hostAgentSendBodySchema,
   hostAgentStreamEventSchema,
@@ -20,7 +18,6 @@ import {
   parseBrokerResponse,
   parseUiFrame,
   parseUiResponse,
-  toAnnouncedFeatures,
   uiOps,
 } from './index.js'
 
@@ -70,22 +67,6 @@ describe('hostAgent.v1 protocol', () => {
       extra: true,
     })
     expect(invalidScope.success).toBe(false)
-  })
-
-  it('validates cronJobUpsertInputSchema', () => {
-    const job = cronJobUpsertInputSchema.parse({
-      scope: { kind: 'project', projectPath: '/workspace/demo' },
-      name: '每日架构与 Bug 巡检',
-      trigger: { kind: 'schedule', expr: '0 3 * * *', timezone: 'Asia/Shanghai' },
-      gate: { requireGitChangesSinceLastRun: true },
-      action: {
-        mode: 'plan',
-        engine: 'agy',
-        promptTemplate: '检查过去 24 小时变更是否存在架构问题或边界 Bug',
-      },
-    })
-    expect(job.enabled).toBe(true)
-    expect(job.action.mode).toBe('plan')
   })
 
   it('validates hostAgentSendBodySchema image attachments, reasoning_delta, and summary previewText', () => {
@@ -211,15 +192,6 @@ describe('hostAgent.retry.v1 protocol', () => {
       JSON.stringify({ t: 'req', id: '1', op: 'hostAgent.retry', body: { deviceId: 'd1', scope: { kind: 'device' } } }),
     )
     expect(req.ok).toBe(false)
-  })
-
-  it('握手专用特性不写入签名 presence：旧端封闭枚举仍可解析新设备的特性集合', () => {
-    const legacyEnum = new Set<string>(BROKER_FEATURES.filter(f => !HANDSHAKE_ONLY_FEATURES.includes(f)))
-    const presence = toAnnouncedFeatures([...BROKER_FEATURES])
-    expect(presence).not.toContain('hostAgent.retry.v1')
-    expect(presence).not.toContain('hostAgent.v2')
-    expect(presence).not.toContain('hostAgent.remote.v1')
-    expect(presence.every(feature => legacyEnum.has(feature))).toBe(true)
   })
 })
 
@@ -375,10 +347,8 @@ describe('hostAgent.remote.v1 protocol', () => {
 })
 
 describe('hostAgent.projectVcs.v1 & forward compatibility', () => {
-  it('registers hostAgent.projectVcs.v1 as handshake-only', () => {
+  it('registers hostAgent.projectVcs.v1 in BROKER_FEATURES', () => {
     expect(BROKER_FEATURES).toContain('hostAgent.projectVcs.v1')
-    expect(HANDSHAKE_ONLY_FEATURES).toContain('hostAgent.projectVcs.v1')
-    expect(toAnnouncedFeatures([...BROKER_FEATURES])).not.toContain('hostAgent.projectVcs.v1')
   })
 
   it('strips future unknown keys in hostAgent responses/events while keeping sensitive ScmAccountSummary strict', () => {

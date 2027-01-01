@@ -362,8 +362,6 @@ export class PersistentCacheStore {
       ...(input.ownerBotId !== undefined && input.ownerBotId !== '' ? { ownerBotId: input.ownerBotId } : {}),
       summary: input.summary,
       board: input.board,
-      ...(input.crons !== undefined ? { crons: [...input.crons] } : {}),
-      ...(input.recentRuns !== undefined ? { recentRuns: [...input.recentRuns] } : {}),
       models: [...input.models],
       entries,
       lastSeq,

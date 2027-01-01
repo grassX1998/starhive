@@ -476,4 +476,30 @@ describe('hello 回执保持旧形状 + 升级头协商', () => {
       'engines.v1',
     ])
   })
+
+  it('parseBrokerFrame 对未知 req/evt op 保留 unknownOp 元信息，畸形帧不附带 unknownOp', () => {
+    const reqRes = parseBrokerFrame(
+      JSON.stringify({ t: 'req', id: 'req-42', op: 'future.unknownOp', body: {} }),
+    )
+    expect(reqRes.ok).toBe(false)
+    if (!reqRes.ok) {
+      expect(reqRes.unknownOp).toEqual({ t: 'req', op: 'future.unknownOp', id: 'req-42' })
+    }
+
+    const evtRes = parseBrokerFrame(
+      JSON.stringify({ t: 'evt', op: 'future.unknownEvt', body: { hello: 1 } }),
+    )
+    expect(evtRes.ok).toBe(false)
+    if (!evtRes.ok) {
+      expect(evtRes.unknownOp).toEqual({ t: 'evt', op: 'future.unknownEvt' })
+    }
+
+    const badJson = parseBrokerFrame('{not-json')
+    expect(badJson.ok).toBe(false)
+    if (!badJson.ok) expect(badJson.unknownOp).toBeUndefined()
+
+    const badEnvelope = parseBrokerFrame(JSON.stringify({ t: 'req', op: 'projects.list', body: {} }))
+    expect(badEnvelope.ok).toBe(false)
+    if (!badEnvelope.ok) expect(badEnvelope.unknownOp).toBeUndefined()
+  })
 })

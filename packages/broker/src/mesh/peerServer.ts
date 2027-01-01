@@ -249,15 +249,6 @@ export class PeerServer {
     return [...ids]
   }
 
-  /** 返回指定入站 Peer 当前连接协商出的特性集合（用于跨版本 workspace.sync 兼容判断）。 */
-  getPeerFeatures(peerDeviceId: string): ReadonlySet<BrokerFeature> | undefined {
-    for (const conn of this.activeConns) {
-      if (conn.peerDeviceId !== peerDeviceId || conn.ws.readyState !== WebSocket.OPEN) continue
-      if (conn.session.negotiated.length > 0) return new Set(conn.session.negotiated)
-    }
-    return undefined
-  }
-
   /** 通过入站 Peer 连接发送一条 Zero-Hub `workspace.sync` 帧。 */
   sendWorkspaceSync(peerDeviceId: string, message: WorkspaceSyncMessage): boolean {
     for (const conn of this.activeConns) {

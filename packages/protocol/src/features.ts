@@ -14,7 +14,7 @@ export const FEATURE_HEADER = 'x-starhive-features'
 export const FEATURE_QUERY = 'features'
 
 /**
- * 支持的全部 wire 特性词汇表（保留供握手头/查询参数宽容解析及跨版本 presence 过滤）。
+ * 支持的全部 wire 特性词汇表（握手头/查询参数协商与 NS4 presence 能力声明单一真相源）。
  */
 export const BROKER_FEATURES = [
   'chat.v2',
@@ -51,47 +51,6 @@ export const BROKER_FEATURES = [
 ] as const
 
 export type BrokerFeature = (typeof BROKER_FEATURES)[number]
-
-/**
- * 只用于握手协商、不得写入签名公告（NS4 presence / Peer 目录）的特性。
- *
- * 旧版节点用 `z.enum(BROKER_FEATURES)` 严格解析 presence 与目录条目的 `features`，
- * 遇到未知值会拒绝整个 snapshot / delta。新特性只应通过 WS 握手头协商，
- * 远端 link 的真实特性以握手结果为准（peerPool 在 upgrade 时覆盖 link.features）。
- */
-export type HandshakeOnlyFeature =
-  | 'chat.attachments.v1'
-  | 'hostAgent.v2'
-  | 'hostAgent.projectVcs.v1'
-  | 'hostAgent.remote.v1'
-  | 'hostAgent.queue.v1'
-  | 'hostAgent.retry.v1'
-  | 'bot.v1'
-  | 'telemetry.pull.v1'
-
-export const HANDSHAKE_ONLY_FEATURES: readonly BrokerFeature[] = [
-  'chat.attachments.v1',
-  'hostAgent.v2',
-  'hostAgent.projectVcs.v1',
-  'hostAgent.remote.v1',
-  'hostAgent.queue.v1',
-  'hostAgent.retry.v1',
-  'bot.v1',
-  'telemetry.pull.v1',
-]
-
-const HANDSHAKE_ONLY_FEATURE_SET: ReadonlySet<string> = new Set(HANDSHAKE_ONLY_FEATURES)
-
-/** 过滤掉握手专用特性，得到可安全写入签名公告的已知特性列表。 */
-export function toAnnouncedFeatures(features: Iterable<string>): BrokerFeature[] {
-  const result: BrokerFeature[] = []
-  for (const feature of features) {
-    if (isBrokerFeature(feature) && !HANDSHAKE_ONLY_FEATURE_SET.has(feature)) {
-      result.push(feature)
-    }
-  }
-  return result
-}
 
 /** 已知 feature 名。 */
 export function isBrokerFeature(value: string): value is BrokerFeature {

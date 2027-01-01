@@ -291,7 +291,6 @@ describe('Phase 2: Token calibration, TTL-Aware compression, Shadow Pre-Summary 
         }),
         ensureMeta: () => store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-31T01:00:00.000Z'),
         listManagedProjects: () => [],
-        listCrons: () => [],
         resolveLlmRoute: () => ({ ok: true, route: MAIN_ROUTE }),
         resolveDreamLlmRoute: () =>
           dreamAvailable ? { ok: true, route: DREAM_ROUTE } : { ok: false, reason: 'dream_unavailable' },
@@ -352,7 +351,6 @@ describe('Phase 2: Token calibration, TTL-Aware compression, Shadow Pre-Summary 
         taskBridge: {} as never,
         ensureMeta: () => meta2,
         listManagedProjects: () => [],
-        listCrons: () => [],
         resolveLlmRoute: () => ({ ok: true, route: MAIN_ROUTE }),
         now: () => new Date('2026-12-31T01:15:00.000Z'), // 仅空闲 2 分钟 < 6 分钟
         emit: () => undefined,
@@ -458,7 +456,6 @@ describe('Phase 2: Token calibration, TTL-Aware compression, Shadow Pre-Summary 
       memoryStore: new HierarchicalMemoryStore(root),
       now: () => new Date('2026-12-31T02:05:00.000Z'),
       listManagedProjects: () => [],
-      listCrons: () => [],
       latestBoard: { scope: DEVICE_HOST_SCOPE, generatedAt: '2026-12-31T02:05:00.000Z', activeTasks: [], pendingDecisions: [], enabledCronsCount: 0 },
       route: MAIN_ROUTE,
       summaryRoute: DREAM_ROUTE,
@@ -534,7 +531,6 @@ describe('Phase 2: Token calibration, TTL-Aware compression, Shadow Pre-Summary 
       memoryStore: new HierarchicalMemoryStore(root),
       now: () => new Date('2026-12-31T02:06:00.000Z'),
       listManagedProjects: () => [],
-      listCrons: () => [],
       latestBoard: { scope: DEVICE_HOST_SCOPE, generatedAt: '2026-12-31T02:06:00.000Z', activeTasks: [], pendingDecisions: [], enabledCronsCount: 0 },
       route: MAIN_ROUTE,
       summaryRoute: DREAM_ROUTE,

@@ -42,8 +42,7 @@ function generateFlowId(): string {
  * Scenario Flow 存储层：
  * - 权威定义优先读写 NS2 `bots.flows.<botId>`（活跃入域成员签名同步至全网）；
  * - 若节点未入域/已吊销或无 WorkspaceRuntime，本地回退读取 `<botStateDir>/flows.json`；
- * - 运行态统计（`lastRunAt`/`silentCount`/`consecutiveFailures`）与执行历史 `flow-runs.jsonl` 仅存于宿主本地目录；
- * - 支持幂等迁移旧版 `<brokerRoot>/state/cron/jobs.json` 到 `bot:host:<selfDeviceId>`。
+ * - 运行态统计（`lastRunAt`/`silentCount`/`consecutiveFailures`）与执行历史 `flow-runs.jsonl` 仅存于宿主本地目录。
  */
 export class ScenarioFlowStore {
   private readonly now: () => number

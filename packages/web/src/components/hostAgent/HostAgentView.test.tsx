@@ -117,7 +117,6 @@ function createMockConnection(overrides?: {
         },
       ],
     })),
-    listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
     send: vi.fn(async () => ({ hostId: 'project:abc', acceptedSeq: 1 })),
     abort: vi.fn(async () => ({})),
     retry: vi.fn(async () => ({ hostId: 'project:abc', retriedSeq: 2 })),
@@ -157,10 +156,6 @@ function createMockConnection(overrides?: {
         memoryBytes: 12,
       },
     })),
-    upsertCron: vi.fn(async () => ({})),
-    toggleCron: vi.fn(async () => ({})),
-    deleteCron: vi.fn(async () => ({})),
-    runCronNow: vi.fn(async () => ({ run: { status: 'succeeded' } })),
   }
 
   const connection = {

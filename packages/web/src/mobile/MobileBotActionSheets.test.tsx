@@ -178,7 +178,6 @@ describe('MobileBotWorkspace 模型路由切换、上下文压缩与 Bot Markdow
         compress,
         send: vi.fn(),
         abort: vi.fn(),
-        listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
         listTriggers: vi.fn(async () => ({ triggers: [], recentRuns: [] })),
         listFlows: vi.fn(async () => ({ flows: [], recentRuns: [] })),
       },

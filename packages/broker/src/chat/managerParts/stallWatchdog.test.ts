@@ -311,7 +311,7 @@ describe('StallWatchdog & Activity Tracking', () => {
     expect(shouldSuppressEventByAttentionGate({ ...ev, deviceId: 'dev-remote' }, makeBoard([]))).toBe(false)
 
     // 2. StateProjection renders stall tag with silent minutes and tool summary
-    const rendered = renderLayer2LiveStateBoard({ board, crons: [] })
+    const rendered = renderLayer2LiveStateBoard({ board })
     expect(rendered).toContain('[疑似卡死 · 已静默 20m · 等待工具: run_command: pnpm test]')
 
     // 3. OwnerGuard suppresses local task.stalled when remote owner is online, takes over when offline past grace

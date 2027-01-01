@@ -100,7 +100,6 @@ function createMockConnection(overrides?: {
       models: [],
     })),
     listProposals: vi.fn(async () => ({ proposals: [] })),
-    listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
     send: vi.fn(
       async (
         deviceId: string,
@@ -622,7 +621,6 @@ describe('HostAgentView queue & steer (hostAgent.queue.v1)', () => {
           models: deviceId === 'dev-a' ? modelsA : [],
         })),
         listProposals: vi.fn(async () => ({ proposals: [] })),
-        listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
         unsubscribe,
       },
     }

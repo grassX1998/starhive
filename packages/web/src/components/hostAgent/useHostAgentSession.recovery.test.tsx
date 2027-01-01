@@ -67,7 +67,6 @@ describe('前台恢复与断连自愈 Hooks', () => {
         subscribe,
         get: vi.fn().mockResolvedValue({ models: [], memory: '', projectMemories: {} }),
         unsubscribe: vi.fn().mockResolvedValue({}),
-        listCrons: vi.fn().mockResolvedValue({ jobs: [], recentRuns: [] }),
         listTriggers: vi.fn().mockResolvedValue({ triggers: [], recentRuns: [], taskMeta: {} }),
       },
     } as unknown as import('../bot/botConnectionAdapter').BotAdaptedConnection

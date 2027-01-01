@@ -1,7 +1,5 @@
 import {
   BROKER_FEATURES,
-  HANDSHAKE_ONLY_FEATURES,
-  toAnnouncedFeatures,
 } from '@starhive/protocol'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -31,7 +29,7 @@ describe('buildBrokerRequestedFeatures', () => {
     expect([...features].sort()).toEqual([...BROKER_FEATURES].sort())
   })
 
-  it('gates mesh.v1 and telemetry.pull.v1 behind hasRoot and keeps handshake-only features out of announcements', () => {
+  it('gates mesh.v1 and telemetry.pull.v1 behind hasRoot', () => {
     const withoutRoot = buildBrokerRequestedFeatures({
       hasAgentConfig: true,
       hasEngines: true,
@@ -54,12 +52,6 @@ describe('buildBrokerRequestedFeatures', () => {
       hasWorkspace: false,
     })
     expect(withRoot).toEqual(['mesh.v1', 'telemetry.pull.v1'])
-
-    const announced = toAnnouncedFeatures(withRoot)
-    expect(announced).toContain('mesh.v1')
-    for (const handshakeOnly of HANDSHAKE_ONLY_FEATURES) {
-      expect(announced).not.toContain(handshakeOnly)
-    }
   })
 })
 
@@ -178,7 +170,6 @@ describe('terminalReady observability & backward compatibility', () => {
         projectOverviews: [],
         clusterDevices: devices,
       },
-      crons: [],
     })
     expect(md).toContain('grass-fam')
     expect(md).toContain('终端服务未就绪')

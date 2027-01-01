@@ -366,7 +366,6 @@ describe('TaskTriggerEngine', () => {
         pendingDecisions: [],
         enabledCronsCount: 0,
       },
-      crons: [],
       pendingTriggers: store.listPending(),
     })
     expect(boardText).toContain('待触发任务联动与定时 (1)')

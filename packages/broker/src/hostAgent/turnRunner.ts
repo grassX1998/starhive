@@ -1,5 +1,5 @@
 import type {
-  ChatAttachment, CronJob, HostAgentModelSelection, HostAgentReplyContext, HostAgentScope,
+  ChatAttachment, HostAgentModelSelection, HostAgentReplyContext, HostAgentScope,
   HostAgentStateBoard, HostAgentStreamEvent, HostAgentSummary, HostAgentTaskRef,
   HostAgentToolCallInfo, HostAgentTurnState,
 } from '@starhive/protocol'
@@ -59,7 +59,6 @@ export interface ExecuteHostTurnDeps {
   ensureMeta: (scope: HostAgentScope) => HostAgentMetaRecord
   resolveLlmRoute: LlmRouteResolver
   resolveDreamLlmRoute?: LlmRouteResolver
-  listCrons: (scope: HostAgentScope) => CronJob[]
   buildToolsBackend: (hooks?: {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
     onTaskArchived?: (chatId: string) => void
@@ -519,7 +518,7 @@ export async function executeHostTurn(
     })
     const compressionBaseInput = {
       hostId, scope, store: deps.store, memoryStore: deps.memoryStore, now: deps.now,
-      listManagedProjects: deps.listManagedProjects, listCrons: deps.listCrons, latestBoard,
+      listManagedProjects: deps.listManagedProjects, latestBoard,
       route: routeRes.route, summaryRoute, pruned, exposedToolSchemas, softBudgetTokens, hardBudgetTokens,
       tokenCalibrationFactor: postCalFactor, priorMemory: memoryProjection,
       ...(meta.compression.lastCompressedAt !== undefined ? { priorLastCompressedAt: meta.compression.lastCompressedAt } : {}),

@@ -132,7 +132,7 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
       ],
       enabledCronsCount: 1,
     }
-    const boardText = renderLayer2LiveStateBoard({ board, crons: [] })
+    const boardText = renderLayer2LiveStateBoard({ board })
     const tail = attachLiveBoardToPayload(boardText, '请帮我回复选 60s')
     expect(tail).toContain('实现支付重试 带换行')
     expect(tail).toContain('PR#88(open)')
@@ -825,7 +825,6 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
         pendingDecisions: [],
         enabledCronsCount: 0,
       },
-      crons: [],
       archiveDigests: manyDigests,
     })
     expect(boardText).toContain('### 已归档里程碑 (最近 8 条')

@@ -1012,7 +1012,6 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
       memoryStore: new HierarchicalMemoryStore(abortRoot),
       now: () => new Date('2026-12-29T07:05:00.000Z'),
       listManagedProjects: () => [],
-      listCrons: () => [],
       latestBoard: { generatedAt: '2026-12-29T07:05:00.000Z', scope, activeTasks: [], pendingDecisions: [], enabledCronsCount: 0 },
       route: BASE_ROUTE,
       pruned: {
@@ -1086,7 +1085,6 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
       memoryStore: new HierarchicalMemoryStore(root),
       now: () => new Date('2026-12-30T11:10:00.000Z'),
       listManagedProjects: () => [],
-      listCrons: () => [],
       latestBoard: { generatedAt: '2026-12-30T11:10:00.000Z', scope, activeTasks: [], pendingDecisions: [], enabledCronsCount: 0 },
       route: BASE_ROUTE,
       pruned: { messages: [], stats: meta.compression, shouldAutoCompress: false },

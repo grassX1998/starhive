@@ -184,7 +184,6 @@ describe('Bot Mission MCP tools & prompt guidance', () => {
       brokerRoot: root,
       getChat: () => chat,
       listManagedProjects: () => ['/repo/app'],
-      countEnabledCrons: () => 0,
       now: () => new Date('2026-12-14T12:05:00.000Z'),
     })
     const board = await bridge.buildStateBoard({ kind: 'device' })
@@ -192,7 +191,7 @@ describe('Bot Mission MCP tools & prompt guidance', () => {
     const missionDigest = board.activeTasks.find(t => t.chatId === created.chatId)
     expect(planDigest?.managedMissionId).toBe(created.chatId)
     expect(missionDigest?.ownerPlanChatId).toBe(planChatId)
-    const boardText = renderLayer2LiveStateBoard({ board, crons: [] })
+    const boardText = renderLayer2LiveStateBoard({ board })
     expect(boardText).toContain(`托管Mission:${created.chatId}`)
     expect(boardText).toContain(`来源Plan:${planChatId}`)
 

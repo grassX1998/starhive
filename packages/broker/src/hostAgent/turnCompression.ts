@@ -1,5 +1,4 @@
 import type {
-  CronJob,
   HostAgentClearResponse,
   HostAgentCompressResponse,
   HostAgentCompressionStats,
@@ -72,7 +71,6 @@ export interface FinalizeTurnCompressionInput {
   memoryStore: HierarchicalMemoryStore
   now: () => Date
   listManagedProjects: () => string[]
-  listCrons: (scope: HostAgentScope) => CronJob[]
   latestBoard: HostAgentStateBoard
   route: ResolvedHostLlmRoute
   /** 可选：低成本摘要路由（优先来自 resolveDreamLlmRoute，未提供时回退主 route）。 */
@@ -243,7 +241,6 @@ export interface CompressDeviceHostDeps {
   buildStateBoard?: (scope: HostAgentScope, projectFilter?: string) => Promise<HostAgentStateBoard>
   ensureMeta: () => HostAgentMetaRecord
   listManagedProjects: () => string[]
-  listCrons: () => CronJob[]
   resolveLlmRoute: LlmRouteResolver
   resolveDreamLlmRoute?: LlmRouteResolver
   listToolSchemas?: () => readonly LlmToolDefinition[]

@@ -183,11 +183,11 @@ export function buildHostControlTools(
   backend: HostToolsBackend,
   options: { isRemoteDelegatedTurn?: boolean; includeFlowTools?: boolean; now?: () => Date } = {},
 ): HostToolDefinition[] {
-  const snapshotSections = ['tasks', 'pending_decisions', 'crons', 'overview']
+  const snapshotSections = ['tasks', 'pending_decisions', 'overview']
   const tools: HostToolDefinition[] = [
     {
       name: 'get_state_snapshot',
-      description: 'Query snapshot (tasks|pending_decisions|crons|overview).',
+      description: 'Query snapshot (tasks|pending_decisions|overview).',
       inputSchema: {
         type: 'object',
         required: ['section'],
@@ -223,10 +223,6 @@ export function buildHostControlTools(
         if (section === 'pending_decisions') {
           const board = await backend.getStateBoard(scope, projectPath, deviceId)
           return { text: serializeStateSnapshotCompact(board.pendingDecisions) }
-        }
-        if (section === 'crons') {
-          const res = backend.listCrons(scope, projectPath)
-          return { text: serializeStateSnapshotCompact(res) }
         }
         if (section === 'overview') {
           const board = await backend.getStateBoard(scope, projectPath, deviceId)

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import type { CronJob, HostAgentScope, TaskLocalMergeStrategy } from '@starhive/protocol'
+import type { HostAgentScope, TaskLocalMergeStrategy } from '@starhive/protocol'
 
 import { writeChatMeta, type ChatMeta } from '../chat/log.js'
 import type { GitManager } from '../git/runner.js'
@@ -41,7 +41,6 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       sendToTask: vi.fn(),
       stopTask: vi.fn(),
       archiveTask: vi.fn(),
-      listCrons: vi.fn(() => ({ jobs: [], recentRuns: [] })),
       updateMemory: vi.fn(),
       compressHistory: vi.fn(() => ({ spans: 1 })),
     } as unknown as HostToolsBackend
@@ -199,7 +198,6 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       brokerRoot: root,
       getChat: () => makeFakeChat(ops),
       listManagedProjects: () => ['/workspace/app-a'],
-      countEnabledCrons: () => 0,
     })
 
     await bridge.createTask({
@@ -233,7 +231,6 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     // 1. compress_history rejects invalid ranges; Flow write tools forward isEventTurn for Origin Gate
     const flowCalls: Array<{ toolName: string; isEventTurn?: boolean }> = []
     const backend = {
-      listCrons: () => ({ jobs: [], recentRuns: [] }),
       executeFlowTool: async (toolName: string, _args: Record<string, unknown>, opts?: { isEventTurn?: boolean }) => {
         flowCalls.push({ toolName, ...(opts?.isEventTurn !== undefined ? { isEventTurn: opts.isEventTurn } : {}) })
         if (opts?.isEventTurn === true && toolName === 'upsert_flow') {

@@ -350,7 +350,6 @@ describe('blueprintRefPrompt', () => {
       brokerRoot: root,
       getChat: () => ({ dispatch }) as unknown as ChatManager,
       listManagedProjects: () => [proj],
-      countEnabledCrons: () => 0,
     })
 
     await bridge.createTask({

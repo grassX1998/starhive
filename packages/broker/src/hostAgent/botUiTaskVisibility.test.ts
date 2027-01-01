@@ -101,7 +101,6 @@ function createBridge(input: {
     brokerRoot: input.brokerRoot,
     getChat: () => fakeChat,
     listManagedProjects: () => input.managedProjects,
-    countEnabledCrons: () => 0,
     botOwnership: {
       selfDeviceId: 'dev-self',
       botId: input.botId,
@@ -324,7 +323,6 @@ describe('Bot UI task visibility, strict 2A isolation & control plane auth', () 
       brokerRoot: root,
       getChat: () => fakeChat,
       listManagedProjects: () => [managedProj],
-      countEnabledCrons: () => 0,
       confirmations: confStoreA,
       sharedBoardCache,
       readArchiveDigests: () => [{
@@ -347,7 +345,6 @@ describe('Bot UI task visibility, strict 2A isolation & control plane auth', () 
       brokerRoot: root,
       getChat: () => fakeChat,
       listManagedProjects: () => [managedProj],
-      countEnabledCrons: () => 0,
       confirmations: confStoreDevice,
       sharedBoardCache,
     })

@@ -70,7 +70,6 @@ function makeBackendStub(overrides: Partial<HostToolsBackend> = {}): HostToolsBa
       delivery: { phase: 'idle' } as never,
     })),
     setTaskConfirmationState: vi.fn(async () => ({ ok: true, state: 'resolved' })),
-    listCrons: () => ({ jobs: [], recentRuns: [] }),
     compressHistory: () => ({ spans: 0 }),
     ...overrides,
   }

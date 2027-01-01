@@ -320,7 +320,6 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
       subtasks: { tasks: [], decisions: [], confirmations: [] },
       unifiedFlows: [],
       flowRuns: [],
-      crons: [],
       triggers: [],
       triggerTaskTitles: {},
       canWrite: true,
