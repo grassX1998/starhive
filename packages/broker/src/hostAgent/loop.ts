@@ -8,6 +8,7 @@ import type {
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import type { Logger } from '../log.js'
 import { retryWithBackoff, type RetryAttemptInfo } from '../shared/retry.js'
+import { applyTokenCalibration } from './contextBudget.js'
 import {
   computeContextBudgets,
   estimateLlmMessageTokens,
@@ -97,6 +98,8 @@ export interface RunHostAgentLoopOptions {
   taintSources?: readonly string[]
   /** 单轮多步循环的硬水位预算保护（默认按 route.contextWindow 动态计算）。 */
   hardBudgetTokens?: number
+  /** 实测 Token 估算校准系数（与跨轮 contextPruner 口径对齐，防止轮内低估泄漏超硬水位）。 */
+  tokenCalibrationFactor?: number
   proxyEnv?: Readonly<Record<string, string | undefined>>
   hooks?: HostAgentLoopHooks
   /** 可选：取出待注入的用户插话文本（仅 origin==='user' 的 turn 提供）。 */
@@ -156,7 +159,10 @@ export async function runHostAgentLoop(
   let prunedToolResults = 0
   const hardBudgetTokens =
     options.hardBudgetTokens ?? computeContextBudgets(options.route.contextWindow).hardBudgetTokens
-  const fixedTokens = estimateTokens(options.systemPrefix) + estimateToolsTokens(toolSchemas)
+  const calFactor = options.tokenCalibrationFactor
+  const fixedTokens =
+    applyTokenCalibration(estimateTokens(options.systemPrefix), calFactor) +
+    applyTokenCalibration(estimateToolsTokens(toolSchemas), calFactor)
   let protectedTailIdx = Math.max(0, options.initialMessages.length - 1)
   let steps = 0
   /** 当前输出段的起点：插话注入时推进，用于落分段 assistant 条目。 */
@@ -379,7 +385,7 @@ export async function runHostAgentLoop(
       const contUserMsg: LlmMessage = { role: 'user', content: buildMaxTokensContinuationPrompt() }
       workingMessages.push(contUserMsg)
       newMessages.push(contUserMsg)
-      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx, newMessages)
+      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx, newMessages, calFactor)
       const contInvoked = await invokeLlmStep(toolSchemas, false, true)
       if (contInvoked.aborted) return true
       recordStepOutput(contInvoked.response, contInvoked.stepReasoning, contInvoked.rawEstimatedTokens)
@@ -530,14 +536,14 @@ export async function runHostAgentLoop(
         stopKind = 'loop_broken'
         stopDetail = guardOutcome.breakDetail
       }
-      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx, newMessages)
+      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx, newMessages, calFactor)
       break
     }
 
     if (budgetEval !== null && budgetEval.exceeded) {
       budgetExceeded = true
       pendingBudgetDetail = budgetEval.detail
-      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx, newMessages)
+      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx, newMessages, calFactor)
       break
     }
 
@@ -597,7 +603,7 @@ export async function runHostAgentLoop(
       }
       workingMessages.push(summaryPromptMsg)
       newMessages.push(summaryPromptMsg)
-      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx, newMessages)
+      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx, newMessages, calFactor)
       const finalInvoked = await invokeLlmStep(toolSchemas, false, true)
       if (finalInvoked.aborted) return buildResult(true, stopKind, stopDetail)
       recordStepOutput(finalInvoked.response, finalInvoked.stepReasoning, finalInvoked.rawEstimatedTokens)

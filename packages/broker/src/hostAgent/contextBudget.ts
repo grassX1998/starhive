@@ -9,11 +9,16 @@ import type { LlmMessage, LlmToolDefinition } from './types.js'
 
 export const IMAGE_TOKENS_ESTIMATE = 1_200
 export const DOCUMENT_TOKENS_ESTIMATE = 3_000
-/** 校准后的动态控制面软/硬水位封顶（覆盖实测工具 Schema 与固定前缀开销，避免热缓存期假超限）。 */
-export const MAX_DYNAMIC_HARD_BUDGET_TOKENS = 80_000
-export const MAX_DYNAMIC_SOFT_BUDGET_TOKENS = 48_000
+/** 校准后的动态控制面软/硬水位封顶（200k+ 窗口封顶 80k / 128k，距 200k 2x 计费崖留 72k 安全垫）。 */
+export const MAX_DYNAMIC_HARD_BUDGET_TOKENS = 128_000
+export const MAX_DYNAMIC_SOFT_BUDGET_TOKENS = 80_000
+/** 环境变量覆盖硬水位的安全封顶（严守 <200k 阶梯计费红线）。 */
+export const MAX_ENV_HARD_BUDGET_TOKENS = 180_000
+export const HOST_AGENT_SOFT_BUDGET_TOKENS_ENV = 'STARHIVE_HOST_AGENT_SOFT_BUDGET_TOKENS'
+export const HOST_AGENT_HARD_BUDGET_TOKENS_ENV = 'STARHIVE_HOST_AGENT_HARD_BUDGET_TOKENS'
 const MIN_DYNAMIC_HARD_BUDGET_TOKENS = 2_000
 const MIN_DYNAMIC_SOFT_BUDGET_TOKENS = 1_200
+const MAX_OUTPUT_RESERVE_TOKENS = 8_192
 /** 工具 Schema 协议包装权重（对齐 Anthropic/OpenAI 实测 tool_use 框架固定引导与每工具结构头）。 */
 export const TOOL_LIST_PROTOCOL_OVERHEAD_TOKENS = 120
 export const TOOL_SCHEMA_PER_TOOL_OVERHEAD_TOKENS = 28
@@ -32,34 +37,61 @@ export interface ActiveSpanWindowDecision {
   archivedCount: number
 }
 
-/** 根据模型 contextWindow 动态计算控制面软/硬水位预算（封顶 48k / 80k；未知窗口回退 48k / 80k）。 */
-export function computeContextBudgets(contextWindow?: number): {
+function parseOptionalEnvInt(
+  env: Readonly<Record<string, string | undefined>>,
+  key: string,
+): number | undefined {
+  const raw = env[key]?.trim()
+  if (raw === undefined || raw.length === 0 || !/^-?\d+$/.test(raw)) return undefined
+  const parsed = Number.parseInt(raw, 10)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+/**
+ * 根据模型 contextWindow 动态计算控制面软/硬水位预算：
+ * - 200k+ 模型封顶 80k / 128k，128k 模型按 0.45 / 0.72 缩放至 57.6k / 92.1k，未知窗口兜底 64k / 100k；
+ * - 支持 STARHIVE_HOST_AGENT_SOFT_BUDGET_TOKENS / STARHIVE_HOST_AGENT_HARD_BUDGET_TOKENS 覆盖并安全 clamp。
+ */
+export function computeContextBudgets(
+  contextWindow?: number,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): {
   softBudgetTokens: number
   hardBudgetTokens: number
 } {
+  const envHard = parseOptionalEnvInt(env, HOST_AGENT_HARD_BUDGET_TOKENS_ENV)
+  const envSoft = parseOptionalEnvInt(env, HOST_AGENT_SOFT_BUDGET_TOKENS_ENV)
   if (contextWindow === undefined || !Number.isFinite(contextWindow) || contextWindow <= 0) {
-    return {
-      softBudgetTokens: DEFAULT_SOFT_BUDGET_TOKENS,
-      hardBudgetTokens: DEFAULT_HARD_BUDGET_TOKENS,
-    }
+    const hardBudgetTokens =
+      envHard !== undefined
+        ? Math.min(MAX_ENV_HARD_BUDGET_TOKENS, Math.max(MIN_DYNAMIC_HARD_BUDGET_TOKENS, envHard))
+        : DEFAULT_HARD_BUDGET_TOKENS
+    const maxSoft = Math.max(MIN_DYNAMIC_SOFT_BUDGET_TOKENS, hardBudgetTokens - 256)
+    const rawSoft = envSoft !== undefined ? envSoft : DEFAULT_SOFT_BUDGET_TOKENS
+    const softBudgetTokens = Math.min(Math.max(MIN_DYNAMIC_SOFT_BUDGET_TOKENS, rawSoft), maxSoft)
+    return { softBudgetTokens, hardBudgetTokens }
   }
   const win = Math.floor(contextWindow)
-  const reserveForOutput = Math.min(4_096, Math.max(1_024, Math.floor(win * 0.2)))
-  const rawHard = Math.min(
-    Math.floor(win * 0.65),
-    Math.max(MIN_DYNAMIC_HARD_BUDGET_TOKENS, win - reserveForOutput),
-    MAX_DYNAMIC_HARD_BUDGET_TOKENS,
+  const reserveForOutput = Math.min(
+    MAX_OUTPUT_RESERVE_TOKENS,
+    Math.max(1_024, Math.floor(win * 0.2)),
   )
+  const windowSafeHardCap = Math.max(MIN_DYNAMIC_HARD_BUDGET_TOKENS, win - reserveForOutput)
+  const rawHard =
+    envHard !== undefined
+      ? Math.min(envHard, windowSafeHardCap, MAX_ENV_HARD_BUDGET_TOKENS)
+      : Math.min(Math.floor(win * 0.72), windowSafeHardCap, MAX_DYNAMIC_HARD_BUDGET_TOKENS)
   const hardBudgetTokens = Math.max(MIN_DYNAMIC_HARD_BUDGET_TOKENS, rawHard)
-  const rawSoft = Math.min(
-    Math.floor(win * 0.4),
-    Math.floor(hardBudgetTokens * 0.65),
-    MAX_DYNAMIC_SOFT_BUDGET_TOKENS,
-  )
-  const softBudgetTokens = Math.min(
-    Math.max(MIN_DYNAMIC_SOFT_BUDGET_TOKENS, rawSoft),
-    Math.max(MIN_DYNAMIC_SOFT_BUDGET_TOKENS, hardBudgetTokens - 256),
-  )
+  const maxSoft = Math.max(MIN_DYNAMIC_SOFT_BUDGET_TOKENS, hardBudgetTokens - 256)
+  const rawSoft =
+    envSoft !== undefined
+      ? envSoft
+      : Math.min(
+          Math.floor(win * 0.45),
+          Math.floor(hardBudgetTokens * 0.65),
+          MAX_DYNAMIC_SOFT_BUDGET_TOKENS,
+        )
+  const softBudgetTokens = Math.min(Math.max(MIN_DYNAMIC_SOFT_BUDGET_TOKENS, rawSoft), maxSoft)
   return { softBudgetTokens, hardBudgetTokens }
 }
 

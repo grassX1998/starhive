@@ -66,9 +66,9 @@ export {
 
 export const DEVICE_HOST_ID = 'device:self'
 export const DEVICE_HOST_SCOPE: HostAgentScope = { kind: 'device' }
-/** 校准估算器后的默认软/硬水位（覆盖 58 工具 Schema ~12k-15k 真实开销，避免热缓存期假超限）。 */
-export const DEFAULT_SOFT_BUDGET_TOKENS = 48_000
-export const DEFAULT_HARD_BUDGET_TOKENS = 80_000
+/** 校准估算器后的默认软/硬水位（未知 contextWindow 时的保守兜底，兼顾 128k 隐式窗口安全垫）。 */
+export const DEFAULT_SOFT_BUDGET_TOKENS = 64_000
+export const DEFAULT_HARD_BUDGET_TOKENS = 100_000
 export const MAX_ARCHIVE_DIGEST_LINES = 200
 export const LAYER2_ARCHIVE_DIGEST_COUNT = 8
 export const LAYER0_ARCHIVE_DIGEST_COUNT = LAYER2_ARCHIVE_DIGEST_COUNT

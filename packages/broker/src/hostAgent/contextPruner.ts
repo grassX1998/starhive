@@ -80,6 +80,8 @@ export interface PruneContextInput {
   wireImageLimitExceeded?: boolean
   /** 可选：跳过仅用于发往 LLM 的内存临时折叠与硬水位裁剪，按真实持久态重算 estimatedTokens（用于 meta.json 统计）。 */
   skipEphemeralPrune?: boolean
+  /** 可选：与 skipEphemeralPrune=true 联用，在保留真实持久态 estimatedTokens 的同时仍计算 suggestedCompressRange。 */
+  keepSuggestedRangeWhenSkipEphemeral?: boolean
   /** 可选：基于上游 usage.lastInputTokens 的实测 EMA 估算校准系数（默认 1.0）。 */
   tokenCalibrationFactor?: number
   /** 可选：热窗 Append-Only 保护时抑制当轮自动压缩（仍计算 suggestedCompressRange 供 Shadow Pre-Summary 使用）。 */
@@ -148,6 +150,7 @@ function selectAutoCompressRange(params: {
   totalUserTurns: number
   rawEstimatedTokens: number
   softBudget: number
+  hardBudget?: number
   wireImageLimitExceeded: boolean
 }): { startSeq: number; endSeq: number } | undefined {
   const {
@@ -156,6 +159,7 @@ function selectAutoCompressRange(params: {
     totalUserTurns,
     rawEstimatedTokens,
     softBudget,
+    hardBudget,
     wireImageLimitExceeded,
   } = params
   const uncompressed = chunks.filter(c => !c.isCompressed)
@@ -166,29 +170,39 @@ function selectAutoCompressRange(params: {
       ? Math.max(0, uncompressed.length - KEEP_TAIL_UNCOMPRESSED_CHUNKS_ON_OVERFLOW)
       : 0
 
-  let maxCandidateCount = 0
-  if (totalUserTurns > MIN_KEEP_TAIL_USER_TURNS) {
-    const maxTurn = totalUserTurns - MIN_KEEP_TAIL_USER_TURNS
-    while (
-      maxCandidateCount < uncompressed.length &&
-      (userTurnBySeq.get(uncompressed[maxCandidateCount]!.endSeq) ?? totalUserTurns) <= maxTurn
-    ) {
-      maxCandidateCount += 1
+  const computeCandidateCount = (keepTailTurns: number): number => {
+    if (totalUserTurns > keepTailTurns) {
+      const maxTurn = totalUserTurns - keepTailTurns
+      let count = 0
+      while (
+        count < uncompressed.length &&
+        (userTurnBySeq.get(uncompressed[count]!.endSeq) ?? totalUserTurns) <= maxTurn
+      ) {
+        count += 1
+      }
+      return Math.max(count, overflowCandidateCount)
     }
-    maxCandidateCount = Math.max(maxCandidateCount, overflowCandidateCount)
-  } else {
     let tailEntries = 0
     let cutIdx = uncompressed.length
     while (cutIdx > 0 && tailEntries < MIN_KEEP_TAIL_ENTRIES) {
       cutIdx -= 1
       tailEntries += uncompressed[cutIdx]!.entryCount
     }
-    if (cutIdx > 0) {
-      maxCandidateCount = Math.max(cutIdx, overflowCandidateCount)
-    } else if (uncompressed.length >= 2) {
-      maxCandidateCount = Math.max(uncompressed.length - 1, overflowCandidateCount)
-    } else {
-      maxCandidateCount = overflowCandidateCount
+    if (cutIdx > 0) return Math.max(cutIdx, overflowCandidateCount)
+    if (uncompressed.length >= 2) return Math.max(uncompressed.length - 1, overflowCandidateCount)
+    return overflowCandidateCount
+  }
+
+  let effectiveKeepTailTurns = MIN_KEEP_TAIL_USER_TURNS
+  let maxCandidateCount = computeCandidateCount(effectiveKeepTailTurns)
+  // 极端单轮超胖跨过硬水位且保留 2 轮无法回落至硬水位以下时，临时放宽尾部保留至 1 轮，避免次轮连续硬裁剪
+  if (hardBudget !== undefined && rawEstimatedTokens >= hardBudget && totalUserTurns >= 2) {
+    const sheddableWithTwo = uncompressed
+      .slice(0, maxCandidateCount)
+      .reduce((sum, c) => sum + c.tokens, 0)
+    if (rawEstimatedTokens - sheddableWithTwo >= hardBudget) {
+      effectiveKeepTailTurns = 1
+      maxCandidateCount = Math.max(maxCandidateCount, computeCandidateCount(1))
     }
   }
 
@@ -224,7 +238,7 @@ function selectAutoCompressRange(params: {
     pickCount += 1
   }
 
-  if (totalUserTurns > MIN_KEEP_TAIL_USER_TURNS && pickCount > 0 && pickCount < candidates.length) {
+  if (totalUserTurns > effectiveKeepTailTurns && pickCount > 0 && pickCount < candidates.length) {
     const lastPickedTurn = userTurnBySeq.get(candidates[pickCount - 1]!.endSeq) ?? 0
     if (lastPickedTurn > 0) {
       while (
@@ -468,8 +482,10 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
   const activeChunks: RenderedChunk[] = [...normalizedChunks]
   let effectiveSuggestedRange: { startSeq: number; endSeq: number } | undefined
   let suggestedCompressTokens: number | undefined
+  const computeSuggestedRange =
+    input.skipEphemeralPrune !== true || input.keepSuggestedRangeWhenSkipEphemeral === true
   if (
-    input.skipEphemeralPrune !== true &&
+    computeSuggestedRange &&
     (rawEstimatedTokens >= softBudget || input.wireImageLimitExceeded === true)
   ) {
     effectiveSuggestedRange = selectAutoCompressRange({
@@ -478,6 +494,7 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
       totalUserTurns,
       rawEstimatedTokens,
       softBudget,
+      hardBudget,
       wireImageLimitExceeded: input.wireImageLimitExceeded === true,
     })
     if (effectiveSuggestedRange !== undefined) {

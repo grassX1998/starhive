@@ -20,7 +20,8 @@ import type { HostControlEvent } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
 import { runHostAgentLoop } from './loop.js'
 import { resolveHostAgentMaxSteps, resolveTurnFallbackText } from './loopGuards.js'
-import { finalizeTurnCompression, needsAsyncTurnAutoCompression, recordHostCacheUsageAndAlert, type PostTurnCompressionTask } from './turnCompression.js'
+import { finalizeTurnCompression, recordHostCacheUsageAndAlert } from './turnCompression.js'
+import { evaluatePostTurnCompressionPlan, tryApplyPreTurnShadowCompression, type PostTurnCompressionTask } from './postTurnController.js'
 import { buildRecoveryTailPayload, emitShutdownInterruptState, mergeRecoveryPartialText, mergeRecoveryToolCalls } from './recovery.js'
 import { composeImmutableTurnPayload, extractCompactLiveBoardSnapshot, extractStaticTopologyFromBoard, type CompactLiveBoardSnapshot } from './stateDelta.js'
 import { buildLayer0SystemPrefix, type HostAgentBotContext } from './stateProjection.js'
@@ -31,7 +32,7 @@ import {
   resolveAdaptiveSoftBudgetTokens,
   resolveEffectiveTokenCalibrationFactor,
 } from './storeHelpers.js'
-import { applyTtlGateToPruned, buildShadowPreSummaryTask, type ShadowPreSummaryTask } from './shadowSummary.js'
+import { applyTtlGateToPruned, type ShadowPreSummaryTask } from './shadowSummary.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import { HOST_TURN_RETRY_DELAYS_MS, isRetryableHostTurnError, type FailedHostTurnRecord } from './turnRetry.js'
 import { resolveErrorWireFallback } from './toolContractGuard.js'
@@ -313,12 +314,22 @@ export async function executeHostTurn(
       archiveDigestCount: digests.length, memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
       ...(meta.compression.lastCompressedAt !== undefined ? { lastCompressedAt: meta.compression.lastCompressedAt } : {}),
     })
-    const { pruned, ttlDecision } = applyTtlGateToPruned({
+    const { pruned: gatedPruned, ttlDecision } = applyTtlGateToPruned({
       rawPruned, nowMs: deps.now().getTime(), diagnostics: preDiagnostics, softBudgetTokens, hardBudgetTokens,
       wireImageLimitExceeded: imageLimitExceeded, ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
     })
+    let pruned = gatedPruned; let effectiveIsBaseline = composed.isBaseline; let effectiveWireEpoch = wireEpoch; let effectiveLastCompressedAt = meta.compression.lastCompressedAt
+    if (ttlDecision.allowAutoCompress && rawPruned.suggestedCompressRange !== undefined) {
+      const preSwitch = tryApplyPreTurnShadowCompression({
+        hostId, scope, store: deps.store, contextStartSeq, activeSpanStartSeq: meta.activeSpanStartSeq ?? 0, suggestedCompressRange: rawPruned.suggestedCompressRange,
+        nowIso: deps.now().toISOString(), nowMs: deps.now().getTime(), systemPrefix, transcript, materializedWireTurns, excludeSeqs, effectivePayload, compactSnapshot,
+        ...(loadedAtt.images.length > 0 ? { liveTailImages: loadedAtt.images } : {}), ...(loadedAtt.documents.length > 0 ? { liveTailDocuments: loadedAtt.documents } : {}), ...(loadedAtt.wireAttachmentRefs.length > 0 ? { liveTailAttachmentRefs: loadedAtt.wireAttachmentRefs } : {}),
+        tools: exposedToolSchemas, tokenCalibrationFactor: preCalFactor, softBudgetTokens, hardBudgetTokens, archiveDigestCount: digests.length, memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'), ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
+      })
+      if (preSwitch.applied) { pruned = preSwitch.pruned; effectiveIsBaseline = preSwitch.isBaseline; effectiveWireEpoch = preSwitch.wireEpoch; effectiveLastCompressedAt = preSwitch.lastCompressedAt }
+    }
     const sentTail = pruned.messages[pruned.messages.length - 1]
-    if (sentTail !== undefined) wireCtx = { tail: sentTail, attachmentRefs: loadedAtt.wireAttachmentRefs, snapshot: compactSnapshot, isBaseline: composed.isBaseline, epoch: wireEpoch }
+    if (sentTail !== undefined) wireCtx = { tail: sentTail, attachmentRefs: loadedAtt.wireAttachmentRefs, snapshot: compactSnapshot, isBaseline: effectiveIsBaseline, epoch: effectiveWireEpoch }
 
     const writeToolNames = new Set(
       tools.filter(tool => tool.resultKind === 'mutation' || tool.resultKind === 'safe_mutation').map(t => t.name),
@@ -356,6 +367,7 @@ export async function executeHostTurn(
       ...(activeAutoChainDepth > 0 ? { autoChainDepth: activeAutoChainDepth } : {}),
       ...(activeTaintSources.length > 0 ? { taintSources: activeTaintSources } : {}),
       hardBudgetTokens,
+      tokenCalibrationFactor: preCalFactor,
       ...(proxyEnv !== undefined ? { proxyEnv } : {}),
       ...(priorMutation ? { disallowMutationTools: true } : {}),
       ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
@@ -474,6 +486,7 @@ export async function executeHostTurn(
       hostId, scope, meta, store: deps.store, usage: loopRes.usage, routeProtocol: routeRes.route.protocol, at: nowIso, emit: deps.emit,
       ...(loopRes.calibrationSample !== undefined ? { calibrationSample: { ...loopRes.calibrationSample, modelKey } } : {}),
       ...(loopRes.step1CacheReadTokens !== undefined ? { step1CacheReadTokens: loopRes.step1CacheReadTokens } : {}),
+      ...(loopRes.prunedToolResults !== undefined && loopRes.prunedToolResults > 0 ? { prunedToolResults: loopRes.prunedToolResults } : {}),
     })
     const postCalFactor = resolveEffectiveTokenCalibrationFactor(postDiagnostics, modelKey)
     const summaryRouteRes = resolveCompressionLlmRoute(
@@ -511,26 +524,20 @@ export async function executeHostTurn(
       ...(aborted ? { aborted: true } : {}),
       ...(replyPreview !== undefined ? { replyPreview } : {}),
     })
-    const shadowPreSummary = buildShadowPreSummaryTask({
-      aborted, pruned, rawPruned, ttlDecision, hostId, contextStartSeq, route: summaryRoute, store: deps.store, now: deps.now,
-      ...(proxyEnv !== undefined ? { proxyEnv } : {}), ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
-      ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}), ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
+    const compressionCommon = { ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}), ...(proxyEnv !== undefined ? { proxyEnv } : {}), ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}), ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}), ...(deps.logger !== undefined ? { logger: deps.logger } : {}) }
+    const postPlan = await evaluatePostTurnCompressionPlan({
+      hostId, scope, store: deps.store, memoryStore: deps.memoryStore, listManagedProjects: deps.listManagedProjects, latestBoard, route: routeRes.route, summaryRoute, contextStartSeq, exposedToolSchemas,
+      baseSoftBudgetTokens: baseBudgets.softBudgetTokens, hardBudgetTokens, postDiagnostics, postCalFactor, fallbackPruned: pruned, ...(effectiveLastCompressedAt !== undefined ? { lastCompressedAt: effectiveLastCompressedAt } : {}), loopToolCalls: loopRes.toolCalls, aborted, now: deps.now, ...compressionCommon,
     })
     const compressionBaseInput = {
-      hostId, scope, store: deps.store, memoryStore: deps.memoryStore, now: deps.now,
-      listManagedProjects: deps.listManagedProjects, latestBoard,
-      route: routeRes.route, summaryRoute, pruned, exposedToolSchemas, softBudgetTokens, hardBudgetTokens,
-      tokenCalibrationFactor: postCalFactor, priorMemory: memoryProjection,
-      ...(meta.compression.lastCompressedAt !== undefined ? { priorLastCompressedAt: meta.compression.lastCompressedAt } : {}),
-      loopToolCalls: loopRes.toolCalls, aborted,
-      ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}), ...(proxyEnv !== undefined ? { proxyEnv } : {}),
-      ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}), ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
-      ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
+      hostId, scope, store: deps.store, memoryStore: deps.memoryStore, now: deps.now, listManagedProjects: deps.listManagedProjects, latestBoard,
+      route: routeRes.route, summaryRoute, pruned: postPlan.pruned, exposedToolSchemas, softBudgetTokens: postPlan.softBudgetTokens, hardBudgetTokens,
+      tokenCalibrationFactor: postCalFactor, priorMemory: memoryProjection, ...(effectiveLastCompressedAt !== undefined ? { priorLastCompressedAt: effectiveLastCompressedAt } : {}), loopToolCalls: loopRes.toolCalls, aborted, ...compressionCommon,
     }
-    if (deps.deferPostTurnCompression === true && needsAsyncTurnAutoCompression({ pruned, loopToolCalls: loopRes.toolCalls, aborted })) {
+    if (deps.deferPostTurnCompression === true && postPlan.shouldDeferAsync) {
       return {
         ok: !aborted, text: loopRes.text, ...(aborted ? { aborted: true } : {}), ...(createdTasks.length > 0 ? { createdTasks } : {}),
-        postTurnCompression: { input: compressionBaseInput, expectedContextStartSeq: contextStartSeq, emit: deps.emit, buildSummary: deps.buildSummary, ...(deps.logger !== undefined ? { logger: deps.logger } : {}) },
+        postTurnCompression: { input: compressionBaseInput, expectedContextStartSeq: contextStartSeq, priority: postPlan.priority, emit: deps.emit, buildSummary: deps.buildSummary, ...(deps.logger !== undefined ? { logger: deps.logger } : {}) },
       }
     }
     let updatedMeta = deps.store.readMeta(hostId) ?? meta
@@ -541,7 +548,7 @@ export async function executeHostTurn(
       deps.logger?.warn?.(`hostAgent post-turn compression failed (${hostId}): ${errorMessageOf(compressionError)}`)
     }
     deps.emit(hostId, scope, { type: 'summary_updated', summary: await deps.buildSummary(updatedMeta, latestBoard) })
-    return { ok: !aborted, text: loopRes.text, ...(aborted ? { aborted: true } : {}), ...(createdTasks.length > 0 ? { createdTasks } : {}), ...(shadowPreSummary !== undefined ? { shadowPreSummary } : {}) }
+    return { ok: !aborted, text: loopRes.text, ...(aborted ? { aborted: true } : {}), ...(createdTasks.length > 0 ? { createdTasks } : {}), ...(postPlan.shadowPreSummary !== undefined ? { shadowPreSummary: postPlan.shadowPreSummary } : {}) }
   } catch (error) {
     const shutdownReason = deps.getShutdownInterruptReason?.() ?? null
     if (shutdownReason !== null) {

@@ -18,8 +18,17 @@ import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
 export { MAX_SHADOW_SUMMARY_ENTRIES, parseShadowSummaries, parseShadowSummaryEntry }
 export type { ShadowSummaryEntry }
 
-/** 后台 Shadow Pre-Summary 有效期（默认 60 分钟；超期自动作废重生成）。 */
-export const DEFAULT_SHADOW_SUMMARY_MAX_AGE_MS = 60 * 60_000
+/** 后台 Shadow Pre-Summary 有效期（24 小时；依赖 transcript 不可变、contextStartSeq 与 fingerprint 强校验）。 */
+export const DEFAULT_SHADOW_SUMMARY_MAX_AGE_MS = 24 * 60 * 60_000
+/** 前缀边界对齐复用最小覆盖率门禁（coveredEntries / targetEntries >= 50%，避免极小旧 Shadow 饿死大跨度压缩）。 */
+export const SHADOW_ALIGN_MIN_COVERAGE_RATIO = 0.5
+/** 已有有效 Shadow 覆盖时，尾漂移条数低于该门槛直接跳过重复生成以防抖省费用。 */
+export const SHADOW_SCHEDULE_DRIFT_MIN_ENTRIES = 6
+
+export interface MatchedShadowSummary {
+  entry: ShadowSummaryEntry
+  matchKind: 'exact' | 'aligned'
+}
 
 /** 计算区间内 transcript 条目的轻量确定性指纹（用于原子切换前校验原文未漂移）。 */
 export function computeShadowRangeFingerprint(
@@ -45,8 +54,13 @@ export function computeShadowRangeFingerprint(
   return `${count}:${firstSeq}:${lastSeq}:${totalChars}`
 }
 
-/** 查找与目标区间精确匹配且未过期的 Shadow Pre-Summary（0ms 原子切换）。 */
-export function findMatchingShadowSummary(
+/**
+ * 查找可复用的 Shadow Pre-Summary（0ms 原子切换）：
+ * 1) 优先精确匹配 `(startSeq, endSeq)`；
+ * 2) 当 `allowPrefixAlign=true` 时，在 `item.startSeq === startSeq && item.endSeq < endSeq` 且覆盖率 >= 50%
+ *    的未过期指纹一致候选中选取 `endSeq` 最大的一条，供按真实边界 `[startSeq..item.endSeq]` 原子落盘。
+ */
+export function findReusableShadowSummary(
   shadows: readonly ShadowSummaryEntry[],
   params: {
     startSeq: number
@@ -55,8 +69,10 @@ export function findMatchingShadowSummary(
     entries: readonly HostAgentTranscriptEntry[]
     nowMs: number
     maxAgeMs?: number
+    allowPrefixAlign?: boolean
+    minCoverageRatio?: number
   },
-): ShadowSummaryEntry | undefined {
+): MatchedShadowSummary | undefined {
   const maxAgeMs = Math.max(1_000, params.maxAgeMs ?? DEFAULT_SHADOW_SUMMARY_MAX_AGE_MS)
   const expectedFingerprint = computeShadowRangeFingerprint(
     params.entries,
@@ -75,9 +91,57 @@ export function findMatchingShadowSummary(
     }
     const createdMs = Date.parse(item.createdAt)
     if (!Number.isFinite(createdMs) || params.nowMs - createdMs > maxAgeMs) continue
-    return item
+    return { entry: item, matchKind: 'exact' }
   }
-  return undefined
+
+  if (params.allowPrefixAlign !== true) return undefined
+  let targetEntries = 0
+  for (const entry of params.entries) {
+    if (entry.seq >= params.startSeq && entry.seq <= params.endSeq) targetEntries += 1
+  }
+  if (targetEntries === 0) return undefined
+
+  const minCoverage = Math.max(0, Math.min(1, params.minCoverageRatio ?? SHADOW_ALIGN_MIN_COVERAGE_RATIO))
+  let best: ShadowSummaryEntry | undefined
+  for (let i = shadows.length - 1; i >= 0; i -= 1) {
+    const item = shadows[i]!
+    if (
+      item.contextStartSeq !== params.contextStartSeq ||
+      item.startSeq !== params.startSeq ||
+      item.endSeq >= params.endSeq
+    ) {
+      continue
+    }
+    if (best !== undefined && item.endSeq <= best.endSeq) continue
+    const createdMs = Date.parse(item.createdAt)
+    if (!Number.isFinite(createdMs) || params.nowMs - createdMs > maxAgeMs) continue
+    let coveredEntries = 0
+    for (const entry of params.entries) {
+      if (entry.seq >= item.startSeq && entry.seq <= item.endSeq) coveredEntries += 1
+    }
+    if (coveredEntries / targetEntries < minCoverage) continue
+    const fp = computeShadowRangeFingerprint(params.entries, item.startSeq, item.endSeq)
+    if (item.fingerprint !== fp) continue
+    best = item
+  }
+  return best !== undefined ? { entry: best, matchKind: 'aligned' } : undefined
+}
+
+/** 查找与目标区间匹配且未过期的 Shadow Pre-Summary（兼容既有返回签名）。 */
+export function findMatchingShadowSummary(
+  shadows: readonly ShadowSummaryEntry[],
+  params: {
+    startSeq: number
+    endSeq: number
+    contextStartSeq: number
+    entries: readonly HostAgentTranscriptEntry[]
+    nowMs: number
+    maxAgeMs?: number
+    allowPrefixAlign?: boolean
+    minCoverageRatio?: number
+  },
+): ShadowSummaryEntry | undefined {
+  return findReusableShadowSummary(shadows, params)?.entry
 }
 
 /** 插入或覆盖同一区间的 Shadow Summary，并按上限裁剪。 */
@@ -123,6 +187,7 @@ export function pruneStaleShadowSummaries(
 
 /**
  * 单区间摘要生成（优先 0ms 原子消费已匹配的 Shadow Pre-Summary，未命中时走 LLM 语义摘要）。
+ * 命中前缀对齐 Shadow 时严格以 `[shadow.startSeq..shadow.endSeq]` 落盘，未覆盖尾段原样留在活跃窗。
  */
 export async function summarizeRangePreferShadow(params: {
   entries: readonly HostAgentTranscriptEntry[]
@@ -132,28 +197,36 @@ export async function summarizeRangePreferShadow(params: {
   existingShadows: readonly ShadowSummaryEntry[]
   nowIso: string
   nowMs: number
+  allowPrefixAlign?: boolean
   route?: ResolvedHostLlmRoute
   signal?: AbortSignal
   proxyEnv?: Readonly<Record<string, string | undefined>>
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
-}): Promise<{ span: CompressionSpan; fromShadow: boolean; aborted?: boolean }> {
-  const matchedShadow = findMatchingShadowSummary(params.existingShadows, {
+}): Promise<{
+  span: CompressionSpan
+  fromShadow: boolean
+  shadowMatchKind?: 'exact' | 'aligned'
+  aborted?: boolean
+}> {
+  const matched = findReusableShadowSummary(params.existingShadows, {
     startSeq: params.startSeq,
     endSeq: params.endSeq,
     contextStartSeq: params.contextStartSeq,
     entries: params.entries,
     nowMs: params.nowMs,
+    ...(params.allowPrefixAlign === true ? { allowPrefixAlign: true } : {}),
   })
-  if (matchedShadow !== undefined) {
+  if (matched !== undefined) {
     return {
       fromShadow: true,
+      shadowMatchKind: matched.matchKind,
       span: {
-        startSeq: params.startSeq,
-        endSeq: params.endSeq,
-        summary: matchedShadow.summary,
+        startSeq: matched.entry.startSeq,
+        endSeq: matched.entry.endSeq,
+        summary: matched.entry.summary,
         createdAt: params.nowIso,
-        source: matchedShadow.source,
+        source: matched.entry.source,
       },
     }
   }
@@ -213,6 +286,12 @@ export class HostShadowSummaryController {
   private activeAbort: AbortController | null = null
   private activePromise: Promise<boolean> | null = null
   private activeKey: string | null = null
+  private activeMeta: {
+    hostId: string
+    contextStartSeq: number
+    startSeq: number
+    endSeq: number
+  } | null = null
 
   constructor(private readonly hooks: { isCancelled: () => boolean }) {}
 
@@ -230,6 +309,7 @@ export class HostShadowSummaryController {
       this.activeAbort = null
     }
     this.activeKey = null
+    this.activeMeta = null
   }
 
   schedule(task: ShadowPreSummaryTask): boolean {
@@ -239,25 +319,62 @@ export class HostShadowSummaryController {
 
     const entries = task.store.readTranscriptRange(task.hostId, task.startSeq, task.endSeq)
     if (entries.length === 0) return false
+
+    // 在途防抖：已有同起点在途生成且已覆盖 >=50% 且尾漂移 <6 条，不取消重跑
+    if (
+      this.activePromise !== null &&
+      this.activeMeta !== null &&
+      this.activeMeta.hostId === task.hostId &&
+      this.activeMeta.contextStartSeq === task.expectedContextStartSeq &&
+      this.activeMeta.startSeq === task.startSeq &&
+      this.activeMeta.endSeq <= task.endSeq
+    ) {
+      let covered = 0
+      for (const e of entries) {
+        if (e.seq <= this.activeMeta.endSeq) covered += 1
+      }
+      if (
+        covered / entries.length >= SHADOW_ALIGN_MIN_COVERAGE_RATIO &&
+        entries.length - covered < SHADOW_SCHEDULE_DRIFT_MIN_ENTRIES
+      ) {
+        return false
+      }
+    }
+
     const existingShadows = task.store.readShadowSummaries(task.hostId)
-    const already = findMatchingShadowSummary(existingShadows, {
+    const already = findReusableShadowSummary(existingShadows, {
       startSeq: task.startSeq,
       endSeq: task.endSeq,
       contextStartSeq: task.expectedContextStartSeq,
       entries,
       nowMs: task.now().getTime(),
+      allowPrefixAlign: true,
     })
-    if (already !== undefined) return false
+    if (already !== undefined) {
+      if (already.matchKind === 'exact') return false
+      let tailDrift = 0
+      for (const e of entries) {
+        if (e.seq > already.entry.endSeq) tailDrift += 1
+      }
+      if (tailDrift < SHADOW_SCHEDULE_DRIFT_MIN_ENTRIES) return false
+    }
 
     this.cancel()
     const ctrl = new AbortController()
     this.activeAbort = ctrl
     this.activeKey = key
+    this.activeMeta = {
+      hostId: task.hostId,
+      contextStartSeq: task.expectedContextStartSeq,
+      startSeq: task.startSeq,
+      endSeq: task.endSeq,
+    }
     const run = this.execute(task, entries, ctrl.signal).finally(() => {
       if (this.activeAbort === ctrl) this.activeAbort = null
       if (this.activePromise === run) {
         this.activePromise = null
         this.activeKey = null
+        this.activeMeta = null
       }
     })
     this.activePromise = run

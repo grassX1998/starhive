@@ -44,6 +44,10 @@ export interface HostCacheDiagnostics {
   shortIntervalStep1CacheHits?: number
   /** 后台 Shadow Pre-Summary 原子切换累计命中次数。 */
   shadowSummaryHits?: number
+  /** 其中通过前缀边界对齐命中的 Shadow Pre-Summary 次数。 */
+  shadowSummaryAlignedHits?: number
+  /** 跨轮单调累计写入前确定性剪枝工具输出次数（不因压缩清理归零）。 */
+  totalPrunedToolResults?: number
   updatedAt: string
 }
 
@@ -122,6 +126,8 @@ export function parseHostCacheDiagnostics(value: unknown): HostCacheDiagnostics 
   const shortIntervalStep1Turns = nonNegInt(value.shortIntervalStep1Turns) ?? undefined
   const shortIntervalStep1CacheHits = nonNegInt(value.shortIntervalStep1CacheHits) ?? undefined
   const shadowSummaryHits = nonNegInt(value.shadowSummaryHits) ?? undefined
+  const shadowSummaryAlignedHits = nonNegInt(value.shadowSummaryAlignedHits) ?? undefined
+  const totalPrunedToolResults = nonNegInt(value.totalPrunedToolResults) ?? undefined
   return {
     eligibleTurns,
     totalInputTokens,
@@ -139,6 +145,8 @@ export function parseHostCacheDiagnostics(value: unknown): HostCacheDiagnostics 
     ...(shortIntervalStep1Turns !== undefined ? { shortIntervalStep1Turns } : {}),
     ...(shortIntervalStep1CacheHits !== undefined ? { shortIntervalStep1CacheHits } : {}),
     ...(shadowSummaryHits !== undefined ? { shadowSummaryHits } : {}),
+    ...(shadowSummaryAlignedHits !== undefined ? { shadowSummaryAlignedHits } : {}),
+    ...(totalPrunedToolResults !== undefined ? { totalPrunedToolResults } : {}),
     updatedAt: value.updatedAt,
   }
 }
@@ -217,6 +225,7 @@ export function updateHostCacheDiagnostics(
     at: string
     calibrationSample?: TokenCalibrationSample
     step1CacheReadTokens?: number
+    prunedToolResults?: number
   },
   thresholds?: { minTurns?: number; minInputTokens?: number },
 ): HostCacheDiagnostics {
@@ -259,12 +268,17 @@ export function updateHostCacheDiagnostics(
   }
 
   const nextLastLlmCallAtMs = callAtMs ?? base.lastLlmCallAtMs
+  const prunedDelta = Math.max(0, Math.floor(sample.prunedToolResults ?? 0))
+  const nextTotalPrunedToolResults = (base.totalPrunedToolResults ?? 0) + prunedDelta
   if (promptTokens <= 0) {
     return {
       ...base,
       ...(sample.routeProtocol !== undefined ? { routeProtocol: sample.routeProtocol } : {}),
       ...(nextLastLlmCallAtMs !== undefined ? { lastLlmCallAtMs: nextLastLlmCallAtMs } : {}),
       ...nextCalibration,
+      ...(nextTotalPrunedToolResults > 0
+        ? { totalPrunedToolResults: nextTotalPrunedToolResults }
+        : {}),
       updatedAt: sample.at,
     }
   }
@@ -307,6 +321,12 @@ export function updateHostCacheDiagnostics(
     ...(shortIntervalStep1CacheHits > 0 ? { shortIntervalStep1CacheHits } : {}),
     ...(base.shadowSummaryHits !== undefined && base.shadowSummaryHits > 0
       ? { shadowSummaryHits: base.shadowSummaryHits }
+      : {}),
+    ...(base.shadowSummaryAlignedHits !== undefined && base.shadowSummaryAlignedHits > 0
+      ? { shadowSummaryAlignedHits: base.shadowSummaryAlignedHits }
+      : {}),
+    ...(nextTotalPrunedToolResults > 0
+      ? { totalPrunedToolResults: nextTotalPrunedToolResults }
       : {}),
     updatedAt: sample.at,
   }
@@ -393,13 +413,15 @@ export function resetHostCacheDiagnosticsCalibration(
   }
 }
 
-/** 递增 Shadow Pre-Summary 原子切换命中计数。 */
+/** 递增 Shadow Pre-Summary 原子切换命中计数（同步累计前缀对齐命中次数）。 */
 export function recordHostShadowSummaryHit(
   prev: HostCacheDiagnostics | null,
   at: string,
   hits = 1,
+  alignedHits = 0,
 ): HostCacheDiagnostics {
   const delta = Math.max(1, Math.floor(hits))
+  const alignedDelta = Math.max(0, Math.floor(alignedHits))
   const base: HostCacheDiagnostics = prev ?? {
     eligibleTurns: 0,
     totalInputTokens: 0,
@@ -410,9 +432,11 @@ export function recordHostShadowSummaryHit(
     zeroCacheAlertCount: 0,
     updatedAt: at,
   }
+  const nextAligned = (base.shadowSummaryAlignedHits ?? 0) + alignedDelta
   return {
     ...base,
     shadowSummaryHits: (base.shadowSummaryHits ?? 0) + delta,
+    ...(nextAligned > 0 ? { shadowSummaryAlignedHits: nextAligned } : {}),
     updatedAt: at,
   }
 }
@@ -477,6 +501,14 @@ export function summarizeHostCacheDiagnostics(
     diagnostics.shadowSummaryHits !== undefined && diagnostics.shadowSummaryHits > 0
       ? diagnostics.shadowSummaryHits
       : undefined
+  const shadowSummaryAlignedHits =
+    diagnostics.shadowSummaryAlignedHits !== undefined && diagnostics.shadowSummaryAlignedHits > 0
+      ? diagnostics.shadowSummaryAlignedHits
+      : undefined
+  const totalPrunedToolResults =
+    diagnostics.totalPrunedToolResults !== undefined && diagnostics.totalPrunedToolResults > 0
+      ? diagnostics.totalPrunedToolResults
+      : undefined
   return {
     hitRatePct,
     consecutiveZeroCacheTurns: diagnostics.consecutiveZeroCacheTurns,
@@ -485,5 +517,7 @@ export function summarizeHostCacheDiagnostics(
     ...(tokenCalibrationRatio !== undefined ? { tokenCalibrationRatio } : {}),
     ...(shortIntervalStep1HitRatePct !== undefined ? { shortIntervalStep1HitRatePct } : {}),
     ...(shadowSummaryHits !== undefined ? { shadowSummaryHits } : {}),
+    ...(shadowSummaryAlignedHits !== undefined ? { shadowSummaryAlignedHits } : {}),
+    ...(totalPrunedToolResults !== undefined ? { totalPrunedToolResults } : {}),
   }
 }

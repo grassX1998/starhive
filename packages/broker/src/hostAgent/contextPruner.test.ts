@@ -744,23 +744,58 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
     expect(estimateTokens(mixed)).toBeGreaterThan(estimateTokens('中文架构排查'))
     expect(estimateTokens(mixed + '，补充说明。')).toBeGreaterThan(estimateTokens(mixed))
 
-    // 2. 控制面稳态水位封顶（<=48k / <=80k，未知窗口 48k / 80k；活跃摘要 5k/10段 -> 2.5k/5段）与 IMAGE_TOKENS_ESTIMATE=1200
+    // 2. 控制面稳态水位封顶（200k+ 封顶 80k/128k，128k 缩放 57.6k/92.16k，未知窗口兜底 64k/100k；支持 env 覆盖与安全 clamp）
     expect(MAX_ACTIVE_COMPRESSED_TOKENS).toBe(5_000)
     expect(MAX_ACTIVE_COMPRESSED_SPANS).toBe(10)
     expect(TARGET_ACTIVE_COMPRESSED_TOKENS).toBe(2_500)
     expect(TARGET_ACTIVE_COMPRESSED_SPANS).toBe(5)
-    expect(computeContextBudgets(undefined)).toEqual({
-      softBudgetTokens: 48_000,
-      hardBudgetTokens: 80_000,
+    expect(computeContextBudgets(undefined, {})).toEqual({
+      softBudgetTokens: 64_000,
+      hardBudgetTokens: 100_000,
     })
-    expect(computeContextBudgets(200_000)).toEqual({
-      softBudgetTokens: 48_000,
-      hardBudgetTokens: 80_000,
+    expect(computeContextBudgets(32_000, {})).toEqual({
+      softBudgetTokens: 14_400,
+      hardBudgetTokens: 23_040,
     })
-    expect(computeContextBudgets(1_000_000)).toEqual({
-      softBudgetTokens: 48_000,
-      hardBudgetTokens: 80_000,
+    expect(computeContextBudgets(64_000, {})).toEqual({
+      softBudgetTokens: 28_800,
+      hardBudgetTokens: 46_080,
     })
+    expect(computeContextBudgets(128_000, {})).toEqual({
+      softBudgetTokens: 57_600,
+      hardBudgetTokens: 92_160,
+    })
+    expect(computeContextBudgets(200_000, {})).toEqual({
+      softBudgetTokens: 80_000,
+      hardBudgetTokens: 128_000,
+    })
+    expect(computeContextBudgets(1_000_000, {})).toEqual({
+      softBudgetTokens: 80_000,
+      hardBudgetTokens: 128_000,
+    })
+    // 环境变量覆盖及安全 clamp（严守 <= min(win - reserve, 180_000) 且 soft <= hard - 256）
+    expect(
+      computeContextBudgets(200_000, {
+        STARHIVE_HOST_AGENT_SOFT_BUDGET_TOKENS: '96000',
+        STARHIVE_HOST_AGENT_HARD_BUDGET_TOKENS: '150000',
+      }),
+    ).toEqual({ softBudgetTokens: 96_000, hardBudgetTokens: 150_000 })
+    expect(
+      computeContextBudgets(200_000, {
+        STARHIVE_HOST_AGENT_SOFT_BUDGET_TOKENS: '220000',
+        STARHIVE_HOST_AGENT_HARD_BUDGET_TOKENS: '260000',
+      }),
+    ).toEqual({ softBudgetTokens: 179_744, hardBudgetTokens: 180_000 })
+    expect(
+      computeContextBudgets(128_000, {
+        STARHIVE_HOST_AGENT_HARD_BUDGET_TOKENS: '160000',
+      }),
+    ).toEqual({ softBudgetTokens: 57_600, hardBudgetTokens: 119_808 })
+    expect(
+      computeContextBudgets(undefined, {
+        STARHIVE_HOST_AGENT_HARD_BUDGET_TOKENS: '40000',
+      }),
+    ).toEqual({ softBudgetTokens: 39_744, hardBudgetTokens: 40_000 })
     expect(IMAGE_TOKENS_ESTIMATE).toBe(1_200)
     expect(
       estimateLlmMessageTokens({
@@ -1171,5 +1206,43 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
     expect(persistedStatsOnly.stats.estimatedTokens).toBeGreaterThan(hardCapped.stats.estimatedTokens * 2)
     expect(JSON.stringify(persistedStatsOnly.messages)).not.toContain('早期对话确定性摘要')
     expect(JSON.stringify(persistedStatsOnly.messages)).not.toContain('硬水位自动裁剪')
+
+    // 4. 硬水位紧急压缩：当 rawEstimatedTokens >= hardBudget 且保留 2 轮不足以回落至 hardBudget 以下时，临时放宽尾部保留至 1 轮
+    const giantTurnTranscript: HostAgentTranscriptEntry[] = [
+      { seq: 1, at: '2026-12-28T01:00:00.000Z', kind: 'user', text: '第 1 轮超胖轨迹：' + '架构排查细节'.repeat(900) },
+      { seq: 2, at: '2026-12-28T01:00:10.000Z', kind: 'assistant', text: '第 1 轮结论：' + '验证日志输出'.repeat(900), origin: 'user' },
+      { seq: 3, at: '2026-12-28T01:01:00.000Z', kind: 'user', text: '第 2 轮超胖轨迹：' + '第二轮排查详情'.repeat(900) },
+      { seq: 4, at: '2026-12-28T01:01:10.000Z', kind: 'assistant', text: '第 2 轮结论：' + '第二轮回归结果'.repeat(900), origin: 'user' },
+      { seq: 5, at: '2026-12-28T01:02:00.000Z', kind: 'user', text: '第 3 轮简短追问' },
+      { seq: 6, at: '2026-12-28T01:02:10.000Z', kind: 'assistant', text: '第 3 轮简短回复', origin: 'user' },
+    ]
+    // 仅超软水位未超硬水位时，严格保留最近 2 轮（仅建议压缩第 1 轮 seq:1-2）
+    const softOnlyKeepTwo = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: giantTurnTranscript,
+      compressions: [],
+      liveTailMessage: '继续',
+      softBudgetTokens: 10_000,
+      hardBudgetTokens: 60_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(softOnlyKeepTwo.suggestedCompressRange).toEqual({ startSeq: 1, endSeq: 2 })
+    // 跨过硬水位（保留第 2+3 轮仍 >= hardBudget=16_000）且启用 keepSuggestedRangeWhenSkipEphemeral 时，放宽尾部保留至 1 轮（压缩 seq:1-4）
+    const hardRelaxKeepOne = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: giantTurnTranscript,
+      compressions: [],
+      liveTailMessage: '',
+      skipEphemeralPrune: true,
+      keepSuggestedRangeWhenSkipEphemeral: true,
+      softBudgetTokens: 10_000,
+      hardBudgetTokens: 16_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(hardRelaxKeepOne.shouldAutoCompress).toBe(true)
+    expect(hardRelaxKeepOne.suggestedCompressRange).toEqual({ startSeq: 1, endSeq: 4 })
+    expect(hardRelaxKeepOne.stats.estimatedTokens).toBeGreaterThanOrEqual(16_000)
   })
 })
