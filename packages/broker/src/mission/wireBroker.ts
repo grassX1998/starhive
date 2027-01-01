@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import {
   DEFAULT_ENGINE,
   ENGINE_NAMES,
+  MIN_TASK_TRIGGER_DELAY_SECONDS,
   STARHIVE_BOT_ID,
   type EngineName,
   type TaskApplyCopyResponse,
@@ -248,6 +249,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
 
   return new MissionRunner({
     brokerRoot: input.brokerRoot,
+    ...(input.selfDeviceId !== undefined ? { selfDeviceId: input.selfDeviceId } : {}),
     autoRecycler,
     inspectProject: async projectPath => {
       const inspected = await input.getGit()?.inspectDirectory?.(projectPath).catch(() => null)
@@ -466,12 +468,16 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
     },
     scheduleMissionWakeup: async req => {
       const triggers = resolveTriggers()
-      if (triggers === null) return
+      if (triggers === null) return false
+      const fireMs = req.fireAt !== undefined ? Date.parse(req.fireAt) : Number.NaN
+      const delaySeconds = Number.isFinite(fireMs)
+        ? Math.max(MIN_TASK_TRIGGER_DELAY_SECONDS, Math.ceil((fireMs - Date.now()) / 1000))
+        : MIN_TASK_TRIGGER_DELAY_SECONDS
       const when =
         req.kind === 'timer'
           ? {
               kind: 'timer' as const,
-              at: req.fireAt,
+              delaySeconds,
               misfirePolicy: 'fire_immediately' as const,
             }
           : {
@@ -479,8 +485,8 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
               target: { chatId: req.targetChatId! },
               on: ['completed', 'archived', 'error'] as Array<'completed' | 'archived' | 'error'>,
             }
-      await triggers
-        .upsertTrigger(
+      try {
+        await triggers.upsertTrigger(
           {
             name:
               req.kind === 'timer'
@@ -501,11 +507,13 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
           },
           { origin: 'user' },
         )
-        .catch(err => {
-          input.logger.warn(
-            `mission scheduleMissionWakeup failed (${req.missionChatId}/${req.stageId}): ${String(err)}`,
-          )
-        })
+        return true
+      } catch (err) {
+        input.logger.warn(
+          `mission scheduleMissionWakeup failed (${req.missionChatId}/${req.stageId}): ${String(err)}`,
+        )
+        return false
+      }
     },
     cancelMissionWakeups: (missionChatId, stageId) => {
       const triggers = resolveTriggers()
@@ -616,11 +624,12 @@ export function createBrokerMissionService(
       const engine = input.getDeviceRuntime?.()?.triggers ?? input.getHostAgent?.()?.triggers
       if (engine !== undefined) {
         for (const t of engine.store.list({ status: 'all', limit: 200 })) {
-          const hit =
-            (t.when.kind === 'task_event' && chatIds.has(t.when.target.chatId)) ||
-            (t.when.kind === 'task_barrier' && t.when.targets.some(ref => chatIds.has(ref.chatId))) ||
-            ('target' in t.then && t.then.target !== undefined && chatIds.has(t.then.target.chatId))
-          if (hit) triggersById.set(t.id, t)
+          for (const id of chatIds) {
+            if (triggerInvolvesChatId(t, id)) {
+              triggersById.set(t.id, t)
+              break
+            }
+          }
         }
       }
       return [...triggersById.values()]

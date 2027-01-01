@@ -26,6 +26,31 @@ export async function resolveRefSha(
   return sha.length > 0 ? sha : null
 }
 
+export type AncestorCheckStatus = 'ancestor' | 'not_ancestor' | 'error'
+
+export interface AncestorCheckResult {
+  status: AncestorCheckStatus
+  stderr?: string
+  exitCode?: number | null
+}
+
+/** 三态祖先校验：exitCode=0 -> ancestor，exitCode=1 -> not_ancestor，其余（含 128）-> error 并透出真实 stderr。 */
+export async function checkIsAncestorTriState(
+  execGitWithStatus: GitExecWithStatus,
+  root: string,
+  commitSha: string,
+  targetRef: string,
+): Promise<AncestorCheckResult> {
+  const check = await execGitWithStatus(root, ['merge-base', '--is-ancestor', commitSha, targetRef])
+  if (check.exitCode === 0) return { status: 'ancestor' }
+  if (check.exitCode === 1) return { status: 'not_ancestor' }
+  return {
+    status: 'error',
+    stderr: check.stderr.trim(),
+    exitCode: check.exitCode,
+  }
+}
+
 /** 校验 `commitSha` 是否为 `targetRef` 的祖先提交（`git merge-base --is-ancestor`）。 */
 export async function checkIsAncestor(
   execGitWithStatus: GitExecWithStatus,
@@ -33,8 +58,8 @@ export async function checkIsAncestor(
   commitSha: string,
   targetRef: string,
 ): Promise<boolean> {
-  const check = await execGitWithStatus(root, ['merge-base', '--is-ancestor', commitSha, targetRef])
-  return check.exitCode === 0
+  const check = await checkIsAncestorTriState(execGitWithStatus, root, commitSha, targetRef)
+  return check.status === 'ancestor'
 }
 
 /**

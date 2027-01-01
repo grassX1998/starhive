@@ -95,6 +95,7 @@ export function applyTimeGateCompleted(
       }
       delete done.waitingUntil
       delete done.waitingHolderChatId
+      delete done.waitingAttempt
       delete done.errorReason
       return done
     },
@@ -111,7 +112,7 @@ export function applyTimeGateCompleted(
   return next
 }
 
-/** 派发命中 `INPLACE_LOCKED` 时保持阶段 `pending`、不自增 `failureCount`，置 Mission 为 `waiting_trigger`。 */
+/** 派发命中 `INPLACE_LOCKED` 时保持阶段 `pending`、不自增 `failureCount`，持久化 `waitingAttempt` 并置 Mission 为 `waiting_trigger`。 */
 export function applyInplaceLockedWaiting(
   prev: MissionLedger,
   stageId: string,
@@ -119,7 +120,10 @@ export function applyInplaceLockedWaiting(
   retryAtIso: string,
   waitingReason: string,
   nowIso: string,
+  attempt?: number,
 ): MissionLedger {
+  const safeAttempt =
+    attempt !== undefined ? Math.min(10, Math.max(0, Math.floor(attempt))) : undefined
   const next = mapMissionStage(
     prev,
     stageId,
@@ -128,6 +132,7 @@ export function applyInplaceLockedWaiting(
       status: 'pending' as const,
       waitingHolderChatId: holderChatId,
       waitingUntil: retryAtIso,
+      ...(safeAttempt !== undefined ? { waitingAttempt: safeAttempt } : {}),
       updatedAt: nowIso,
     }),
     nowIso,
@@ -170,7 +175,7 @@ export function clearInplaceLockedWaiting(
 
 export interface MissionWakeupTrackerDeps {
   now: () => Date
-  scheduleMissionWakeup?: (input: MissionWakeupScheduleInput) => void | Promise<void>
+  scheduleMissionWakeup?: (input: MissionWakeupScheduleInput) => boolean | void | Promise<boolean | void>
   cancelMissionWakeups?: (missionChatId: string, stageId?: string) => void | Promise<void>
 }
 
@@ -187,25 +192,23 @@ function parseStageKey(key: string): { missionChatId: string; stageId: string } 
 /**
  * 集中管理 MissionRunner 的 0-Token 唤醒状态：
  * - 维护 `holderLockWaiters`（`holderChatId -> waiting stages`）实现持锁释放零延迟唤醒；
- * - 复用 `scheduleMissionWakeup` 挂载持久化 `TaskTriggerEngine` timer / task_event，无外部引擎时提供内存定时器兜底；
- * - 维护单阶段 `INPLACE_LOCKED` 退避次数并在成功/暂停/取消/跳过时统一清理。
+ * - 复用 `scheduleMissionWakeup` 挂载持久化 `TaskTriggerEngine` timer / task_event，引擎不可用或落盘失败（返回 false/抛错）时自动降级内存定时器双保险；
+ * - 退避次数由账本 `stage.waitingAttempt` 持久化维护，重启不丢失。
  */
 export class MissionWakeupTracker {
   private readonly holderLockWaiters = new Map<string, Set<string>>()
   private readonly fallbackTimers = new Map<string, NodeJS.Timeout>()
-  private readonly backoffAttempts = new Map<string, number>()
 
   constructor(private readonly deps: MissionWakeupTrackerDeps) {}
 
-  nextBackoffAttempt(missionChatId: string, stageId: string): number {
-    const key = stageKey(missionChatId, stageId)
-    const next = (this.backoffAttempts.get(key) ?? 0) + 1
-    this.backoffAttempts.set(key, next)
-    return next
-  }
-
-  resetBackoffAttempt(missionChatId: string, stageId: string): void {
-    this.backoffAttempts.delete(stageKey(missionChatId, stageId))
+  private async trySchedulePersistentWakeup(req: MissionWakeupScheduleInput): Promise<boolean> {
+    if (this.deps.scheduleMissionWakeup === undefined) return false
+    try {
+      const persisted = await Promise.resolve(this.deps.scheduleMissionWakeup(req))
+      return persisted !== false
+    } catch {
+      return false
+    }
   }
 
   async armTimeGate(
@@ -217,20 +220,17 @@ export class MissionWakeupTracker {
   ): Promise<void> {
     const key = stageKey(missionChatId, stageId)
     this.clearFallbackTimer(key)
-    if (this.deps.scheduleMissionWakeup !== undefined) {
-      await Promise.resolve(
-        this.deps.scheduleMissionWakeup({
-          missionChatId,
-          stageId,
-          kind: 'timer',
-          fireAt: dueAt,
-          reason,
-          idempotencyKey: `mission-tg:${missionChatId}:${stageId}:${dueAt}`,
-        }),
-      ).catch(() => undefined)
-      return
+    const persisted = await this.trySchedulePersistentWakeup({
+      missionChatId,
+      stageId,
+      kind: 'timer',
+      fireAt: dueAt,
+      reason,
+      idempotencyKey: `mission-tg:${missionChatId}:${stageId}:${dueAt}`,
+    })
+    if (!persisted) {
+      this.setFallbackTimer(key, dueAt, onFallbackFire)
     }
-    this.setFallbackTimer(key, dueAt, onFallbackFire)
   }
 
   async armVerifyBaselineBackoff(
@@ -242,20 +242,17 @@ export class MissionWakeupTracker {
   ): Promise<void> {
     const key = stageKey(missionChatId, stageId)
     this.clearFallbackTimer(key)
-    if (this.deps.scheduleMissionWakeup !== undefined) {
-      await Promise.resolve(
-        this.deps.scheduleMissionWakeup({
-          missionChatId,
-          stageId,
-          kind: 'timer',
-          fireAt: retryAtIso,
-          reason,
-          idempotencyKey: `mission-vbase:${missionChatId}:${stageId}:${retryAtIso}`,
-        }),
-      ).catch(() => undefined)
-      return
+    const persisted = await this.trySchedulePersistentWakeup({
+      missionChatId,
+      stageId,
+      kind: 'timer',
+      fireAt: retryAtIso,
+      reason,
+      idempotencyKey: `mission-vbase:${missionChatId}:${stageId}:${retryAtIso}`,
+    })
+    if (!persisted) {
+      this.setFallbackTimer(key, retryAtIso, onFallbackFire)
     }
-    this.setFallbackTimer(key, retryAtIso, onFallbackFire)
   }
 
   async armInplaceBackoff(
@@ -269,30 +266,25 @@ export class MissionWakeupTracker {
     const key = stageKey(missionChatId, stageId)
     this.registerHolderWaiter(holderChatId, key)
     this.clearFallbackTimer(key)
-    if (this.deps.scheduleMissionWakeup !== undefined) {
-      await Promise.resolve(
-        this.deps.scheduleMissionWakeup({
-          missionChatId,
-          stageId,
-          kind: 'task_event',
-          targetChatId: holderChatId,
-          reason,
-          idempotencyKey: `mission-lock-evt:${missionChatId}:${stageId}:${holderChatId}`,
-        }),
-      ).catch(() => undefined)
-      await Promise.resolve(
-        this.deps.scheduleMissionWakeup({
-          missionChatId,
-          stageId,
-          kind: 'timer',
-          fireAt: retryAtIso,
-          reason,
-          idempotencyKey: `mission-lock-timer:${missionChatId}:${stageId}:${retryAtIso}`,
-        }),
-      ).catch(() => undefined)
-      return
+    await this.trySchedulePersistentWakeup({
+      missionChatId,
+      stageId,
+      kind: 'task_event',
+      targetChatId: holderChatId,
+      reason,
+      idempotencyKey: `mission-lock-evt:${missionChatId}:${stageId}:${holderChatId}`,
+    })
+    const timerPersisted = await this.trySchedulePersistentWakeup({
+      missionChatId,
+      stageId,
+      kind: 'timer',
+      fireAt: retryAtIso,
+      reason,
+      idempotencyKey: `mission-lock-timer:${missionChatId}:${stageId}:${retryAtIso}`,
+    })
+    if (!timerPersisted) {
+      this.setFallbackTimer(key, retryAtIso, onFallbackFire)
     }
-    this.setFallbackTimer(key, retryAtIso, onFallbackFire)
   }
 
   registerHolderWaiter(holderChatId: string, key: string): void {
@@ -324,10 +316,9 @@ export class MissionWakeupTracker {
     return out
   }
 
-  clearStage(missionChatId: string, stageId: string, resetBackoff = false): void {
+  clearStage(missionChatId: string, stageId: string): void {
     const key = stageKey(missionChatId, stageId)
     this.clearFallbackTimer(key)
-    if (resetBackoff) this.backoffAttempts.delete(key)
     for (const [holderId, set] of this.holderLockWaiters) {
       set.delete(key)
       if (set.size === 0) this.holderLockWaiters.delete(holderId)
@@ -345,9 +336,6 @@ export class MissionWakeupTracker {
         this.fallbackTimers.delete(key)
       }
     }
-    for (const key of this.backoffAttempts.keys()) {
-      if (key.startsWith(prefix)) this.backoffAttempts.delete(key)
-    }
     this.removeHolderWaitersForMission(missionChatId)
     void Promise.resolve(this.deps.cancelMissionWakeups?.(missionChatId)).catch(() => undefined)
   }
@@ -356,7 +344,6 @@ export class MissionWakeupTracker {
     for (const timer of this.fallbackTimers.values()) clearTimeout(timer)
     this.fallbackTimers.clear()
     this.holderLockWaiters.clear()
-    this.backoffAttempts.clear()
   }
 
   private removeHolderWaitersForMission(missionChatId: string): void {
@@ -430,7 +417,7 @@ export async function executeMissionStageWakeup(
       })
       return { ledger: updated, shouldDispatch: false }
     }
-    ctx.wakeups.clearStage(missionChatId, stageId, true)
+    ctx.wakeups.clearStage(missionChatId, stageId)
     const updated = await ctx.updateLedger(missionChatId, prev =>
       applyTimeGateCompleted(prev, stageId, nowIso, reason),
     )
@@ -459,7 +446,7 @@ export async function reconcileMissionWaitingStages(
     if (isStageWaitingTimeGate(stage)) {
       const dueAt = stage.timeGate !== undefined ? computeNextTimeGateDueAt(stage.timeGate, nowDate) : null
       if (dueAt === null) {
-        ctx.wakeups.clearStage(missionChatId, stage.id, true)
+        ctx.wakeups.clearStage(missionChatId, stage.id)
         await ctx.updateLedger(missionChatId, prev => applyTimeGateCompleted(prev, stage.id, nowIso))
       } else {
         const waitReason = formatTimeGateWaitingReason(stage, dueAt)
@@ -566,7 +553,7 @@ export async function scheduleInplaceLockedBackoff(
 ): Promise<MissionLedger> {
   const nowDate = ctx.now()
   const nowIso = nowDate.toISOString()
-  const attempt = ctx.wakeups.nextBackoffAttempt(missionChatId, stage.id)
+  const attempt = Math.min(10, (stage.waitingAttempt ?? 0) + 1)
   const retryAtIso = new Date(nowDate.getTime() + computeInplaceBackoffMs(attempt)).toISOString()
   const waitReason = formatInplaceBackoffWaitingReason(
     stage.title,
@@ -575,7 +562,7 @@ export async function scheduleInplaceLockedBackoff(
     retryAtIso,
   )
   const ledger = await ctx.updateLedger(missionChatId, prev =>
-    applyInplaceLockedWaiting(prev, stage.id, holderChatId, retryAtIso, waitReason, nowIso),
+    applyInplaceLockedWaiting(prev, stage.id, holderChatId, retryAtIso, waitReason, nowIso, attempt),
   )
   await ctx.wakeups.armInplaceBackoff(
     missionChatId,

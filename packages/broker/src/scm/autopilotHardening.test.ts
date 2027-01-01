@@ -1257,4 +1257,93 @@ describe('SCM Autopilot, TaskMonitor, Pagination, and IPC hardening (P0-7 / P1-2
     expect(glMergeReq?.timeoutMs).toBe(30_000)
     expect(glUserReq?.timeoutMs).toBeUndefined()
   })
+
+  it('runBrokerFallbackMerge strips stale open mergeCommitSha and records authoritative mergeRes.sha (or omits when undefined)', async () => {
+    const { root, chatId } = await setupChat('fmerge001')
+    let mergeShaReturn: string | undefined = 'authoritative1111222233334444555566667777'
+    const autopilot = createDeliveryAutopilot({
+      brokerRoot: root,
+      scm: makeMockScm({
+        enableAutoMerge: async () => ({ ok: false, fallbackAllowed: true, reason: 'not enabled' }),
+        mergePr: async () => ({
+          merged: true,
+          ...(mergeShaReturn !== undefined ? { sha: mergeShaReturn } : {}),
+        }),
+      }),
+      getGit: () => undefined,
+      getChatBridge: () => ({
+        isChatIdleAndReady: async () => true,
+        sendAutopilotPrompt: async () => undefined,
+      }),
+      sendTaskRemoteStatus: () => true,
+    })
+
+    await autopilot.configureAfterPr(chatId, {
+      autoMerge: true,
+      mergeMethod: 'squash',
+      prNumber: 88,
+      headSha: 'head-1',
+    })
+    const mergedWithSha = await autopilot.onRemoteStatus(
+      chatId,
+      makeStatus({
+        pr: {
+          number: 88,
+          title: 'PR with stale mergeCommitSha',
+          url: 'https://example.test/pr/88',
+          state: 'open',
+          draft: false,
+          mergeable: true,
+          hasConflicts: false,
+          mergeState: 'clean',
+          mergeCommitSha: 'stale000000000000000000000000000000000000',
+        },
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+      }),
+    )
+    expect(mergedWithSha.pr?.state).toBe('merged')
+    expect(mergedWithSha.pr?.mergeCommitSha).toBe('authoritative1111222233334444555566667777')
+
+    // 若远端 FF-Rebase 合并未返回单一 mergeCommitSha，必须剥离旧 open 态临时 SHA 而非沿用
+    const { root: root2, chatId: chatId2 } = await setupChat('fmerge002')
+    mergeShaReturn = undefined
+    const autopilot2 = createDeliveryAutopilot({
+      brokerRoot: root2,
+      scm: makeMockScm({
+        enableAutoMerge: async () => ({ ok: false, fallbackAllowed: true, reason: 'not enabled' }),
+        mergePr: async () => ({ merged: true }),
+      }),
+      getGit: () => undefined,
+      getChatBridge: () => ({
+        isChatIdleAndReady: async () => true,
+        sendAutopilotPrompt: async () => undefined,
+      }),
+      sendTaskRemoteStatus: () => true,
+    })
+    await autopilot2.configureAfterPr(chatId2, {
+      autoMerge: true,
+      mergeMethod: 'rebase',
+      prNumber: 89,
+      headSha: 'head-2',
+    })
+    const mergedNoSha = await autopilot2.onRemoteStatus(
+      chatId2,
+      makeStatus({
+        pr: {
+          number: 89,
+          title: 'FF rebase PR',
+          url: 'https://example.test/pr/89',
+          state: 'open',
+          draft: false,
+          mergeable: true,
+          hasConflicts: false,
+          mergeState: 'clean',
+          mergeCommitSha: 'stale999999999999999999999999999999999999',
+        },
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+      }),
+    )
+    expect(mergedNoSha.pr?.state).toBe('merged')
+    expect(mergedNoSha.pr?.mergeCommitSha).toBeUndefined()
+  })
 })

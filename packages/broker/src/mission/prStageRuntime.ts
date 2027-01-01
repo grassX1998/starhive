@@ -1,13 +1,15 @@
 import {
+  areProjectPathsEqual,
   isMissionStageSatisfied,
   type MissionLedger,
   type MissionStage,
   type MissionStageArtifacts,
+  type TaskRemoteStatus,
 } from '@starhive/protocol'
 
-import { readMissionLedger } from '../chat/storage/missionStore.js'
 import { areStageArtifactsEqual, extractDeliveryAlertFromDetail, extractStageArtifactsFromDetail } from './contextBuilder.js'
 import { applyStageSnapshot, mapMissionStage } from './ledgerTransitions.js'
+import type { IdlePrStageWatchdog } from './missionHealthWatchdog.js'
 import { evaluateCopyStageHandoff, type MissionProjectInspection } from './nonGitHandoff.js'
 import {
   applyVerifyBaselineWaiting,
@@ -24,129 +26,7 @@ import type { MissionBotUiReconcileResult } from './types.js'
 import { isVerifyMissionStage } from './verifyStageBuilder.js'
 import { resolveVerifyStageCompletion } from './verifyVerdict.js'
 
-/**
- * 轻量级 0-Token idle-no-PR 防抖定时器与周期看门狗：
- * - 仅在 `activeCount > 0` 时启动周期巡检（零空闲轮询风暴）；
- * - 统一管理 20s 首次防抖、30s 限流重试与 60s 周期兜底，支持单测注入时钟与显式触发 `runTick()`。
- */
-export class IdlePrStageWatchdog {
-  private readonly stageTimers = new Map<string, NodeJS.Timeout>()
-  private readonly transientRetries = new Map<string, number>()
-  private readonly firstIdleSeenAt = new Map<string, number>()
-  private intervalTimer: NodeJS.Timeout | null = null
-  private ticking = false
-
-  constructor(
-    private readonly opts: {
-      now: () => Date
-      intervalMs: number
-      graceMs: number
-      onPeriodicTick: () => Promise<void>
-    },
-  ) {}
-
-  syncActiveState(hasActiveTasks: boolean): void {
-    if (hasActiveTasks) {
-      if (this.intervalTimer === null) {
-        const timer = setInterval(() => {
-          void this.runTick()
-        }, Math.max(10, this.opts.intervalMs))
-        if (typeof timer.unref === 'function') timer.unref()
-        this.intervalTimer = timer
-      }
-    } else if (this.intervalTimer !== null) {
-      clearInterval(this.intervalTimer)
-      this.intervalTimer = null
-      this.firstIdleSeenAt.clear()
-    }
-  }
-
-  async runTick(): Promise<void> {
-    if (this.ticking) return
-    this.ticking = true
-    try {
-      await this.opts.onPeriodicTick()
-    } finally {
-      this.ticking = false
-    }
-  }
-
-  recordIdleObservation(chatId: string, isIdleWithoutPr: boolean): boolean {
-    if (!isIdleWithoutPr) {
-      this.firstIdleSeenAt.delete(chatId)
-      return false
-    }
-    const nowMs = this.opts.now().getTime()
-    const first = this.firstIdleSeenAt.get(chatId)
-    if (first === undefined) {
-      this.firstIdleSeenAt.set(chatId, nowMs)
-      return this.opts.graceMs <= 0
-    }
-    return nowMs - first >= this.opts.graceMs
-  }
-
-  nextTransientRetry(missionChatId: string, stageId: string): number {
-    const key = `${missionChatId}\0${stageId}`
-    const next = (this.transientRetries.get(key) ?? 0) + 1
-    this.transientRetries.set(key, next)
-    return next
-  }
-
-  armStageRecheck(
-    missionChatId: string,
-    stageId: string,
-    delayMs: number,
-    onFire: () => void,
-  ): void {
-    const key = `${missionChatId}\0${stageId}`
-    if (this.stageTimers.has(key)) return
-    const timer = setTimeout(() => {
-      this.stageTimers.delete(key)
-      onFire()
-    }, Math.max(0, delayMs))
-    if (typeof timer.unref === 'function') timer.unref()
-    this.stageTimers.set(key, timer)
-  }
-
-  clearStage(missionChatId: string, stageId: string, chatId?: string): void {
-    const key = `${missionChatId}\0${stageId}`
-    const existing = this.stageTimers.get(key)
-    if (existing !== undefined) {
-      clearTimeout(existing)
-      this.stageTimers.delete(key)
-    }
-    this.transientRetries.delete(key)
-    if (chatId !== undefined) this.firstIdleSeenAt.delete(chatId)
-  }
-
-  clearTask(chatId: string): void {
-    this.firstIdleSeenAt.delete(chatId)
-  }
-
-  clearMission(missionChatId: string): void {
-    const prefix = `${missionChatId}\0`
-    for (const [key, timer] of this.stageTimers) {
-      if (key.startsWith(prefix)) {
-        clearTimeout(timer)
-        this.stageTimers.delete(key)
-      }
-    }
-    for (const key of this.transientRetries.keys()) {
-      if (key.startsWith(prefix)) this.transientRetries.delete(key)
-    }
-  }
-
-  stop(): void {
-    if (this.intervalTimer !== null) {
-      clearInterval(this.intervalTimer)
-      this.intervalTimer = null
-    }
-    for (const timer of this.stageTimers.values()) clearTimeout(timer)
-    this.stageTimers.clear()
-    this.transientRetries.clear()
-    this.firstIdleSeenAt.clear()
-  }
-}
+export { IdlePrStageWatchdog, scanIdlePrStagesWatchdog } from './missionHealthWatchdog.js'
 
 export interface IdlePrSignalRuntimeCtx {
   now: () => Date
@@ -202,6 +82,7 @@ export interface IdlePrSignalRuntimeCtx {
     chatId: string
   }) => Promise<MissionBotUiReconcileResult>
   recheckIdlePrStage: (chatId: string) => void
+  unbindStageTask: (chatId: string) => void
 }
 
 /** 统一路由阶段 `completed`（idle）信号：open PR 兜底拦截 → `pr_merged` 无 PR 状态机 → `completed` 终态门禁（verify/bot_ui/copy）。 */
@@ -394,34 +275,97 @@ export async function handleIdlePrStageSignalLocked(args: {
   return true
 }
 
-/** 扫描当前绑定的活跃 `pr_merged` 阶段任务，命中长期 `idle` 且无 PR 时触发 0-Token 兜底复检。 */
-export async function scanIdlePrStagesWatchdog(args: {
-  brokerRoot: string
-  stopped: () => boolean
-  bindings: ReadonlyArray<[string, { missionChatId: string; stageId: string }]>
-  watchdog: IdlePrStageWatchdog
-  getTaskDetail: (chatId: string, deviceId?: string) => Promise<Record<string, unknown> | null>
-  triggerRecheck: (chatId: string) => Promise<void>
-}): Promise<void> {
-  for (const [chatId, binding] of args.bindings) {
-    if (args.stopped()) break
-    const ledger = await readMissionLedger(args.brokerRoot, binding.missionChatId).catch(() => null)
-    if (ledger === null || (ledger.phase !== 'running' && ledger.phase !== 'waiting_trigger')) continue
-    const stage = (ledger.stages ?? []).find(s => s.id === binding.stageId)
-    if (stage === undefined || stage.chatId !== chatId || stage.status !== 'running' || stage.advanceOn !== 'pr_merged') {
-      args.watchdog.clearTask(chatId)
-      continue
+/**
+ * 统一收敛活跃阶段收到 `archived`（或重启对账 `detail === null`）信号，彻底封堵子任务归档后阶段僵死 `running`：
+ * 1. 先主动刷新远端状态探测是否已合并；
+ * 2. 若仍有未合并 `open` PR 则同步至 `pr_open`（不再僵死 `running`）；
+ * 3. 若 `advanceOn === 'completed'` 且原任务已空闲完成，复用 completed 终态门禁尝试正常收口；
+ * 4. 若 `advanceOn === 'pr_merged'` 且命中 B1 no-op 自动跳过，否则 Fail-Closed 暂停并解绑 `taskToStage`。
+ */
+export async function handleStageArchivedSignalLocked(args: {
+  ctx: IdlePrSignalRuntimeCtx
+  missionChatId: string
+  ledger: MissionLedger
+  stage: MissionStage
+  chatId: string
+  mergedDetail: Record<string, unknown> | null
+  reason?: string
+  nowIso: string
+}): Promise<boolean> {
+  const { ctx, missionChatId, ledger, stage, chatId, mergedDetail, reason, nowIso } = args
+  if (stage.chatId !== chatId || isMissionStageSatisfied(stage)) return false
+
+  ctx.watchdog.clearStage(missionChatId, stage.id, chatId)
+  const refreshed = (await ctx.refreshAndGetDetail(chatId, stage.deviceId)) ?? mergedDetail
+  const extracted = extractStageArtifactsFromDetail(refreshed, stage.artifacts)
+  const alert = extractDeliveryAlertFromDetail(refreshed)
+
+  if (extracted.artifacts?.prState === 'merged') {
+    await ctx.completeStageAndAdvance(missionChatId, stage.id, 'merged', extracted, nowIso)
+    return true
+  }
+  if (alert.downgradedToDraft) {
+    const pauseReason = alert.downgradeReason ?? '命中高危路径降级为 Draft PR，Mission 已熔断暂停'
+    ctx.unbindStageTask(chatId)
+    await ctx.pauseMission(missionChatId, pauseReason, { stageId: stage.id, status: 'paused', ...extracted }, nowIso)
+    return true
+  }
+  if (alert.paused || extracted.artifacts?.prState === 'closed') {
+    const pauseReason =
+      extracted.artifacts?.prState === 'closed'
+        ? `阶段「${stage.title}」关联 PR 已关闭且未合并`
+        : alert.pausedReason ?? 'PR 交付托管已暂停'
+    ctx.unbindStageTask(chatId)
+    await ctx.pauseMission(missionChatId, pauseReason, { stageId: stage.id, status: 'paused', ...extracted }, nowIso)
+    return true
+  }
+  if (hasUnmergedOpenPr(refreshed, stage)) {
+    if (stage.status === 'running' || !areStageArtifactsEqual(stage.artifacts, extracted.artifacts)) {
+      await ctx.updateLedger(missionChatId, prev =>
+        applyStageSnapshot(prev, stage.id, { status: 'pr_open', ...extracted }, nowIso),
+      )
     }
-    const detail = await args.getTaskDetail(chatId, stage.deviceId)
-    const isIdleNoPr =
-      detail !== null &&
-      detail.turnState === 'idle' &&
-      !hasActiveBackgroundWorkOrDecision(detail) &&
-      !hasUnmergedOpenPr(detail, stage)
-    if (args.watchdog.recordIdleObservation(chatId, isIdleNoPr)) {
-      await args.triggerRecheck(chatId).catch(() => undefined)
+    return true
+  }
+  if (
+    stage.advanceOn === 'completed' &&
+    refreshed !== null &&
+    refreshed.turnState === 'idle' &&
+    !hasActiveBackgroundWorkOrDecision(refreshed)
+  ) {
+    const completed = await handleStageCompletedSignalLocked({
+      ctx,
+      missionChatId,
+      ledger,
+      stage,
+      chatId,
+      mergedDetail: refreshed,
+      extracted,
+      skipDebounce: true,
+      nowIso,
+    })
+    if (completed) {
+      ctx.unbindStageTask(chatId)
+      return true
     }
   }
+  if (stage.advanceOn === 'pr_merged' && refreshed !== null) {
+    const normalized = refreshed.turnState === undefined ? { ...refreshed, turnState: 'idle' } : refreshed
+    const decision = evaluateIdlePrStageWithoutPr(stage, normalized, ctx.now().getTime())
+    if (decision.action === 'skip_noop') {
+      await ctx.skipNoOpStageAndAdvance(missionChatId, stage.id, decision.summary, decision.artifacts, nowIso)
+      return true
+    }
+  }
+
+  ctx.unbindStageTask(chatId)
+  const pauseReason =
+    reason ??
+    (refreshed === null
+      ? `阶段「${stage.title}」(${stage.id}) 关联子任务不存在或已被清理，Mission 已自动暂停`
+      : `阶段「${stage.title}」(${stage.id}) 关联子任务已归档且未完成交付，Mission 已自动暂停`)
+  await ctx.pauseMission(missionChatId, pauseReason, { stageId: stage.id, status: 'paused', ...extracted }, nowIso)
+  return true
 }
 
 export type PreVerifyBarrierOutcome =
@@ -430,46 +374,137 @@ export type PreVerifyBarrierOutcome =
   | { status: 'wait'; ledger: MissionLedger }
   | { status: 'paused'; ledger: MissionLedger }
 
+function formatAlignmentFailureDetail(
+  alignment: VerifyRemoteBaseAlignmentResult,
+  baseRef: string,
+): string {
+  const headHint =
+    alignment.resolvedHeadSha !== undefined
+      ? `（HEAD=${alignment.resolvedHeadSha.slice(0, 8)}）`
+      : ''
+  if (alignment.transientError !== undefined && alignment.transientError.length > 0) {
+    if (
+      alignment.resolvedHeadSha !== undefined &&
+      !alignment.transientError.includes(alignment.resolvedHeadSha.slice(0, 8))
+    ) {
+      return `${alignment.transientError}${headHint}`
+    }
+    return alignment.transientError
+  }
+  const missing = (alignment.missingShas ?? []).map(s => s.slice(0, 8)).join(', ')
+  return `远端 origin/${baseRef}${headHint} 尚未包含上游合并提交（缺失 ${missing || 'unknown'}）`
+}
+
+/**
+ * 在途脏账本 SCM 自愈：
+ * 当首次 `isAncestor` 命中未对齐或本地缺失对象（如历史账本残留 GitHub open 态测试合并 SHA）时，
+ * 0-Token 刷新对应上游 `merged` 阶段的权威远端状态，若远端权威 `mergeCommitSha` 与账本不一致（或为 undefined），
+ * 原子修正账本并返回修正后的新账本供立即重验。
+ */
+async function tryRepairStaleUpstreamMergeShas(args: {
+  ledger: MissionLedger
+  verifyStage: MissionStage
+  suspectShas: ReadonlySet<string>
+  refreshTaskRemoteStatus: (chatId: string, deviceId?: string) => Promise<TaskRemoteStatus | null>
+  updateLedger: (updater: (prev: MissionLedger) => MissionLedger) => Promise<MissionLedger>
+  nowIso: string
+}): Promise<MissionLedger | null> {
+  const { ledger, verifyStage, suspectShas, refreshTaskRemoteStatus, updateLedger, nowIso } = args
+  if (suspectShas.size === 0) return null
+  const targets = (ledger.stages ?? []).filter(
+    s =>
+      s.id !== verifyStage.id &&
+      !isVerifyMissionStage(s) &&
+      s.status === 'merged' &&
+      s.chatId !== undefined &&
+      areProjectPathsEqual(s.projectPath, verifyStage.projectPath) &&
+      s.artifacts?.mergeCommitSha !== undefined &&
+      suspectShas.has(s.artifacts.mergeCommitSha.trim()),
+  )
+  if (targets.length === 0) return null
+
+  const repairs = new Map<string, string | undefined>()
+  for (const upstream of targets) {
+    const refreshed = await refreshTaskRemoteStatus(upstream.chatId!, upstream.deviceId).catch(
+      () => null,
+    )
+    if (refreshed === null || refreshed.error !== undefined) continue
+    if (!refreshed.mergedIntoBase && refreshed.pr?.state !== 'merged') continue
+    const authShaRaw =
+      refreshed.pr?.state === 'merged' && typeof refreshed.pr.mergeCommitSha === 'string'
+        ? refreshed.pr.mergeCommitSha.trim()
+        : ''
+    const authSha = authShaRaw.length > 0 ? authShaRaw.slice(0, 64) : undefined
+    const recordedSha = upstream.artifacts?.mergeCommitSha?.trim()
+    if (authSha !== recordedSha) {
+      repairs.set(upstream.id, authSha)
+    }
+  }
+  if (repairs.size === 0) return null
+
+  return updateLedger(prev => ({
+    ...prev,
+    stages: (prev.stages ?? []).map(s => {
+      if (!repairs.has(s.id)) return s
+      const nextSha = repairs.get(s.id)
+      const nextArtifacts: MissionStageArtifacts = { ...(s.artifacts ?? {}) }
+      if (nextSha !== undefined) nextArtifacts.mergeCommitSha = nextSha
+      else delete nextArtifacts.mergeCommitSha
+      return {
+        ...s,
+        artifacts: nextArtifacts,
+        updatedAt: nowIso,
+      }
+    }),
+    updatedAt: nowIso,
+  }))
+}
+
 /**
  * 在创建 `__verify__` 子任务与扣减 `childTasksCreated` 之前执行 Pre-Verify 合并态 + 远端基线祖先校验：
  * - 前置 PR 未合并 → Fail-Closed 立即暂停；
- * - 远端 `origin/<baseRef>` 尚未包含全部上游 `mergeCommitSha` 或瞬态 `fetch` 失败 → 0-Token 退避（5s -> 15s -> 30s，最多 3 次，不扣预算）；
+ * - 首次发现未对齐/缺失对象时，0-Token 刷新上游已合并阶段权威 `mergeCommitSha` 自愈脏账本并立即重验；
+ * - 仍未对齐或瞬态 `fetch` 失败 → 在校验结束后重采样时钟，按持久化 `waitingAttempt` 执行 0-Token 退避（10s -> 20s -> 40s，最多 3 次，不扣预算）；
  * - 退避超限 → Fail-Closed 暂停并唤醒 Owner Plan / Bot。
  */
 export async function runPreVerifyBarrier(args: {
   missionChatId: string
   ledger: MissionLedger
   stage: MissionStage
+  selfDeviceId?: string
   inspection?: MissionProjectInspection | null
   verifyRemoteBaseAlignment?: (
     input: VerifyRemoteBaseAlignmentInput,
   ) => Promise<VerifyRemoteBaseAlignmentResult>
+  refreshTaskRemoteStatus?: (chatId: string, deviceId?: string) => Promise<TaskRemoteStatus | null>
   now: () => Date
-  nextBackoffAttempt: () => number
-  resetBackoffAttempt: () => void
   armBaselineBackoff: (retryAtIso: string, reason: string) => Promise<void>
   updateLedger: (updater: (prev: MissionLedger) => MissionLedger) => Promise<MissionLedger>
   pauseMission: (reason: string, nowIso: string) => Promise<MissionLedger>
 }): Promise<PreVerifyBarrierOutcome> {
-  const { ledger, stage, inspection, verifyRemoteBaseAlignment } = args
-  const nowDate = args.now()
-  const nowIso = nowDate.toISOString()
+  const { stage, inspection, verifyRemoteBaseAlignment, refreshTaskRemoteStatus, selfDeviceId } = args
+  let workingLedger = args.ledger
+  const initialNowIso = args.now().toISOString()
 
-  const gate = evaluatePreVerifyGate(ledger, stage, inspection?.defaultBranch)
+  let gate = evaluatePreVerifyGate(workingLedger, stage, inspection?.defaultBranch)
   if (!gate.ok) {
     if (gate.defer) return { status: 'defer' }
-    args.resetBackoffAttempt()
-    const paused = await args.pauseMission(gate.reason, nowIso)
+    const paused = await args.pauseMission(gate.reason, initialNowIso)
     return { status: 'paused', ledger: paused }
   }
 
-  const executeStages = (ledger.stages ?? []).filter(
+  const executeStages = (workingLedger.stages ?? []).filter(
     s => !isVerifyMissionStage(s) && s.kind !== 'time_gate',
   )
   const isPureNonProject =
     executeStages.length > 0 && !executeStages.some(s => (s.workspaceTarget ?? 'project') === 'project')
+  const isRemoteDeviceStage =
+    stage.deviceId !== undefined &&
+    stage.deviceId.trim().length > 0 &&
+    stage.deviceId !== selfDeviceId
   const shouldCheckRemote =
     !isPureNonProject &&
+    !isRemoteDeviceStage &&
     inspection?.vcsKind !== 'non-git' &&
     inspection?.vcsKind !== 'git-local' &&
     verifyRemoteBaseAlignment !== undefined &&
@@ -477,45 +512,86 @@ export async function runPreVerifyBarrier(args: {
     (gate.requiredMergeCommits.length > 0 || inspection?.vcsKind === 'git-remote')
 
   if (!shouldCheckRemote) {
-    args.resetBackoffAttempt()
     return {
       status: 'proceed',
       ...(gate.expectedBaseRef !== undefined ? { expectedBaseRef: gate.expectedBaseRef } : {}),
     }
   }
 
-  const alignment: VerifyRemoteBaseAlignmentResult = await verifyRemoteBaseAlignment({
+  const expectedBaseRef = gate.expectedBaseRef!
+  let alignment: VerifyRemoteBaseAlignmentResult = await verifyRemoteBaseAlignment({
     projectPath: stage.projectPath,
-    baseRef: gate.expectedBaseRef!,
+    baseRef: expectedBaseRef,
     requiredShas: gate.requiredMergeCommits,
   }).catch((err): VerifyRemoteBaseAlignmentResult => ({
     aligned: false,
     transientError: err instanceof Error ? err.message : String(err),
   }))
 
-  if (alignment.aligned) {
-    args.resetBackoffAttempt()
-    return { status: 'proceed', expectedBaseRef: gate.expectedBaseRef! }
+  // 首次校验发现未命中祖先或对象缺失时，触发 0-Token 上游 SCM 核实并原子修正脏账本后立即重验
+  if (!alignment.aligned && refreshTaskRemoteStatus !== undefined) {
+    const suspectShas = new Set<string>([
+      ...(alignment.missingShas ?? []),
+      ...(alignment.errorShas ?? []),
+    ])
+    if (suspectShas.size > 0) {
+      const repairedLedger = await tryRepairStaleUpstreamMergeShas({
+        ledger: workingLedger,
+        verifyStage: stage,
+        suspectShas,
+        refreshTaskRemoteStatus,
+        updateLedger: args.updateLedger,
+        nowIso: args.now().toISOString(),
+      })
+      if (repairedLedger !== null) {
+        workingLedger = repairedLedger
+        const refreshedGate = evaluatePreVerifyGate(
+          workingLedger,
+          stage,
+          inspection?.defaultBranch,
+        )
+        if (refreshedGate.ok) {
+          gate = refreshedGate
+          if (gate.requiredMergeCommits.length === 0) {
+            return { status: 'proceed', expectedBaseRef }
+          }
+          alignment = await verifyRemoteBaseAlignment({
+            projectPath: stage.projectPath,
+            baseRef: expectedBaseRef,
+            requiredShas: gate.requiredMergeCommits,
+          }).catch((err): VerifyRemoteBaseAlignmentResult => ({
+            aligned: false,
+            transientError: err instanceof Error ? err.message : String(err),
+          }))
+        }
+      }
+    }
   }
 
-  const attempt = args.nextBackoffAttempt()
-  const detailText =
-    alignment.transientError ??
-    `远端 origin/${gate.expectedBaseRef} 尚未包含上游合并提交（缺失 ${(alignment.missingShas ?? []).map(s => s.slice(0, 8)).join(', ')}）`
+  if (alignment.aligned) {
+    return { status: 'proceed', expectedBaseRef }
+  }
+
+  // 在远程校验完成后重新采样时钟，彻底消除 IO 耗时导致的定时触发边界拒单
+  const afterCheckNow = args.now()
+  const afterCheckIso = afterCheckNow.toISOString()
+  const latestVerifyStage =
+    (workingLedger.stages ?? []).find(s => s.id === stage.id) ?? stage
+  const attempt = (latestVerifyStage.waitingAttempt ?? 0) + 1
+  const detailText = formatAlignmentFailureDetail(alignment, expectedBaseRef)
 
   if (attempt <= VERIFY_BASELINE_BACKOFF_DELAYS_MS.length) {
     const delayMs = VERIFY_BASELINE_BACKOFF_DELAYS_MS[attempt - 1]!
-    const retryAtIso = new Date(nowDate.getTime() + delayMs).toISOString()
+    const retryAtIso = new Date(afterCheckNow.getTime() + delayMs).toISOString()
     const waitReason = `等待远端基线同步（第 ${attempt}/${VERIFY_BASELINE_BACKOFF_DELAYS_MS.length} 次退避重试）：${detailText}`
     const waitingLedger = await args.updateLedger(prev =>
-      applyVerifyBaselineWaiting(prev, stage.id, retryAtIso, waitReason, nowIso),
+      applyVerifyBaselineWaiting(prev, stage.id, retryAtIso, waitReason, afterCheckIso, attempt),
     )
     await args.armBaselineBackoff(retryAtIso, waitReason)
     return { status: 'wait', ledger: waitingLedger }
   }
 
-  args.resetBackoffAttempt()
   const pauseReason = `终态验收基线一致性校验连续 ${VERIFY_BASELINE_BACKOFF_DELAYS_MS.length} 次重试后仍未对齐（${detailText}），Mission 已自动暂停`
-  const paused = await args.pauseMission(pauseReason, nowIso)
+  const paused = await args.pauseMission(pauseReason, afterCheckIso)
   return { status: 'paused', ledger: paused }
 }

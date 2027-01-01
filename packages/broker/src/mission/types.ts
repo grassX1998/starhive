@@ -101,13 +101,15 @@ export interface MissionWakeupScheduleInput {
 
 export interface MissionRunnerDeps {
   brokerRoot: string
+  /** 当前 Broker 所属设备 ID（用于跨设备阶段边界校验，防止误查本机路径）。 */
+  selfDeviceId?: string
   createStageTask: (input: CreateMissionStageTaskInput) => Promise<CreateMissionStageTaskResult>
   getTaskDetail: (chatId: string, deviceId?: string) => Promise<Record<string, unknown> | null>
   /** 主动刷新远端 PR/CI 状态（用于 resume / 重启对账，即使子任务已归档也可探测远端最新合并态）。 */
   refreshTaskRemoteStatus?: (chatId: string, deviceId?: string) => Promise<TaskRemoteStatus | null>
   stopTask?: (chatId: string, deviceId?: string) => Promise<void>
-  /** 可选：0-Token 持久化唤醒调度（复用 TaskTriggerEngine timer / task_event）。 */
-  scheduleMissionWakeup?: (input: MissionWakeupScheduleInput) => void | Promise<void>
+  /** 可选：0-Token 持久化唤醒调度（复用 TaskTriggerEngine timer / task_event）；返回 false 或抛错时自动降级内存兜底定时器。 */
+  scheduleMissionWakeup?: (input: MissionWakeupScheduleInput) => boolean | void | Promise<boolean | void>
   /** 可选：清理指定 Mission 或阶段的挂起唤醒触发器。 */
   cancelMissionWakeups?: (missionChatId: string, stageId?: string) => void | Promise<void>
   notifyMissionEvent?: (event: MissionRunnerNotification) => void
@@ -144,8 +146,10 @@ export interface MissionRunnerDeps {
   }) => Promise<{
     aligned: boolean
     missingShas?: string[]
+    errorShas?: string[]
     transientError?: string
     resolvedHeadSha?: string
+    resolvedRef?: string
   }>
   /** 可选：自定义 idle 无 PR 防抖时长（默认 20s，单测可注入更短值）。 */
   idleNoPrDebounceMs?: number

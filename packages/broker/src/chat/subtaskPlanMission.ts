@@ -376,10 +376,13 @@ export async function handleControlManagedMission(
     }
   }
 
-  if (mission.ledger.phase !== 'paused') {
+  const allowedPhases = action === 'resume' ? ['paused', 'waiting_trigger'] : ['paused']
+  if (!allowedPhases.includes(mission.ledger.phase)) {
     throw new ChatOpError(
       'CONFLICT',
-      `Plan Task 仅允许在 paused 态执行 ${action}（当前状态为 ${mission.ledger.phase}）`,
+      action === 'resume'
+        ? `Plan Task 仅允许在 paused 或 waiting_trigger 态执行 resume（当前状态为 ${mission.ledger.phase}）`
+        : `Plan Task 仅允许在 paused 态执行 ${action}（当前状态为 ${mission.ledger.phase}）`,
     )
   }
 
