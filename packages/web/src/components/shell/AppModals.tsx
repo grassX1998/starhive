@@ -16,6 +16,7 @@ import { lazyWithRecovery } from '../../lazy'
 import type { Action, ModalState } from '../../state/appState'
 import { parseProjectKey } from '../../state/projects'
 import { terminalKey } from '../../state/terminalKey'
+import { resolveWorkspacePermissions } from '../../state/workspacePermissions'
 import type { WorkspaceV2Action, WorkspaceV2State } from '../../state/workspaceState'
 import type { EditorGuard } from '../editor/EditorWorkspace'
 import { ErrorBoundary } from '../ErrorBoundary'
@@ -331,7 +332,7 @@ export function AppModals(props: AppModalsProps): ReactNode {
         <AddDeviceWizardModal
           api={props.api}
           canWrite={props.canWrite}
-          workspaceCanWrite={props.canWrite && (props.gatewayInfo?.workspace?.canWrite ?? true)}
+          workspaceCanWrite={resolveWorkspacePermissions(props.gatewayInfo, props.canWrite).canWriteWorkspace}
           now={props.clock}
           onClose={close}
           {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}

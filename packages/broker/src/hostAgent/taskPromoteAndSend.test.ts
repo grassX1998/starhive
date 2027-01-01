@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -265,5 +265,68 @@ describe('sendToTask atomicity/ordering & promote_task_workspace local/remote', 
     })
     expect(promoted).toMatchObject({ ok: true, promoted: true, taskIntent: 'execute' })
     expect(onBoardMutated).toHaveBeenCalledWith(fx.projectPath)
+  })
+
+  it('preserves explicit targetMode="inplace-write" through hostAgent.remote.taskPromote for non-git copy-eligible projects', async () => {
+    const fx = await makeBridgeFixture({ taskIntent: 'plan' })
+    // Create a small non-git directory (copy-eligible) where dropping targetMode would downgrade to 'copy'
+    await mkdir(fx.projectPath, { recursive: true })
+    await writeFile(join(fx.projectPath, 'README.md'), 'hello\n')
+    const curMeta = (await readChatMeta(fx.root, fx.chatId))!
+    await writeChatMeta(fx.root, {
+      ...curMeta,
+      workspace: { mode: 'inplace', rootPath: fx.projectPath, vcsKind: 'non-git', readonly: true },
+    })
+
+    const handler = new HostRemoteRpcHandler({
+      brokerRoot: fx.root,
+      selfDeviceId: 'dev-remote',
+      hostname: 'remote-box',
+      taskBridge: fx.bridge,
+      confirmations: {} as never,
+      ownerGuard: { markOwnerSeen: vi.fn() } as never,
+      listManagedProjects: () => [fx.projectPath],
+    })
+    const peerPool: HostRemotePeerPool = {
+      listSummaries: () => [],
+      getSummary: () => ({ deviceId: 'dev-remote', hostname: 'remote-box' } as never),
+      isOnline: () => true,
+      hasFeature: () => true,
+      ensureConnected: async () => true,
+      request: async (_deviceId, op, body) =>
+        handler.dispatch(op, body as Record<string, unknown>, {
+          peer: { deviceId: 'dev-root', role: 'root' },
+        }) as never,
+    }
+    const cluster = new HostRemoteCluster({
+      selfDeviceId: 'dev-root',
+      getSelfHostname: () => 'root-box',
+      getSelfRole: () => 'root',
+      listLocalManagedProjects: () => [],
+      getLocalDeviceBoard: async () => ({
+        generatedAt: '2026-12-16T00:00:00.000Z',
+        scope: { kind: 'device' },
+        activeTasks: [],
+        pendingDecisions: [],
+        enabledCronsCount: 0,
+      }),
+      getPeerPool: () => peerPool,
+    })
+
+    const res = await cluster.promoteRemoteTask('dev-remote', {
+      chatId: fx.chatId,
+      targetMode: 'inplace-write',
+      handoffNotes: '原地修改非 Git 项目',
+      origin: 'user',
+    })
+    expect(res).toMatchObject({ ok: true, promoted: true })
+    expect(fx.chat.dispatch).toHaveBeenCalledWith(
+      'task.promoteWorkspace',
+      expect.objectContaining({
+        chatId: fx.chatId,
+        targetMode: 'inplace-write',
+        humanConfirmed: true,
+      }),
+    )
   })
 })

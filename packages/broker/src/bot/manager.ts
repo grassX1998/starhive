@@ -10,6 +10,7 @@ import {
 
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { TaskStalledNotice } from '../chat/managerParts/types.js'
+import { hasLongRunningFlowStep } from '../flow/botFlowTools.js'
 import type { ScenarioFlowEngine } from '../flow/engine.js'
 import type { ScenarioFlowStore } from '../flow/store.js'
 import type { HostAgentDrainOptions, HostAgentManager } from '../hostAgent/manager.js'
@@ -430,8 +431,28 @@ export class BotManager {
     if (action === 'flow.toggle') return { flow: await this.flowStore.toggleFlow(bot.id, String(payload.flowId ?? ''), Boolean(payload.enabled)) }
     if (action === 'flow.delete') return { deleted: await this.flowStore.deleteFlow(bot.id, String(payload.flowId ?? '')) }
     if (action === 'flow.runNow') {
-      const started = this.flowEngine.startFlowNow(bot.id, String(payload.flowId ?? ''), { forceNotify: true })
-      return { run: started.run, accepted: started.accepted }
+      const flowId = typeof payload.flowId === 'string' ? payload.flowId.trim() : ''
+      if (flowId.length === 0) throw new BrokerRequestError('BAD_REQUEST', 'flowId is required')
+      if (payload.wait !== undefined && typeof payload.wait !== 'boolean') {
+        throw new BrokerRequestError('BAD_REQUEST', 'wait must be a boolean')
+      }
+      const requestedWait = payload.wait === true
+      const flow = this.flowStore.getFlow(bot.id, flowId)
+      if (flow === undefined) throw new BrokerRequestError('NOT_FOUND', `未找到 Flow "${flowId}"`)
+      const hasLongRunningStep = hasLongRunningFlowStep(flow)
+      if (requestedWait && !hasLongRunningStep) {
+        const run = await this.flowEngine.runFlowNow(bot.id, flowId, { forceNotify: false })
+        return { run, accepted: run.status !== 'skipped', async: false }
+      }
+      const started = this.flowEngine.startFlowNow(bot.id, flowId, { forceNotify: true })
+      return {
+        run: started.run,
+        accepted: started.accepted,
+        async: true,
+        ...(requestedWait && hasLongRunningStep ? { waitDowngraded: true } : {}),
+        flowName: started.flowName,
+        willNotifyOnComplete: started.willNotifyOnComplete,
+      }
     }
     throw new BrokerRequestError('BAD_REQUEST', `unsupported flow action: ${action}`)
   }

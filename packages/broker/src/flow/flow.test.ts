@@ -10,6 +10,8 @@ import {
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { BotManager } from '../bot/manager.js'
+import type { WorkspaceBotRegistryService } from '../bot/registry.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import {
   AttentionGateEvaluator,
@@ -363,5 +365,158 @@ describe('ScenarioFlowEngine schedule cache', () => {
     await store.deleteFlow(bot.id, flow.id)
     nowMs = Date.parse('2026-06-01T10:07:00.000Z')
     expect(await engine.tickSchedule()).toBe(0)
+  })
+
+  it('bot.rpc flow.runNow honors wait: true synchronously, defaults to async, downgrades awaitCompletion flows, and validates wait type', async () => {
+    const root = makeTempRoot()
+    const store = new ScenarioFlowStore({
+      brokerRoot: root,
+      getBotStateDir: botId => join(root, 'state', 'bots', botId.replace(/[^a-zA-Z0-9_-]/g, '_')),
+    })
+    const remoteBot: BotDefinition = {
+      id: 'bot:scn_remote_flow',
+      kind: 'scenario',
+      name: 'Remote Flow Bot',
+      description: '远端 Flow 测试 Bot',
+      personaPrompt: '',
+      hostDeviceId: 'dev-remote',
+      attentionPolicy: { notifyMinSeverity: 'medium', autoHandleRoutine: true },
+      pinned: false,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    let releaseTask!: (res: { finalAssistantText: string; timedOut: boolean; aborted: boolean }) => void
+    const engine = new ScenarioFlowEngine({
+      selfDeviceId: 'dev-remote',
+      store,
+      listHostedBots: () => [remoteBot],
+      getBot: id => (id === remoteBot.id ? remoteBot : undefined),
+      listKnownDeviceIds: () => ['dev-remote'],
+      listDeviceProjects: () => ['/srv/app'],
+      dispatchTask: async () => ({ chatId: 'chat-flow-1' }),
+      waitForTaskCompletion: () =>
+        new Promise(resolve => {
+          releaseTask = resolve
+        }),
+      synthesize: async () => ({
+        summary: '巡检完成',
+        anomalyDetected: false,
+        severity: 'low',
+        fingerprint: 'fp-ok',
+      }),
+    })
+
+    const quickFlow = await store.upsertFlow(remoteBot.id, {
+      name: '快速汇总',
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 3 * * *' },
+      steps: [{ id: 's1', kind: 'bot_synthesize', promptTemplate: 'check', outputSchema: 'report' }],
+      attentionGate: { notifyWhen: 'on_anomaly_or_finding', minSeverity: 'high', dedupeCooldownMinutes: 0 },
+      guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 3, timeoutMs: 60_000 },
+      createdBy: 'user',
+    })
+    const longFlow = await store.upsertFlow(remoteBot.id, {
+      name: '长耗时任务',
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 4 * * *' },
+      steps: [
+        {
+          id: 't1',
+          kind: 'dispatch_task',
+          target: { deviceId: 'dev-remote' },
+          mode: 'readonly_scout',
+          engine: 'agy',
+          promptTemplate: 'inspect',
+          awaitCompletion: true,
+        },
+      ],
+      attentionGate: { notifyWhen: 'on_anomaly_or_finding', minSeverity: 'high', dedupeCooldownMinutes: 0 },
+      guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 3, timeoutMs: 60_000 },
+      createdBy: 'user',
+    })
+
+    const fakeRegistry = {
+      getBot: (id: string) => (id === remoteBot.id ? remoteBot : undefined),
+      listBots: () => [remoteBot],
+    } as unknown as WorkspaceBotRegistryService
+    const botManager = new BotManager({
+      brokerRoot: root,
+      selfDeviceId: 'dev-remote',
+      hostname: 'remote-box',
+      registry: fakeRegistry,
+      getLocalTaskBridge: () => null,
+      getPeerPool: () => null,
+      flowStore: store,
+      flowEngine: engine,
+    })
+
+    // 1. wait: true on quick flow waits synchronously and returns terminal run
+    const syncRes = (await botManager.dispatchBotRpc(remoteBot.id, 'flow.runNow', {
+      flowId: quickFlow.id,
+      wait: true,
+    })) as { async: boolean; accepted: boolean; run: { status: string } }
+    expect(syncRes.async).toBe(false)
+    expect(syncRes.accepted).toBe(true)
+    expect(syncRes.run.status).toBe('silent')
+
+    // 2. Remote executeBotFlowTool('run_flow_now', { wait: true }) forwards wait: true and gets sync result
+    const genesisBot = createGenesisStarhiveBot('dev-root')
+    const toolRes = (await executeBotFlowTool(
+      {
+        botId: genesisBot.id,
+        botKind: 'starhive',
+        isTrustedNode: true,
+        store,
+        engine,
+        selfDeviceId: 'dev-root',
+        listAllBots: () => [genesisBot, remoteBot],
+        dispatchRemoteFlowRpc: (targetBot, action, payload) =>
+          botManager.dispatchBotRpc(targetBot.id, action, payload),
+        isEventTurn: false,
+      },
+      'run_flow_now',
+      { targetBotId: remoteBot.id, flowId: quickFlow.id, wait: true },
+    )) as { ok: boolean; async: boolean; botId: string; run: { status: string } }
+    expect(toolRes.ok).toBe(true)
+    expect(toolRes.async).toBe(false)
+    expect(toolRes.botId).toBe(remoteBot.id)
+    expect(toolRes.run.status).toBe('silent')
+
+    // 3. Default (no wait) returns immediately in async running state
+    const asyncRes = (await botManager.dispatchBotRpc(remoteBot.id, 'flow.runNow', {
+      flowId: longFlow.id,
+    })) as { async: boolean; accepted: boolean; waitDowngraded?: boolean; run: { status: string } }
+    expect(asyncRes.async).toBe(true)
+    expect(asyncRes.accepted).toBe(true)
+    expect(asyncRes.waitDowngraded).toBeUndefined()
+    expect(asyncRes.run.status).toBe('running')
+    await vi.waitFor(() => expect(releaseTask).toBeTypeOf('function'), { timeout: 1_000 })
+    releaseTask({ finalAssistantText: 'done', timedOut: false, aborted: false })
+    await vi.waitFor(
+      () => expect(store.listRecentRuns(remoteBot.id, 5, longFlow.id)[0]?.status).not.toBe('running'),
+      { timeout: 1_000 },
+    )
+
+    // 4. wait: true on awaitCompletion=true flow downgrades safely to async with waitDowngraded: true
+    releaseTask = undefined as unknown as typeof releaseTask
+    const downgradedRes = (await botManager.dispatchBotRpc(remoteBot.id, 'flow.runNow', {
+      flowId: longFlow.id,
+      wait: true,
+    })) as { async: boolean; accepted: boolean; waitDowngraded?: boolean; run: { status: string } }
+    expect(downgradedRes.async).toBe(true)
+    expect(downgradedRes.accepted).toBe(true)
+    expect(downgradedRes.waitDowngraded).toBe(true)
+    expect(downgradedRes.run.status).toBe('running')
+    await vi.waitFor(() => expect(releaseTask).toBeTypeOf('function'), { timeout: 1_000 })
+    releaseTask({ finalAssistantText: 'done 2', timedOut: false, aborted: false })
+
+    // 5. Invalid wait type or unknown flow fails cleanly
+    await expect(
+      botManager.dispatchBotRpc(remoteBot.id, 'flow.runNow', { flowId: quickFlow.id, wait: 'yes' }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+    await expect(
+      botManager.dispatchBotRpc(remoteBot.id, 'flow.runNow', { flowId: 'missing-flow', wait: true }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    engine.stop()
   })
 })

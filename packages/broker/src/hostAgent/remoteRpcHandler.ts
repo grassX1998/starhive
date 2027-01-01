@@ -351,7 +351,11 @@ export class HostRemoteRpcHandler {
     const chatId = String(body.chatId ?? '')
     const projectPath = await this.assertTaskInManagedProject(chatId, auth)
     const targetMode =
-      body.targetMode === 'worktree' || body.targetMode === 'copy' ? body.targetMode : undefined
+      body.targetMode === 'worktree' ||
+      body.targetMode === 'copy' ||
+      body.targetMode === 'inplace-write'
+        ? body.targetMode
+        : undefined
     const carryUncommitted =
       body.carryUncommitted === 'patch' || body.carryUncommitted === 'none'
         ? body.carryUncommitted
