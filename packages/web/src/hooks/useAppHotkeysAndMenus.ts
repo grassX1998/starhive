@@ -135,7 +135,6 @@ export function useAppHotkeysAndMenus({
         device,
         online: device.status === 'online' && state.connection === 'open',
         canWrite,
-        gatewayUpdating: state.gatewayUpdating,
         availableVersion: availableVersionFor(device),
         onNewSession: () => onNewSession(deviceId),
         onOpenFolder: () => openFolderDialog(deviceId),

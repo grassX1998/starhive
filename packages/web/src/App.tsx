@@ -120,7 +120,7 @@ export function App(props: AppProps): ReactNode {
     wsDispatch({ type: 'workspace-dirty', key, dirty })
   }, [])
 
-  const canWrite = state.connection === 'open' && !state.gatewayUpdating
+  const canWrite = state.connection === 'open'
 
   const {
     patchProject,
@@ -245,8 +245,6 @@ export function App(props: AppProps): ReactNode {
     },
     [activateDevice, refreshSessions],
   )
-
-  const gatewayLatest = state.gatewayInfo?.updateAvailable?.version
 
   const {
     chatsByDevice,
@@ -531,8 +529,8 @@ export function App(props: AppProps): ReactNode {
         />
 
         <StatusBar
-          connection={connectionPhase} gatewayUpdating={state.gatewayUpdating}
-          gatewayVersion={state.gatewayInfo?.version} gatewayUpdateAvailable={gatewayLatest}
+          connection={connectionPhase}
+          gatewayVersion={state.gatewayInfo?.version}
           deviceId={activeDeviceId} devices={ws.devices}
           projectPath={ws.active?.type === 'project' ? activePath : looseSession?.cwd}
           attentionCount={countBadgeAttentionItems(unifiedAttention)}
@@ -584,7 +582,6 @@ export function App(props: AppProps): ReactNode {
         ws={ws}
         config={state.config}
         gatewayInfo={state.gatewayInfo}
-        gatewayUpdating={state.gatewayUpdating}
         updates={state.updates}
         artifacts={state.artifacts}
         ackedUpdates={state.ackedUpdates}
@@ -608,7 +605,6 @@ export function App(props: AppProps): ReactNode {
         onRemoveDevice={ops.removeDevice}
         onRenameDevice={ops.renameDevice}
         onDeviceUpdate={ops.deviceUpdate}
-        onGatewayUpdate={ops.gatewayUpdate}
         onLogout={logout}
         onOpenAgentConfig={() => openAgentConfig()}
         onOpenNetworkPolicy={deviceId => openNetworkPolicy(deviceId)}

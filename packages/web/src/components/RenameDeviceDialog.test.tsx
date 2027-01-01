@@ -73,7 +73,6 @@ describe('设备重命名交互', () => {
         updates={[]}
         ackedUpdates={[]}
         availableVersion={undefined}
-        gatewayUpdating={false}
         now={Date.now()}
         canWrite={true}
         onClose={onClose}
@@ -115,7 +114,6 @@ describe('设备重命名交互', () => {
       device: { ...sampleDevice, status: 'offline' },
       online: false,
       canWrite: true,
-      gatewayUpdating: false,
       availableVersion: undefined,
       onNewSession: () => {},
       onOpenFolder: () => {},
@@ -161,7 +159,6 @@ describe('设备重命名交互', () => {
         updates={[]}
         ackedUpdates={[]}
         availableVersion={undefined}
-        gatewayUpdating={false}
         now={Date.now()}
         onClose={() => {}}
         onUpdate={() => {}}
@@ -193,7 +190,6 @@ describe('设备重命名交互', () => {
         updates={[]}
         ackedUpdates={[]}
         availableVersion={undefined}
-        gatewayUpdating={false}
         now={Date.now()}
         onClose={() => {}}
         onUpdate={() => {}}
@@ -217,7 +213,6 @@ describe('设备重命名交互', () => {
         updates={[]}
         ackedUpdates={[]}
         availableVersion={undefined}
-        gatewayUpdating={false}
         canWrite={true}
         canRemoveDevice={false}
         now={Date.now()}
@@ -240,7 +235,6 @@ describe('设备重命名交互', () => {
         updates={[]}
         ackedUpdates={[]}
         availableVersion={undefined}
-        gatewayUpdating={false}
         canWrite={true}
         canRemoveDevice={true}
         now={Date.now()}

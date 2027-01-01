@@ -79,25 +79,24 @@ async function stopPid(pid, root, entryName, warn) {
 export async function stopRecordedPids(root, warn) {
   const state = readStateFile(root)
   if (state !== undefined) {
-    // 先停 broker，再停 gateway。
+    // 停止 broker launcher。
     if (typeof state.brokerLauncherPid === 'number') {
       await stopPid(state.brokerLauncherPid, join(root, 'broker'), 'launcher.mjs', warn)
     }
-    if (typeof state.gatewayLauncherPid === 'number') {
-      await stopPid(state.gatewayLauncherPid, join(root, 'hub'), 'launcher.mjs', warn)
-    }
   }
   // launcher 被 SIGKILL 时可能留下孤儿 main.mjs：只按记录到的 PID 与 cmdline 清理。
-  for (const name of ['broker', 'hub']) {
-    const childFile = join(root, name, 'state', 'launcher-child.json')
-    let childPid
-    try {
-      childPid = JSON.parse(readFileSync(childFile, 'utf8')).pid
-    } catch {
-      childPid = undefined
-    }
-    if (typeof childPid !== 'number' || !pidAlive(childPid)) continue
-    if (!belongsToRoot(childPid, join(root, name), 'main.mjs')) continue
+  const childFile = join(root, 'broker', 'state', 'launcher-child.json')
+  let childPid
+  try {
+    childPid = JSON.parse(readFileSync(childFile, 'utf8')).pid
+  } catch {
+    childPid = undefined
+  }
+  if (
+    typeof childPid === 'number' &&
+    pidAlive(childPid) &&
+    belongsToRoot(childPid, join(root, 'broker'), 'main.mjs')
+  ) {
     try {
       process.kill(-childPid, 'SIGTERM')
     } catch {
@@ -107,17 +106,18 @@ export async function stopRecordedPids(root, warn) {
         // already gone
       }
     }
-    if (await waitPidGone(childPid, 5000)) continue
-    try {
-      process.kill(-childPid, 'SIGKILL')
-    } catch {
+    if (!(await waitPidGone(childPid, 5000))) {
       try {
-        process.kill(childPid, 'SIGKILL')
+        process.kill(-childPid, 'SIGKILL')
       } catch {
-        // already gone
+        try {
+          process.kill(childPid, 'SIGKILL')
+        } catch {
+          // already gone
+        }
       }
+      await waitPidGone(childPid, 2000)
     }
-    await waitPidGone(childPid, 2000)
   }
   try {
     unlinkSync(join(root, DEV_STATE_FILE))

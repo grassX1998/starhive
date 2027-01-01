@@ -252,6 +252,10 @@ describe('web-server REST 路由契约测试', () => {
         ticket === 'ok-ticket'
           ? { cookieValue: 'admin-cookie', expiresAt: new Date(Date.now() + 3600_000).toISOString() }
           : undefined,
+      verifySessionPrincipal: cookie =>
+        cookie === 'admin-cookie'
+          ? { kind: 'local-admin', id: 'local-admin', role: 'admin', authMethod: 'token' }
+          : undefined,
       verifySession: cookie => cookie === 'admin-cookie',
       verifyDesktopSecret: secret =>
         secret === 'desktop-secret'
@@ -393,7 +397,7 @@ describe('web-server REST 路由契约测试', () => {
           includePrerelease: false,
           hasToken: false,
         },
-        autoUpdate: { gateway: false, devices: {} },
+        autoUpdate: { devices: {} },
         releases: [],
       }),
       updateReleaseSource: async () => ({
@@ -417,11 +421,11 @@ describe('web-server REST 路由契约测试', () => {
             includePrerelease: false,
             hasToken: false,
           },
-          autoUpdate: { gateway: false, devices: {} },
+          autoUpdate: { devices: {} },
           releases: [],
         },
       }),
-      setAutoUpdate: async () => ({ gateway: false, devices: {} }),
+      setAutoUpdate: async () => ({ devices: {} }),
       listUpdates: () => [],
       createDirectUpdate: (createDirectUpdateSpy = vi.fn(async (target: string, version: string) => ({
         update: {

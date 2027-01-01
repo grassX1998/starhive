@@ -19,7 +19,7 @@ import { Modal } from './Modal'
 import { SettingsAccountPane } from './settings/SettingsAccountPane'
 import { SettingsAdvancedPane } from './settings/SettingsAdvancedPane'
 import { SettingsScmPane } from './settings/SettingsScmPane'
-import { SettingsUpdatesPane, type UploadFiles } from './settings/SettingsUpdatesPane'
+import { SettingsUpdatesPane } from './settings/SettingsUpdatesPane'
 import { SettingsWorkspacePane } from './settings/SettingsWorkspacePane'
 import { SettingsThemeSection } from './SettingsThemeSection'
 
@@ -31,7 +31,6 @@ export interface SettingsWindowProps {
   devices: DeviceSummary[]
   config: ConfigResponse | undefined
   gatewayInfo: GatewayInfoResponse | undefined
-  gatewayUpdating: boolean
   updates: UpdateRecord[]
   artifacts: ArtifactInfo[]
   connection: ConnectionPhase
@@ -44,9 +43,7 @@ export interface SettingsWindowProps {
   onPane: (pane: PrefsPane) => void
   onApplyConfig?: (params: BrokerConfigParams) => Promise<void>
   onReloadConfig?: () => Promise<void>
-  onGatewayUpdate: (version: string) => void
   onDeviceUpdate: (deviceId: string, version: string) => void
-  onUpload?: (files: UploadFiles) => Promise<void>
   onArtifactsSynced?: () => void
   onLogout: () => void
   onOpenAgentConfig: () => void

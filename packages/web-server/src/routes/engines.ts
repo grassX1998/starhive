@@ -25,19 +25,14 @@ import {
   engineVersionsCheckResponseSchema,
   engineVersionsPutRequestSchema,
   engineVersionsPutResponseSchema,
-  getEngineLockEntry,
-  normalizePlatform,
   type AuthPrincipal,
-  type EngineEnsureResponse,
   type EngineName,
   type EngineStatusMap,
-  type EngineSystemUpdateResponse,
   type ErrorCode,
 } from '@starhive/protocol'
 
 import {
   WebHttpError,
-  headerValue,
   parsePayload,
   readJsonBody,
   sendJson,
@@ -139,48 +134,6 @@ function assertEngineName(raw: string): EngineName {
   return raw as EngineName
 }
 
-async function fallbackEnsureDeviceEngine(
-  router: PeerRouter,
-  deviceId: string,
-  engine: EngineName,
-): Promise<EngineEnsureResponse> {
-  const summary = router.getSummary(deviceId)
-  if (summary === undefined) {
-    throw new WebHttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
-  }
-  if (!router.isOnline(deviceId)) {
-    throw new WebHttpError(409, 'BROKER_DISCONNECTED', `device ${deviceId} is offline`)
-  }
-  const platform = normalizePlatform(summary.os, summary.arch)
-  const lockEntry = getEngineLockEntry(engine, platform)
-  if (lockEntry === undefined) {
-    throw new WebHttpError(
-      400,
-      'BAD_REQUEST',
-      `device ${deviceId} platform ${summary.os}/${summary.arch} has no engine lock`,
-    )
-  }
-  const version = lockEntry.version
-  await router.request(deviceId, 'engines.ensure', { engine, version })
-  return { engine, version }
-}
-
-async function fallbackUpdateDeviceSystemEngine(
-  router: PeerRouter,
-  deviceId: string,
-  engine: EngineName,
-): Promise<EngineSystemUpdateResponse> {
-  const summary = router.getSummary(deviceId)
-  if (summary === undefined) {
-    throw new WebHttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
-  }
-  if (!router.isOnline(deviceId)) {
-    throw new WebHttpError(409, 'BROKER_DISCONNECTED', `device ${deviceId} is offline`)
-  }
-  await router.request(deviceId, 'engines.updateSystem', { engine })
-  return { engine, accepted: true }
-}
-
 /** 处理 `/api/devices/:id/engines*` 全部设备级引擎管理、登录与登录态探测路由。 */
 export async function handleDeviceEngineRoutes(ctx: DeviceEngineRouteContext): Promise<boolean> {
   const { req, res, pathname, method, principal, router, workspaceInfo, controller } = ctx
@@ -236,10 +189,17 @@ export async function handleDeviceEngineRoutes(ctx: DeviceEngineRouteContext): P
       const deviceId = decodeURIComponent(engineEnsureMatch[1] as string)
       const engine = assertEngineName(decodeURIComponent(engineEnsureMatch[2] as string))
       parsePayload(engineEnsureRequestSchema, (await readJsonBody(req)) ?? {})
-      const payload =
-        controller?.ensureDeviceEngine !== undefined
-          ? await controller.ensureDeviceEngine(deviceId, engine)
-          : await fallbackEnsureDeviceEngine(router, deviceId, engine)
+      if (controller?.ensureDeviceEngine === undefined) {
+        if (router.getSummary(deviceId) === undefined) {
+          throw new WebHttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+        }
+        throw new WebHttpError(
+          501,
+          'UNSUPPORTED_BY_DEVICE',
+          'engine install management is unavailable on this node',
+        )
+      }
+      const payload = await controller.ensureDeviceEngine(deviceId, engine)
       sendJson(req, res, 200, engineEnsureResponseSchema.parse(payload))
       return true
     }
@@ -251,10 +211,17 @@ export async function handleDeviceEngineRoutes(ctx: DeviceEngineRouteContext): P
       const deviceId = decodeURIComponent(engineUpdateMatch[1] as string)
       const engine = assertEngineName(decodeURIComponent(engineUpdateMatch[2] as string))
       parsePayload(engineSystemUpdateRequestSchema, (await readJsonBody(req)) ?? {})
-      const payload =
-        controller?.updateDeviceSystemEngine !== undefined
-          ? await controller.updateDeviceSystemEngine(deviceId, engine)
-          : await fallbackUpdateDeviceSystemEngine(router, deviceId, engine)
+      if (controller?.updateDeviceSystemEngine === undefined) {
+        if (router.getSummary(deviceId) === undefined) {
+          throw new WebHttpError(404, 'NOT_FOUND', `unknown device ${deviceId}`)
+        }
+        throw new WebHttpError(
+          501,
+          'UNSUPPORTED_BY_DEVICE',
+          'engine update management is unavailable on this node',
+        )
+      }
+      const payload = await controller.updateDeviceSystemEngine(deviceId, engine)
       sendJson(req, res, 200, engineSystemUpdateResponseSchema.parse(payload))
       return true
     }

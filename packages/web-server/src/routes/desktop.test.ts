@@ -186,7 +186,6 @@ describe('MeshWebServer desktop IPC auth, device challenge login, RBAC & WS revo
           releases: [],
           syncing: false,
           autoUpdate: {
-            gateway: false,
             devices: {},
           },
         },

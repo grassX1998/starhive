@@ -69,9 +69,7 @@ describe('DesktopClientUpdateCard & StatusBar desktop update indicator', () => {
     render(
       <StatusBar
         connection="open"
-        gatewayUpdating={false}
         gatewayVersion="0.25.1"
-        gatewayUpdateAvailable={undefined}
         deviceId={undefined}
         projectPath={undefined}
         devices={[]}
@@ -144,9 +142,7 @@ describe('DesktopClientUpdateCard & StatusBar desktop update indicator', () => {
     render(
       <StatusBar
         connection="open"
-        gatewayUpdating={false}
         gatewayVersion="0.28.0"
-        gatewayUpdateAvailable={undefined}
         deviceId={undefined}
         projectPath={undefined}
         devices={[]}
@@ -172,9 +168,7 @@ describe('DesktopClientUpdateCard & StatusBar desktop update indicator', () => {
     render(
       <StatusBar
         connection="open"
-        gatewayUpdating={false}
         gatewayVersion={gatewayVersion}
-        gatewayUpdateAvailable={undefined}
         deviceId={undefined}
         projectPath={undefined}
         devices={[]}

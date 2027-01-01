@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 
 import {
+  ARTIFACT_KINDS,
   DEFAULT_GITHUB_API_BASE_URL,
   DEFAULT_GITHUB_RELEASE_REPO,
   DEFAULT_RELEASE_POLL_INTERVAL_MS,
@@ -17,8 +18,10 @@ import { fetchBrokerReleaseHttp, type ResolvedProxyRoute } from './httpClient.js
 export const DEFAULT_GITHUB_RELEASES_TIMEOUT_MS = 25_000
 export const DEFAULT_GITHUB_RELEASES_MAX_RETRIES = 2
 
+const VALID_ARTIFACT_KINDS = new Set<string>(ARTIFACT_KINDS)
+
 const ASSET_PATTERN =
-  /^starhive-(gateway|broker|runtime|launcher)-(.+)-(linux-x64|darwin-arm64|darwin-x64|win32-x64|any)\.(tgz|manifest\.json|manifest\.sig)$/
+  /^starhive-(broker|runtime|launcher)-(.+)-(linux-x64|darwin-arm64|darwin-x64|win32-x64|any)\.(tgz|manifest\.json|manifest\.sig)$/
 
 export interface StoredReleaseSource {
   enabled: boolean
@@ -109,7 +112,14 @@ export function loadCachedReleasesFile(cachePath: string): CachedReleasesFile {
       ...(parsed.etag !== undefined ? { etag: parsed.etag } : {}),
       ...(parsed.lastSyncedAt !== undefined ? { lastSyncedAt: parsed.lastSyncedAt } : {}),
       ...(parsed.lastError !== undefined ? { lastError: parsed.lastError } : {}),
-      releases: Array.isArray(parsed.releases) ? parsed.releases : [],
+      releases: Array.isArray(parsed.releases)
+        ? parsed.releases.map(rel => ({
+            ...rel,
+            assets: Array.isArray(rel.assets)
+              ? rel.assets.filter(a => VALID_ARTIFACT_KINDS.has(a.kind))
+              : [],
+          }))
+        : [],
     }
   } catch {
     return { releases: [] }

@@ -52,7 +52,6 @@ export function sessionKindAvailable(
     return device?.engines?.agy?.status === 'ready'
   }
   if (tools === undefined) return true
-  // opencode 在协议里是可选字段：旧 broker 不上报时视为不可用。
   return tools[kind] ?? false
 }
 

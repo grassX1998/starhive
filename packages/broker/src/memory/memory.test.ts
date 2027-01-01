@@ -235,15 +235,15 @@ describe('HierarchicalMemoryStore & BotMemoryBundleV2', () => {
     // 已有本地记忆时不覆盖
     expect(store2.importBotMemorySnapshot('bot:scn_ops', bundle)).toBe(false)
 
-    // 已退场的 v1 快照不再自动迁移写入 legacy-notes
-    const v1 = botMemorySnapshotSchema.parse({
-      version: 1,
-      botId: 'bot:scn_legacy',
-      memory: '- 旧版 Bot 偏好：优先中文汇报',
-      updatedAt: 1700000000000,
-    })
-    expect(store2.importBotMemorySnapshot('bot:scn_legacy', v1)).toBe(false)
-    expect(store2.readTopic({ kind: 'bot', botId: 'bot:scn_legacy' }, 'legacy-notes')).toBeNull()
+    // 已退场的 v1 快照不再被 Schema 接受
+    expect(
+      botMemorySnapshotSchema.safeParse({
+        version: 1,
+        botId: 'bot:scn_legacy',
+        memory: '- 旧版 Bot 偏好：优先中文汇报',
+        updatedAt: 1700000000000,
+      }).success,
+    ).toBe(false)
 
     // 已有磁盘上的 legacy-notes.md 主题文件仍作为普通分层记忆主题正常读取
     store2.upsertTopic(

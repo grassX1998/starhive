@@ -30,16 +30,12 @@ export type EngineCompatLevel = (typeof ENGINE_COMPAT_LEVELS)[number]
 
 /** 兼容原因码；界面文案由 web 的 copy.ts 映射。 */
 export const ENGINE_COMPAT_REASONS = {
-  /** Codex 子代理无法限制工具：限制失效可能做出超出预期的修改，需用户确认。 */
-  codexAgentTools: 'codex.agent.tool-restriction',
   /** Codex 不支持旧式 SSE 远程 MCP。 */
   codexMcpSse: 'codex.mcp.sse-unsupported',
   /** agy（ACP）不支持旧式 SSE 远程 MCP。 */
   agyMcpSse: 'agy.mcp.sse-unsupported',
   /** dsh（ACP）不支持旧式 SSE 远程 MCP。 */
   dshMcpSse: 'dsh.mcp.sse-unsupported',
-  /** 历史保留兼容码（agy 现已通过 agentConfig.v4 原生支持 Skills / Subagents）。 */
-  agyUnsupported: 'agy.unsupported',
 } as const
 
 export type EngineCompatReason = (typeof ENGINE_COMPAT_REASONS)[keyof typeof ENGINE_COMPAT_REASONS]

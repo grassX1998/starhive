@@ -91,10 +91,6 @@ export interface EngineRuntime {
   providerProxyUrl?: string
   /** 从用户登录 shell 探测到的低优先级回退代理变量（不覆盖显式环境变量）。 */
   fallbackProxyEnv?: Record<string, string>
-  /** OpenCode 插件与缓存支持：设备级共享缓存目录与插件开关标记。 */
-  sharedCacheDir?: string
-  hasPlugins?: boolean
-  omoSlimEnabled?: boolean
 }
 
 /** ACP `session/new.mcpServers` 条目（stdio / http；SSE 不下发）。 */
@@ -334,7 +330,6 @@ export type AdapterEvent =
       role: 'user' | 'assistant'
       clientMessageId?: string
       nativeSession?: string
-      opencode?: { messageId: string }
       codex?: { turnId: string }
     }
   | {
@@ -499,11 +494,9 @@ export interface EngineAdapter {
    */
   prepareUserAnchor?(payload: SendPayload): {
     nativeSession: string
-    opencode?: { messageId: string }
   } | undefined
   /**
    * 可选（第三批）：在指定锚点分叉会话（V9）。
-   * - OpenCode：调用 `POST /api/session/:id/fork` `{before: messageId}`，返回新 session 的 `resumeId`、`restoredInput` 以及子会话真实消息 `initialMessages`。
    * - Codex：调用 `thread/fork` `{threadId, beforeTurnId}`，返回新 thread 的 `resumeId`。
    */
   fork?(req: {
@@ -521,7 +514,6 @@ export interface EngineAdapter {
       role: 'user' | 'assistant'
       text: string
       at?: string
-      opencode?: { messageId: string }
       codex?: { turnId: string }
     }>
   }>
@@ -543,7 +535,6 @@ export interface EngineAdapter {
   diff?(req: {
     scope: 'turn' | 'chat'
     messageId?: string
-    opencode?: { messageId?: string; nextMessageId?: string }
   }): Promise<{ patch: string; added: number; removed: number; truncated?: boolean }>
   /** 可选（第三批）：只读分页读取子会话历史（V8）。 */
   childHistory?(req: {

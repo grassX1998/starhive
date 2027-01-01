@@ -9,7 +9,6 @@ export interface DeviceMenuParams {
   device: DeviceSummary
   online: boolean
   canWrite: boolean
-  gatewayUpdating: boolean
   availableVersion: string | undefined
   onNewSession: () => void
   onOpenFolder: () => void
@@ -62,7 +61,7 @@ export function buildDeviceMenu(params: DeviceMenuParams): MenuState {
     items.push({
       label: `更新到 ${version}`,
       icon: 'up',
-      disabled: !params.online || params.gatewayUpdating || !params.canWrite,
+      disabled: !params.online || !params.canWrite,
       onSelect: () => params.onDeviceUpdate(version),
     })
   }

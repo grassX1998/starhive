@@ -269,7 +269,6 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
       ...(availableVersion !== undefined ? { availableVersion } : {}),
       ...(update !== undefined ? { update } : {}),
       ackedUpdate,
-      gatewayUpdating: state.gatewayUpdating,
       ...(props.projectMarks !== undefined ? { projectMarks: props.projectMarks } : {}),
       suggestions: group.suggestions,
       ...(props.hints !== undefined ? { dismissedHints: props.hints } : {}),

@@ -989,7 +989,6 @@ describe('Zero-Hub multi-node Workspace NS2 auto-check & auto-update e2e', () =>
       includePrerelease: false,
     })
     await adminWs.putConfig('release.auto_update', {
-      gateway: false,
       devices: { 'dev-worker': true },
     })
     adminWs.close()

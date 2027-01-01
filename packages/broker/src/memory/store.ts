@@ -575,7 +575,6 @@ export class HierarchicalMemoryStore {
         return false
       }
     }
-    if (snapshot.version !== 2) return false
 
     if (snapshot.coreRules.length === 0 && snapshot.topics.length === 0) {
       return false

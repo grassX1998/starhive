@@ -130,28 +130,13 @@ function authenticateRequest(
   }
   const sessionCookie = parseCookie(req.headers.cookie, ADMIN_COOKIE_NAME)
   if (sessionCookie === undefined) return undefined
-  if (auth.verifySessionPrincipal !== undefined) {
-    const principal = auth.verifySessionPrincipal(sessionCookie)
-    if (principal === undefined) return undefined
-    return {
-      principal,
-      sessionKey: hashSessionKey(sessionCookie),
-      resolvePrincipal: () => auth.verifySessionPrincipal?.(sessionCookie),
-      verifyAuth: () => auth.verifySessionPrincipal?.(sessionCookie) !== undefined,
-    }
-  }
-  if (!auth.verifySession(sessionCookie)) return undefined
-  const fallbackPrincipal: AuthPrincipal = {
-    kind: 'local-admin',
-    id: 'local-admin',
-    role: 'admin',
-    authMethod: 'token',
-  }
+  const principal = auth.verifySessionPrincipal(sessionCookie)
+  if (principal === undefined) return undefined
   return {
-    principal: fallbackPrincipal,
+    principal,
     sessionKey: hashSessionKey(sessionCookie),
-    resolvePrincipal: () => (auth.verifySession(sessionCookie) ? fallbackPrincipal : undefined),
-    verifyAuth: () => auth.verifySession(sessionCookie),
+    resolvePrincipal: () => auth.verifySessionPrincipal(sessionCookie),
+    verifyAuth: () => auth.verifySessionPrincipal(sessionCookie) !== undefined,
   }
 }
 

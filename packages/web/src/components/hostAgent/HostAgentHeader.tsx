@@ -109,7 +109,7 @@ export function HostAgentHeader({
             className={styles.menuTrigger}
             title={`更新到 ${deviceOps.availableVersion}`}
             aria-label={`更新到 ${deviceOps.availableVersion}`}
-            disabled={!deviceOps.canWrite || deviceOps.gatewayUpdating === true}
+            disabled={!deviceOps.canWrite}
             onClick={() => deviceOps.onDeviceUpdate?.(deviceOps.availableVersion!)}
           >
             <Icon name="up" />

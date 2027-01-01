@@ -189,9 +189,7 @@ describe('CommandPalette 快捷入口', () => {
     render(
       <StatusBar
         connection="open"
-        gatewayUpdating={false}
         gatewayVersion="0.90.1"
-        gatewayUpdateAvailable={undefined}
         deviceId="dev-1"
         projectPath={PROJECT.path}
         devices={[DEVICE]}

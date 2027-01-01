@@ -125,16 +125,6 @@ export const memoryIndexSnapshotSchema = z
   .strict()
 export type MemoryIndexSnapshot = z.infer<typeof memoryIndexSnapshotSchema>
 
-export const botMemorySnapshotV1Schema = z
-  .object({
-    version: z.literal(1),
-    botId: nonEmptyStringSchema.max(128),
-    memory: z.string().max(4096),
-    updatedAt: z.number().int().nonnegative(),
-  })
-  .strict()
-export type BotMemorySnapshotV1 = z.infer<typeof botMemorySnapshotV1Schema>
-
 export const botMemoryBundleV2TopicSchema = z
   .object({
     slug: memorySlugSchema,
@@ -161,11 +151,8 @@ export const botMemoryBundleV2Schema = z
   .strict()
 export type BotMemoryBundleV2 = z.infer<typeof botMemoryBundleV2Schema>
 
-export const botMemorySnapshotSchema = z.union([
-  botMemorySnapshotV1Schema,
-  botMemoryBundleV2Schema,
-])
-export type BotMemorySnapshot = z.infer<typeof botMemorySnapshotSchema>
+export const botMemorySnapshotSchema = botMemoryBundleV2Schema
+export type BotMemorySnapshot = BotMemoryBundleV2
 
 export const MEMORY_DREAM_TRACKS = ['explicit', 'periodic', 'maintenance'] as const
 export type MemoryDreamTrack = (typeof MEMORY_DREAM_TRACKS)[number]

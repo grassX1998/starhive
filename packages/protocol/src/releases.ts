@@ -85,9 +85,8 @@ export const githubReleaseItemSchema = z.object({
 
 export type GitHubReleaseItem = z.infer<typeof githubReleaseItemSchema>
 
-/** Hub 与各设备的自动更新开关状态（默认均为 false）。 */
+/** 各设备的自动更新开关状态（默认均为 false）。 */
 export const autoUpdatePolicyStateSchema = z.object({
-  gateway: z.boolean(),
   devices: z.record(nonEmptyStringSchema, z.boolean()),
 })
 
@@ -124,7 +123,7 @@ export const githubSyncResponseSchema = z.object({
 
 export type GitHubSyncResponse = z.infer<typeof githubSyncResponseSchema>
 
-/** PUT /api/releases/auto-update：设置 gateway 或指定设备的自动更新开关。 */
+/** PUT /api/releases/auto-update：设置指定设备的自动更新开关。 */
 export const autoUpdateSetRequestSchema = z
   .object({
     target: nonEmptyStringSchema,
