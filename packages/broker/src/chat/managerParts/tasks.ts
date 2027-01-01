@@ -97,8 +97,9 @@ export function createTaskOpHandlers(
       child: null,
     }
 
-    const run = (async (): Promise<TaskCreateResponse> => {
-      const projectPath = await ctx.resolveChatCwd(input.projectPath)
+    const run = Promise.resolve().then(async (): Promise<TaskCreateResponse> => {
+      try {
+        const projectPath = await ctx.resolveChatCwd(input.projectPath)
       const projectDefaults = await ctx.getProjectTaskDefaults?.(projectPath).catch(() => null)
       const copyPatterns = input.copyPatterns ?? projectDefaults?.copyPatterns
       const mode: ChatMode = input.mode ?? defaultChatModeFor(input.engine as ChatEngine)
@@ -533,10 +534,13 @@ export function createTaskOpHandlers(
           error: cancelled ? '已取消创建并回滚工作区' : msg,
         })
         throw error
-      } finally {
-        inFlightCreates.delete(input.opId)
       }
-    })()
+      } finally {
+        if (inFlightCreates.get(input.opId) === entry) {
+          inFlightCreates.delete(input.opId)
+        }
+      }
+    })
 
     entry.promise = run
     inFlightCreates.set(input.opId, entry)

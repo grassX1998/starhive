@@ -437,6 +437,27 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
     expect(tokenBody.source.tokenSecretId).toBe('custom.skills.pat')
     expect(tokenBody.source.enabled).toBe(false)
 
+    // 4c. action="upsert" 仅传 sourceId（未传 id）时正确更新既有源，不重复创建
+    const upsertBySourceId = await byName('manage_skill_source').execute(
+      {
+        action: 'upsert',
+        sourceId: 'team-skills',
+        name: 'Team Skills Renamed',
+        enabled: true,
+      },
+      ctx,
+    )
+    expect(upsertBySourceId.isError).toBeUndefined()
+    const bySourceIdBody = JSON.parse(upsertBySourceId.text) as {
+      created: boolean
+      source: { id: string; name: string; enabled: boolean }
+    }
+    expect(bySourceIdBody.created).toBe(false)
+    expect(bySourceIdBody.source.id).toBe('team-skills')
+    expect(bySourceIdBody.source.name).toBe('Team Skills Renamed')
+    expect(bySourceIdBody.source.enabled).toBe(true)
+    expect(workspaceAgentConfig.getConfig().skillSources).toHaveLength(1)
+
     // 5. 手动 sync 失败时返回 isError=true 并记录错误
     failSync = true
     const syncFail = await byName('manage_skill_source').execute(

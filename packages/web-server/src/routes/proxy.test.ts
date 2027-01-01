@@ -16,6 +16,7 @@ import {
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { LocalWebAuth } from '../auth/localAuth.js'
+import { statusForCode } from '../http/helpers.js'
 import { rewriteCspFrameAncestors } from '../proxy/proxyHeaders.js'
 import { createMeshWebServer } from '../server.js'
 import type { PeerRouter, WebLogger, WorkspaceRuntimeInfo, ZeroHubWebController } from '../types.js'
@@ -317,5 +318,81 @@ describe('proxy CRUD API, batch health, unresolved 503, and header policies', ()
         })
       ).status,
     ).toBe(404)
+  })
+
+  it('maps proxy config controller errors consistently via statusForCode (501/409/503/504/500)', async () => {
+    const webDir = mkdtempSync(join(tmpdir(), 'starhive-proxy-err-'))
+    temps.push(webDir)
+    writeFileSync(join(webDir, 'index.html'), '<html>ok</html>')
+
+    let nextErrorCode = 'UNSUPPORTED_BY_DEVICE'
+    const zeroHubControl = {
+      getWorkspaceStatus: () => ({}) as never,
+      createWorkspaceInvite: () => ({}) as never,
+      approveWorkspaceJoin: async () => ({}) as never,
+      rejectWorkspaceJoin: async () => ({}) as never,
+      revokeWorkspaceMember: async () => ({}) as never,
+      listProxyConfigTargets: () => {
+        throw Object.assign(new Error(`boom:${nextErrorCode}`), { code: nextErrorCode })
+      },
+      upsertProxyConfigTarget: async () => {
+        throw Object.assign(new Error(`boom:${nextErrorCode}`), { code: nextErrorCode })
+      },
+      deleteProxyConfigTarget: async () => {
+        throw Object.assign(new Error(`boom:${nextErrorCode}`), { code: nextErrorCode })
+      },
+    } satisfies ZeroHubWebController
+
+    const auth = new LocalWebAuth({ getVerifier: () => makeVerifier('admin-pass-123') })
+    const router = makeRouter()
+    const uiHub = new MeshUiHub({ router, logger: silentLogger })
+    const server = createMeshWebServer({
+      webDir,
+      version: '0.1.0-test',
+      startedAt: new Date().toISOString(),
+      auth,
+      router,
+      uiHub,
+      getWorkspaceInfo: () => ({
+        workspaceId: 'ws_aaaaaaaaaaaaaaaaaaaaaaaaaa',
+        deviceId: 'dev-self',
+        role: 'root',
+        canWrite: true,
+      }),
+      zeroHubControl,
+      logger: silentLogger,
+    })
+    closers.push(async () => {
+      uiHub.close()
+      await server.close()
+    })
+
+    const { port } = await server.listen(['127.0.0.1'], 0)
+    const base = `http://127.0.0.1:${port}`
+    const loginRes = await fetch(`${base}/api/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: base },
+      body: JSON.stringify({ token: 'admin-pass-123' }),
+    })
+    const sessionCookie = loginRes.headers.get('set-cookie')?.split(';')[0] ?? ''
+
+    const cases: Array<[string, number, string]> = [
+      ['UNSUPPORTED_BY_DEVICE', 501, 'UNSUPPORTED_BY_DEVICE'],
+      ['BROKER_DISCONNECTED', statusForCode('BROKER_DISCONNECTED'), 'BROKER_DISCONNECTED'],
+      ['SERVICE_UNAVAILABLE', 503, 'SERVICE_UNAVAILABLE'],
+      ['TIMEOUT', 504, 'TIMEOUT'],
+      ['DEVICE_REVOKED', 409, 'CONFLICT'],
+      ['EUNKNOWN_CODE', 500, 'INTERNAL'],
+    ]
+
+    for (const [thrownCode, expectedStatus, expectedCode] of cases) {
+      nextErrorCode = thrownCode
+      const res = await fetch(`${base}/api/proxy/config/targets`, {
+        headers: { cookie: sessionCookie },
+      })
+      expect(res.status, `code=${thrownCode}`).toBe(expectedStatus)
+      const body = (await res.json()) as { error?: { code?: string; message?: string } }
+      expect(body.error?.code, `code=${thrownCode}`).toBe(expectedCode)
+    }
   })
 })

@@ -281,6 +281,32 @@ export function normalizeGitPath(root: string, input: string): string {
   return rel.split(sep).join('/')
 }
 
+/** 将 `git status --porcelain=v1` 的仓库顶层相对路径换算并严格限制在 `realRoot` 子目录边界内。 */
+export async function resolvePorcelainTargetPath(
+  realRepoRoot: string,
+  realRoot: string,
+  rawPorcelainPath: string,
+  resolveRealpath: (target: string) => Promise<string>,
+): Promise<{ abs: string; repoRel: string } | null> {
+  const repoRel = rawPorcelainPath.replace(/\/+$/, '')
+  if (repoRel.length === 0 || repoRel.includes('\0')) return null
+  const abs = resolve(realRepoRoot, repoRel)
+  const relToRoot = relative(realRoot, abs)
+  const relToRepo = relative(realRepoRoot, abs)
+  if (
+    relToRoot.length === 0 || relToRoot === '..' || relToRoot.startsWith(`..${sep}`) || isAbsolute(relToRoot) ||
+    relToRepo.length === 0 || relToRepo === '..' || relToRepo.startsWith(`..${sep}`) || isAbsolute(relToRepo)
+  ) {
+    return null
+  }
+  const realParent = await resolveRealpath(dirname(abs))
+  const parentRel = relative(realRoot, realParent)
+  if (parentRel === '..' || parentRel.startsWith(`..${sep}`) || isAbsolute(parentRel)) {
+    return null
+  }
+  return { abs, repoRel }
+}
+
 export function classifyFailure(
   stderr: string,
   exitCode: number | string | null,
