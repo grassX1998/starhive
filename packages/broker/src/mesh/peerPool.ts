@@ -4,6 +4,7 @@ import {
   BROKER_FEATURES,
   FEATURE_HEADER,
   MAX_WS_PAYLOAD_BYTES,
+  SENSITIVE_PEER_RPC_OPS,
   decodeTerminalFrame,
   encodeTerminalFrame,
   formatFeatureHeader,
@@ -595,7 +596,10 @@ export class MtlsPeerPool {
       clearTimeout(pending.timer)
       const validated = parseBrokerResponse(pending.op, text)
       if (!validated.ok) {
-        pending.reject(new BrokerRequestError('BAD_REQUEST', validated.error.message))
+        const msg = SENSITIVE_PEER_RPC_OPS.has(pending.op)
+          ? `sensitive peer response validation failed for ${pending.op}`
+          : validated.error.message
+        pending.reject(new BrokerRequestError('BAD_REQUEST', msg))
         return
       }
       if (!validated.frame.ok) {

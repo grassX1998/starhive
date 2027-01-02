@@ -192,6 +192,12 @@ export interface ChatManagerOptions {
   ) => Promise<{ url?: string } | void>
   /** 任务达到 critical 卡死阈值时回调（推送 task.stalled 至归属 Bot）。 */
   onTaskStalled?: (notice: TaskStalledNotice) => void
+  /** 跨机借用账号回合前租约检查（codex <6h 热覆写，agy <38m 续借并重建进程）。 */
+  ensureBorrowedTurnLease?: (input: {
+    engine: 'agy' | 'codex'
+    accountId: string
+    currentLeaseExpiresAtMs?: number
+  }) => Promise<{ action: 'ok' | 'hot_reloaded' | 'restart_required'; expiresAtMs: number }>
   /** 低误报卡死 Watchdog 配置（可选）。 */
   stallWatchdog?: StallWatchdogOptions
 }
@@ -375,4 +381,5 @@ export interface ChatManagerOpsContext {
   emit: (chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string) => void
   handleLiveEvent: (runtime: ChatRuntime, seq: number, event: ChatStreamEvent) => void
   restartHostEngine?: (runtime: ChatRuntime) => Promise<boolean>
+  ensureBorrowedTurnLease?: ChatManagerOptions['ensureBorrowedTurnLease']
 }

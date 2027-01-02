@@ -8,6 +8,7 @@ import {
   FEATURE_HEADER,
   MAX_WS_PAYLOAD_BYTES,
   PROTOCOL_VERSION,
+  SENSITIVE_PEER_RPC_OPS,
   decodeTerminalFrame,
   formatFeatureHeader,
   negotiateFeatures,
@@ -26,6 +27,7 @@ import {
 } from '@starhive/protocol'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 
+import { redactAccountSecrets } from '../accounts/tokenCodec.js'
 import { KeyedLogThrottler, normalizeLogThrottleReason, silentLogger, type Logger } from '../log.js'
 import { toProtocolError } from '../rpc/router.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
@@ -619,7 +621,11 @@ export class PeerServer {
         .dispatch(frame)
         .then(body => sendResponse(frame.id, { ok: true, body }))
         .catch((error: unknown) => {
-          sendResponse(frame.id, { ok: false, error: toProtocolError(error) })
+          const protoErr = toProtocolError(error)
+          const safeErr = SENSITIVE_PEER_RPC_OPS.has(frame.op)
+            ? protocolError(protoErr.code, redactAccountSecrets(protoErr.message))
+            : protoErr
+          sendResponse(frame.id, { ok: false, error: safeErr })
         })
     })
 

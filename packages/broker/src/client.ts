@@ -103,6 +103,7 @@ export class BrokerClient {
         this.peerServer?.kickDevice(deviceId)
         this.localWebService?.peerPool.disconnectPeer(deviceId)
         this.subtaskPeerPool?.disconnectPeer(deviceId)
+        void this.services.accountService?.onDeviceRevoked(deviceId)
       },
     })
 
@@ -194,7 +195,13 @@ export class BrokerClient {
       root: cfg.root, deviceId: this.deviceId, workspace: this.workspace,
       agentConfig: this.services.agentConfig, updater: this.services.updater,
       getPeerPool: () => this.localWebService?.peerPool ?? this.subtaskPeerPool,
-      onAgentConfigApplied: () => this.services.chat?.onAgentConfigApplied(),
+      onAgentConfigApplied: () => {
+        this.services.chat?.onAgentConfigApplied()
+        void this.services.accountService?.onAccountsConfigChanged()
+      },
+      onAccountsConfigChanged: () => {
+        void this.services.accountService?.onAccountsConfigChanged()
+      },
       getSelfSummary: () => this.buildLocalSummary(),
       getPeerTransport: () => this.localWebService?.createAutoUpdateTransport() ?? null,
       isSelfBusyForAutoUpdate: () => this.services.botManager?.isBusy() ?? false,
@@ -313,6 +320,11 @@ export class BrokerClient {
   /** tailnet-admin：本机挂载的 Tailnet 策略能力服务。 */
   get tailnetPolicyService(): BrokerTailnetPolicyService | null {
     return this.tailnetPolicy
+  }
+
+  /** 订阅账号租借与刷新协调服务。 */
+  get accountService(): import('./accounts/service.js').AccountService | null {
+    return this.services.accountService
   }
 
   /** 当前活跃的出站 Peer 连接池（LocalWeb 或独立 Subtask/Sync 池）。 */

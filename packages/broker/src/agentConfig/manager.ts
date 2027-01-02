@@ -34,7 +34,11 @@ import type { SystemEngineProbe } from '../engines/system.js'
 import { silentLogger, type Logger } from '../log.js'
 import { replaceDirectorySafely } from '../shared/atomicFs.js'
 import { overlayLiveProviderProxy } from '../shared/providerProxy.js'
-import { resolveAgyAccountIsolation, resolveCodexAccountIsolation } from './accountIsolation.js'
+import {
+  resolveAgyAccountIsolation,
+  resolveCodexAccountIsolation,
+  type BorrowedAccountResolver,
+} from './accountIsolation.js'
 import { BlobError, collectBlobRefs, fetchBlobs, sha256Hex, type BlobChunk, type BlobGetter } from './blobs.js'
 import { listHostLlmModels, resolveDreamLlmRoute, resolveHostLlmRoute, type ResolvedHostLlmRoute } from './hostLlmRoute.js'
 import { describeError, redact, runModelConnectivityTest, sanitizeMessage } from './modelTest.js'
@@ -81,6 +85,8 @@ export interface AgentConfigManagerOptions {
   /** 测试注入：模型连通测试的 fetch。 */
   modelTestFetch?: typeof fetch
   modelTestTimeoutMs?: number
+  /** 跨机借用订阅账号解析器（未本机托管时向 Host 借用短期租约）。 */
+  resolveBorrowedAccount?: BorrowedAccountResolver
 }
 
 export interface AgentConfigManager extends AgentRuntimeProvider {
@@ -437,7 +443,10 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     if (engineConfig?.enabled === false) {
       return { unavailable: { reason: 'no-config', message: `${label} 已被 Agent 配置停用` } }
     }
-    const accountIso = await resolveAgyAccountIsolation({ root, home, config, ...(pin !== undefined ? { pin } : {}) })
+    const accountIso = await resolveAgyAccountIsolation({
+      root, home, config, ...(pin !== undefined ? { pin } : {}),
+      ...(options.resolveBorrowedAccount !== undefined ? { resolveBorrowedAccount: options.resolveBorrowedAccount } : {}),
+    })
     if (!accountIso.ok) return { unavailable: accountIso.unavailable }
     pinRevAndEngine(rev, engine, installed.version)
     const proxy = options.system !== undefined ? await options.system.proxyEnv() : {}
@@ -503,6 +512,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       engine === 'codex' && resolvedProvider.mode === 'subscription'
         ? await resolveCodexAccountIsolation({
             root, home, config, revDir: revDir(resolvedRev), baseConfigDir: targetDir, ...(pin !== undefined ? { pin } : {}),
+            ...(options.resolveBorrowedAccount !== undefined ? { resolveBorrowedAccount: options.resolveBorrowedAccount } : {}),
           })
         : { ok: true as const, value: {} }
     if (!codexAccountIso.ok) return { unavailable: codexAccountIso.unavailable }

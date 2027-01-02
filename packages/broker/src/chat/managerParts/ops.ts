@@ -44,6 +44,7 @@ import {
   type ChatHostOp,
   type ChatSetModeInput,
 } from '../wire.js'
+import { prepareBorrowedAccountBeforeSend } from './accountLeaseTurn.js'
 import { createChatLifecycleOps } from './chatLifecycleOps.js'
 import { handleMuteStallOp, handleRestartEngineOp } from './hostRuntimeDelivery.js'
 import { invalidateSummaryAndNotify } from './runtimeLifecycle.js'
@@ -210,6 +211,7 @@ export function createChatOpDispatcher(
           '该原地写入任务已降级为只读状态（写锁已移交或释放），禁止继续发送写指令；如需继续修改请恢复写权限或新建任务',
         )
       }
+      await prepareBorrowedAccountBeforeSend(ctx, body.chatId)
     }
     const res = await forwardSend(body)
     if (isRecord(body) && typeof body.chatId === 'string') {

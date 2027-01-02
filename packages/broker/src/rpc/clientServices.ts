@@ -5,6 +5,8 @@ import {
   type BrokerEvtBody, type BrokerFeature,
 } from '@starhive/protocol'
 
+import { createBrokerAccountService } from '../accounts/wireBroker.js'
+import type { AccountService } from '../accounts/service.js'
 import { createAgentConfigManager, type AgentConfigManager } from '../agentConfig/index.js'
 import { createTmuxAgentHostLauncher } from '../chat/launcher.js'
 import { listChatMetas } from '../chat/log.js'
@@ -66,6 +68,7 @@ export interface BrokerServices {
   missionRunner: MissionRunner | null
   missionService: MissionService | null
   sudo: BrokerSudoBundle | null
+  accountService: AccountService | null
 }
 
 export interface CreateBrokerServicesParams {
@@ -242,6 +245,23 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           logger,
         }))
   enginesRef = engines
+  const accountService: AccountService | null =
+    root === null
+      ? null
+      : createBrokerAccountService({
+          root,
+          home,
+          selfDeviceId: deviceId,
+          toolsEnv,
+          getAgentConfig: () => agentConfigRef,
+          ...(params.getWorkspaceAgentConfig !== undefined
+            ? { getWorkspaceAgentConfig: params.getWorkspaceAgentConfig }
+            : {}),
+          getEngines: () => enginesRef,
+          getSystemEngines: () => systemEngines,
+          ...(params.getMeshPeerPool !== undefined ? { getPeerPool: params.getMeshPeerPool } : {}),
+          logger,
+        })
   const agentConfig =
     root === null || engines === null
       ? null
@@ -250,6 +270,9 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           home,
           engines,
           ...(systemEngines !== null ? { system: systemEngines } : {}),
+          ...(accountService !== null
+            ? { resolveBorrowedAccount: input => accountService.resolveBorrowedRuntimePin(input) }
+            : {}),
           pinnedRevs: async () => {
             const metas = await listChatMetas(root)
             const revs = new Set<number>()
@@ -478,6 +501,9 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           ...(params.onLocalUsageRecord !== undefined
             ? { onUsage: record => { params.onLocalUsageRecord?.(record) } }
             : {}),
+          ...(accountService !== null
+            ? { ensureBorrowedTurnLease: input => accountService.ensureBorrowedTurnLease(input) }
+            : {}),
           logger,
           random,
         })
@@ -531,5 +557,5 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   const missionRunner = root !== null ? createBrokerMissionRunner(missionCommon) : null; missionRunnerRef = missionRunner
   if (deviceRuntime !== null && missionRunner !== null) deviceRuntime.setMissionWakeupHandler(async (id, sid, reason) => { await missionRunner.handleMissionWakeup(id, sid, reason) })
   const missionService = root !== null && missionRunner !== null ? createBrokerMissionService({ ...missionCommon, runner: missionRunner }) : null; missionServiceRef = missionService
-  return { tmux, git, updater, engines, systemEngines, engineLogin, authProbe, agentConfig, chat, subtaskIpc, scm, taskMonitor, deliveryAutopilot, codeReview, taskBridge, deviceRuntime, botManager, missionRunner, missionService, sudo }
+  return { tmux, git, updater, engines, systemEngines, engineLogin, authProbe, agentConfig, chat, subtaskIpc, scm, taskMonitor, deliveryAutopilot, codeReview, taskBridge, deviceRuntime, botManager, missionRunner, missionService, sudo, accountService }
 }

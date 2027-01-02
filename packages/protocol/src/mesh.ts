@@ -574,6 +574,33 @@ export const proxyIssueUpstreamAuthResponseSchema = z
   .strict()
 export type ProxyIssueUpstreamAuthResponse = z.infer<typeof proxyIssueUpstreamAuthResponseSchema>
 
+export {
+  ACCOUNT_LEND_ERROR_CODES,
+  ACCOUNT_REVOKE_REASONS,
+  SENSITIVE_PEER_RPC_OPS,
+  accountLendAgyResponseSchema,
+  accountLendBodySchema,
+  accountLendCodexResponseSchema,
+  accountLendCodexTokensSchema,
+  accountLendResponseSchema,
+  accountRevokeBodySchema,
+  accountRevokeReasonSchema,
+  accountRevokeResponseSchema,
+  accountStatusBodySchema,
+  accountStatusResponseSchema,
+  containsRefreshTokenField,
+  type AccountLendAgyResponse,
+  type AccountLendBody,
+  type AccountLendCodexResponse,
+  type AccountLendErrorCode,
+  type AccountLendResponse,
+  type AccountRevokeBody,
+  type AccountRevokeReason,
+  type AccountRevokeResponse,
+  type AccountStatusBody,
+  type AccountStatusResponse,
+} from './accountMesh.js'
+
 /** 辅助：把单设备本地项目列表转为带 deviceId 的 Project 数组。 */
 export function peerProjectsToProjects(
   deviceId: string,

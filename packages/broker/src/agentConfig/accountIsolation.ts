@@ -1,7 +1,11 @@
 import { chmod, copyFile, cp, lstat, readdir, readlink, stat, symlink, unlink } from 'node:fs/promises'
 import { join, resolve as resolvePath } from 'node:path'
 
-import type { EffectiveAgentConfig, SubscriptionAccountConfig } from '@starhive/protocol'
+import type {
+  EffectiveAgentConfig,
+  SubscriptionAccountConfig,
+  SubscriptionAccountEngine,
+} from '@starhive/protocol'
 
 import {
   AccountStoreError,
@@ -12,7 +16,22 @@ import {
   ensurePrivateDirNoFollow,
   resolveHostAccountCredentialLocation,
 } from '../accounts/store.js'
+import { redactAccountSecrets } from '../accounts/tokenCodec.js'
 import type { EngineRuntimePin, EngineRuntimeUnavailable } from '../chat/contracts.js'
+
+export interface BorrowedAccountRuntimePin {
+  accountId: string
+  agyGeminiDir?: string
+  codexAuthJsonPath?: string
+  accountLeaseExpiresAtMs: number
+  accountIsBorrowed: true
+}
+
+export type BorrowedAccountResolver = (input: {
+  engine: SubscriptionAccountEngine
+  accountId?: string
+  accounts?: readonly SubscriptionAccountConfig[]
+}) => Promise<BorrowedAccountRuntimePin | null>
 
 export interface ResolvedAgyAccountIsolation {
   accountId?: string
@@ -78,11 +97,12 @@ export async function resolveAgyAccountIsolation(input: {
   home: string | undefined
   config: EffectiveAgentConfig | null
   pin?: EngineRuntimePin
+  resolveBorrowedAccount?: BorrowedAccountResolver
 }): Promise<
   | { ok: true; value: ResolvedAgyAccountIsolation }
   | { ok: false; unavailable: EngineRuntimeUnavailable }
 > {
-  const { root, home, config, pin } = input
+  const { root, home, config, pin, resolveBorrowedAccount } = input
   if (pin?.agyGeminiDir !== undefined && pin.agyGeminiDir.trim().length > 0) {
     let validId: string | undefined
     if (pin.accountId !== undefined) {
@@ -123,6 +143,44 @@ export async function resolveAgyAccountIsolation(input: {
           unavailable: { reason: 'no-config', message: `Antigravity 账号 ${validId} 已停用` },
         }
       }
+      if (config !== null && account.hostDeviceId !== config.deviceId) {
+        if (resolveBorrowedAccount === undefined) {
+          return {
+            ok: false,
+            unavailable: { reason: 'no-config', message: `跨机租借服务未就绪，无法使用账号 ${validId}` },
+          }
+        }
+        try {
+          const borrowed = await resolveBorrowedAccount({
+            engine: 'agy',
+            accountId: validId,
+            ...(config.accounts !== undefined ? { accounts: config.accounts } : {}),
+          })
+          if (borrowed === null || borrowed.agyGeminiDir === undefined) {
+            return {
+              ok: false,
+              unavailable: { reason: 'no-config', message: `无法从宿主机借用 Antigravity 账号 ${validId}` },
+            }
+          }
+          return {
+            ok: true,
+            value: {
+              accountId: borrowed.accountId,
+              agyGeminiDir: borrowed.agyGeminiDir,
+              accountLeaseExpiresAtMs: borrowed.accountLeaseExpiresAtMs,
+              accountIsBorrowed: true,
+            },
+          }
+        } catch (error) {
+          return {
+            ok: false,
+            unavailable: {
+              reason: 'no-config',
+              message: redactAccountSecrets((error as Error).message),
+            },
+          }
+        }
+      }
       const loc = resolveHostAccountCredentialLocation(root, home, account)
       if (loc === null || loc.engine !== 'agy') {
         return {
@@ -156,6 +214,33 @@ export async function resolveAgyAccountIsolation(input: {
     if (loc === null || loc.engine !== 'agy') continue
     if (await hasAgyCredentialsInGeminiDir(loc.geminiDir)) {
       return { ok: true, value: { accountId: account.id, agyGeminiDir: loc.geminiDir } }
+    }
+  }
+  if (resolveBorrowedAccount !== undefined && (config?.accounts?.length ?? 0) > 0) {
+    try {
+      const borrowed = await resolveBorrowedAccount({
+        engine: 'agy',
+        ...(config?.accounts !== undefined ? { accounts: config.accounts } : {}),
+      })
+      if (borrowed !== null && borrowed.agyGeminiDir !== undefined) {
+        return {
+          ok: true,
+          value: {
+            accountId: borrowed.accountId,
+            agyGeminiDir: borrowed.agyGeminiDir,
+            accountLeaseExpiresAtMs: borrowed.accountLeaseExpiresAtMs,
+            accountIsBorrowed: true,
+          },
+        }
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        unavailable: {
+          reason: 'no-config',
+          message: redactAccountSecrets((error as Error).message),
+        },
+      }
     }
   }
   return { ok: true, value: {} }
@@ -263,11 +348,12 @@ export async function resolveCodexAccountIsolation(input: {
   revDir: string
   baseConfigDir: string
   pin?: EngineRuntimePin
+  resolveBorrowedAccount?: BorrowedAccountResolver
 }): Promise<
   | { ok: true; value: ResolvedCodexAccountIsolation }
   | { ok: false; unavailable: EngineRuntimeUnavailable }
 > {
-  const { root, home, config, revDir, baseConfigDir, pin } = input
+  const { root, home, config, revDir, baseConfigDir, pin, resolveBorrowedAccount } = input
   if (pin?.codexAuthJsonPath !== undefined && pin.codexAuthJsonPath.trim().length > 0) {
     if (pin.accountId === undefined) {
       return {
@@ -312,6 +398,50 @@ export async function resolveCodexAccountIsolation(input: {
         return {
           ok: false,
           unavailable: { reason: 'no-config', message: `Codex 账号 ${validId} 已停用` },
+        }
+      }
+      if (account.hostDeviceId !== config.deviceId) {
+        if (resolveBorrowedAccount === undefined) {
+          return {
+            ok: false,
+            unavailable: { reason: 'no-config', message: `跨机租借服务未就绪，无法使用账号 ${validId}` },
+          }
+        }
+        try {
+          const borrowed = await resolveBorrowedAccount({
+            engine: 'codex',
+            accountId: validId,
+            ...(config.accounts !== undefined ? { accounts: config.accounts } : {}),
+          })
+          if (borrowed === null || borrowed.codexAuthJsonPath === undefined) {
+            return {
+              ok: false,
+              unavailable: { reason: 'no-config', message: `无法从宿主机借用 Codex 账号 ${validId}` },
+            }
+          }
+          const codexHomeDir = await materializeCodexAccountHome({
+            revDir,
+            baseConfigDir,
+            accountId: borrowed.accountId,
+            authJsonPath: borrowed.codexAuthJsonPath,
+          })
+          return {
+            ok: true,
+            value: {
+              accountId: borrowed.accountId,
+              codexHomeDir,
+              accountLeaseExpiresAtMs: borrowed.accountLeaseExpiresAtMs,
+              accountIsBorrowed: true,
+            },
+          }
+        } catch (error) {
+          return {
+            ok: false,
+            unavailable: {
+              reason: 'no-config',
+              message: redactAccountSecrets((error as Error).message),
+            },
+          }
         }
       }
       const loc = resolveHostAccountCredentialLocation(root, home, account)
@@ -361,6 +491,39 @@ export async function resolveCodexAccountIsolation(input: {
         authJsonPath: loc.authJsonPath,
       })
       return { ok: true, value: { accountId: account.id, codexHomeDir } }
+    }
+  }
+  if (resolveBorrowedAccount !== undefined && (config.accounts?.length ?? 0) > 0) {
+    try {
+      const borrowed = await resolveBorrowedAccount({
+        engine: 'codex',
+        ...(config.accounts !== undefined ? { accounts: config.accounts } : {}),
+      })
+      if (borrowed !== null && borrowed.codexAuthJsonPath !== undefined) {
+        const codexHomeDir = await materializeCodexAccountHome({
+          revDir,
+          baseConfigDir,
+          accountId: borrowed.accountId,
+          authJsonPath: borrowed.codexAuthJsonPath,
+        })
+        return {
+          ok: true,
+          value: {
+            accountId: borrowed.accountId,
+            codexHomeDir,
+            accountLeaseExpiresAtMs: borrowed.accountLeaseExpiresAtMs,
+            accountIsBorrowed: true,
+          },
+        }
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        unavailable: {
+          reason: 'no-config',
+          message: redactAccountSecrets((error as Error).message),
+        },
+      }
     }
   }
   return { ok: true, value: {} }
