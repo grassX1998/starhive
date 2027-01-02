@@ -1,5 +1,7 @@
-import { realpathSync, statSync } from 'node:fs'
-import { dirname, isAbsolute, resolve } from 'node:path'
+import { lstatSync, realpathSync, statSync } from 'node:fs'
+import { basename, dirname, isAbsolute, resolve } from 'node:path'
+
+import { isInsideSensitiveRoot } from '../shared/sensitivePaths.js'
 
 const TRUSTED_SYSTEM_BIN_DIRS = [
   '/usr/local/sbin',
@@ -149,11 +151,127 @@ export function splitFlagToken(token: string): { flag: string; inlineValue?: str
   return { flag: token }
 }
 
-export function isShortFlagBundleAllowed(token: string, allowed: ReadonlySet<string>): boolean {
+export function hasDeniedShortFlag(token: string, denied?: ReadonlySet<string>): boolean {
   if (!token.startsWith('-') || token.startsWith('--') || token.length <= 2) return false
   for (let i = 1; i < token.length; i += 1) {
     const single = `-${token[i]!}`
-    if (GLOBAL_DENIED_REMOTE_FLAGS.has(single) || !allowed.has(single)) return false
+    if (GLOBAL_DENIED_REMOTE_FLAGS.has(single) || denied?.has(single) === true) return true
+  }
+  return false
+}
+
+export function isShortFlagBundleAllowed(
+  token: string,
+  allowed: ReadonlySet<string>,
+  denied?: ReadonlySet<string>,
+): boolean {
+  if (!token.startsWith('-') || token.startsWith('--') || token.length <= 2) return false
+  for (let i = 1; i < token.length; i += 1) {
+    const single = `-${token[i]!}`
+    if (
+      GLOBAL_DENIED_REMOTE_FLAGS.has(single) ||
+      denied?.has(single) === true ||
+      !allowed.has(single)
+    ) {
+      return false
+    }
   }
   return true
+}
+
+const MAX_ANCESTOR_WALK_DEPTH = 64
+
+function getErrnoCode(err: unknown): string | undefined {
+  if (typeof err === 'object' && err !== null && 'code' in err && typeof err.code === 'string') {
+    return err.code
+  }
+  return undefined
+}
+
+function hasHomePrefix(value: string): boolean {
+  return (
+    value === '~' ||
+    value.startsWith('~/') ||
+    value.startsWith('$HOME') ||
+    value.startsWith('${HOME}')
+  )
+}
+
+/**
+ * 严格 Fail-Closed 规范路径解析（用于白名单路径约束）：
+ * - 对存在路径返回 `realpathSync`；
+ * - 若目标尚不存在（`ENOENT`），逐级回溯至最近已存在祖先并拼接剩余段；
+ * - 任一步命中悬空符号链接、非 `ENOENT` 错误或超深路径时一律返回 `null`。
+ */
+export function resolveCanonicalPathStrictSync(target: string): string | null {
+  const normalized = resolve(target)
+  try {
+    return realpathSync(normalized)
+  } catch (err) {
+    if (getErrnoCode(err) !== 'ENOENT') return null
+  }
+
+  const trailing: string[] = []
+  let current = normalized
+  for (let depth = 0; depth < MAX_ANCESTOR_WALK_DEPTH; depth += 1) {
+    try {
+      lstatSync(current)
+      // realpathSync 报 ENOENT 而 lstatSync 成功，说明命中悬空符号链接或竞态，按 Fail-Closed 拒绝。
+      return null
+    } catch (err) {
+      const code = getErrnoCode(err)
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return null
+    }
+
+    const parent = dirname(current)
+    if (parent === current) return null
+    trailing.unshift(basename(current))
+    current = parent
+    try {
+      const ancestorReal = realpathSync(current)
+      return resolve(ancestorReal, ...trailing)
+    } catch (err) {
+      if (getErrnoCode(err) !== 'ENOENT') return null
+    }
+  }
+  return null
+}
+
+/** 校验目标路径（基于可选 `baseCwd`）的词法与规范 realpath 均落入允许前缀内，阻断符号链接与 `..` 逃逸。 */
+export function isPathAllowedByPrefixes(
+  targetPath: string,
+  allowedPathPrefixes: readonly string[],
+  baseCwd?: string,
+): boolean {
+  if (targetPath.length === 0 || hasHomePrefix(targetPath)) return false
+  const targetLexical = baseCwd !== undefined ? resolve(baseCwd, targetPath) : resolve(targetPath)
+  const targetReal = resolveCanonicalPathStrictSync(targetLexical)
+  if (targetReal === null) return false
+
+  for (const rawPrefix of allowedPathPrefixes) {
+    const trimmed = rawPrefix.trim()
+    if (trimmed.length === 0 || hasHomePrefix(trimmed)) continue
+    const lexicalPrefix = resolve(trimmed)
+    const realPrefix = resolveCanonicalPathStrictSync(lexicalPrefix)
+    if (realPrefix === null) continue
+    const lexicalOk =
+      isInsideSensitiveRoot(lexicalPrefix, targetLexical) ||
+      isInsideSensitiveRoot(realPrefix, targetLexical)
+    if (lexicalOk && isInsideSensitiveRoot(realPrefix, targetReal)) {
+      return true
+    }
+  }
+  return false
+}
+
+/** 探测路径是否存在（包含悬空符号链接）；非 `ENOENT`/`ENOTDIR` 错误按存在处理（Fail-Closed）。 */
+export function hasExistingPathTargetSync(candidatePath: string): boolean {
+  try {
+    lstatSync(candidatePath)
+    return true
+  } catch (err) {
+    const code = getErrnoCode(err)
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false
+    return true
+  }
 }
