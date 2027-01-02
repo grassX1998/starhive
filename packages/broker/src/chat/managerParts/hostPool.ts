@@ -57,6 +57,7 @@ import {
   rejectConnectWaiters,
   rejectPendingHostOps,
   resolveConnectWaiters,
+  schedulePendingHostOpTimeout,
 } from './runtimeLifecycle.js'
 import { observeChatActivityEvent, resetChatActivity } from './stallWatchdog.js'
 import type { CachedListSummary, ChatManagerOptions, ChatRuntime } from './types.js'
@@ -515,17 +516,18 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     const effectiveTimeoutMs = resolveHostOpTimeoutMs(op, opTimeoutMs, timeoutMs, options.hostOpTimeoutMs !== undefined)
     const deadlineMs = Date.now() + effectiveTimeoutMs
     return new Promise<unknown>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (runtime.pendingOps.delete(id)) {
+      const timer = schedulePendingHostOpTimeout({
+        pendingOps: runtime.pendingOps, id, effectiveTimeoutMs, deadlineMs,
+        onExpired: () => {
           sendHostMessage(runtime, { t: 'cancel_op', id })
           reject(new ChatOpError('TIMEOUT', `chat host op ${op} timed out`))
-        }
-      }, effectiveTimeoutMs)
-      timer.unref?.()
-      runtime.pendingOps.set(id, { resolve, reject, timer })
+        },
+      })
+      const pending = { resolve, reject, timer }
+      runtime.pendingOps.set(id, pending)
       if (!sendHostMessage(runtime, { t: 'op', id, op, body, deadlineMs })) {
         runtime.pendingOps.delete(id)
-        clearTimeout(timer)
+        clearTimeout(pending.timer)
         reject(new ChatOpError('SERVICE_UNAVAILABLE', '对话服务未连接'))
       }
     })

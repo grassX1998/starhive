@@ -8,7 +8,7 @@ import {
   type PatchChatMetaOptions,
 } from '../log.js'
 import { resetChatActivity } from './stallWatchdog.js'
-import type { CachedListSummary, ChatManagerOpsContext, ChatRuntime } from './types.js'
+import type { CachedListSummary, ChatManagerOpsContext, ChatRuntime, PendingHostOp } from './types.js'
 
 /** `listSummaryCache` 默认最大条目上限（LRU 淘汰），防止大量历史对话常驻内存。 */
 export const DEFAULT_LIST_SUMMARY_CACHE_MAX = 512
@@ -130,6 +130,46 @@ export function resolveConnectWaiters(runtime: ChatRuntime): void {
     clearTimeout(waiter.timer)
     waiter.resolve()
   }
+}
+
+export interface SchedulePendingHostOpTimeoutOptions {
+  pendingOps: Map<string, PendingHostOp>
+  id: string
+  effectiveTimeoutMs: number
+  deadlineMs: number
+  onExpired: () => void
+  now?: () => number
+}
+
+/**
+ * 对齐单调定时器（libuv `setTimeout`）与墙钟 `deadlineMs`：
+ * 当定时器早于 `deadlineMs` 触发时按剩余毫秒重挂（受 `maxSkewGraceMs` 封顶以防时钟大幅回拨卡死），
+ * 确保 Broker 宣告 TIMEOUT 前满足 `now() >= deadlineMs`，并同步刷新 `pending.timer`。
+ */
+export function schedulePendingHostOpTimeout(
+  options: SchedulePendingHostOpTimeoutOptions,
+): NodeJS.Timeout {
+  const { pendingOps, id, effectiveTimeoutMs, deadlineMs, onExpired } = options
+  const now = options.now ?? Date.now
+  const maxSkewGraceMs = Math.min(Math.max(0, effectiveTimeoutMs), 1_000)
+
+  const onTimeout = (): void => {
+    const pending = pendingOps.get(id)
+    if (pending === undefined) return
+    const remainingMs = deadlineMs - now()
+    if (remainingMs > 0 && remainingMs <= maxSkewGraceMs) {
+      const retry = setTimeout(onTimeout, remainingMs)
+      retry.unref?.()
+      pending.timer = retry
+      return
+    }
+    pendingOps.delete(id)
+    onExpired()
+  }
+
+  const timer = setTimeout(onTimeout, effectiveTimeoutMs)
+  timer.unref?.()
+  return timer
 }
 
 export function rejectPendingHostOps(runtime: ChatRuntime, error: Error): void {
