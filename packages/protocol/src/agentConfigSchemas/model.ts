@@ -19,8 +19,10 @@ import {
   skillEnvMapSchema,
 } from './common.js'
 import { skillRepoSourceSchema, skillSourceRefSchema } from './skillSourceModel.js'
+import { subscriptionAccountsSchema } from './accounts.js'
 
 export * from './common.js'
+export * from './accounts.js'
 export * from './skillSourceModel.js'
 
 /**
@@ -339,6 +341,7 @@ const agentConfigObjectSchema = z
     engines: enginesConfigSchema,
     engineUpdate: engineUpdateConfigSchema.optional(),
     providers: z.array(providerConfigSchema).max(32).optional(),
+    accounts: subscriptionAccountsSchema.optional(),
     hostAgent: hostAgentConfigSchema.optional(),
     instructions: instructionsSchema,
     skills: z.array(skillSchema),

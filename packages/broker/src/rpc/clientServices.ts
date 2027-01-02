@@ -282,6 +282,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
 
   const engineLogin = createEngineLoginManager({
     home,
+    ...(root !== null ? { root } : {}),
     toolsEnv,
     engines,
     systemEngines,

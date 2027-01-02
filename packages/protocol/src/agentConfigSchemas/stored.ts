@@ -10,7 +10,7 @@ import {
 } from './model.js'
 
 const MAX_STRIP_PASSES = 32
-const ID_ARRAY_ROOTS = new Set(['providers', 'skills', 'mcp', 'skillSources'])
+const ID_ARRAY_ROOTS = new Set(['providers', 'accounts', 'skills', 'mcp', 'skillSources'])
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const RETIRED_ENGINE_KEYS = ['opencode', 'omo'] as const
 const LEGACY_MODEL_ENTRY_KEYS = ['efforts', 'thinking', 'protocols', 'variants'] as const

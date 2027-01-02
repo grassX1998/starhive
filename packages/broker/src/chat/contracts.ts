@@ -91,6 +91,16 @@ export interface EngineRuntime {
   providerProxyUrl?: string
   /** 从用户登录 shell 探测到的低优先级回退代理变量（不覆盖显式环境变量）。 */
   fallbackProxyEnv?: Record<string, string>
+  /** 本会话绑定的订阅账号 ID（仅 agy / codex 订阅模式启用账号隔离时填充）。 */
+  accountId?: string
+  /** 借用账号租约过期时间戳（epoch ms；宿主机本机账号省略）。 */
+  accountLeaseExpiresAtMs?: number
+  /** 本会话使用的账号是否为跨机借用态。 */
+  accountIsBorrowed?: boolean
+  /** agy 隔离凭据与实验状态目录（注入 `--gemini-dir` 与 `ANTIGRAVITY_GEMINI_DIR`）。 */
+  agyGeminiDir?: string
+  /** codex 按 `(configRev, accountId)` 物化的独立 `CODEX_HOME` 目录。 */
+  codexHomeDir?: string
 }
 
 /** ACP `session/new.mcpServers` 条目（stdio / http；SSE 不下发）。 */
@@ -112,6 +122,16 @@ export type AcpMcpServer =
 export interface EngineRuntimePin {
   /** 对话 `meta.configRev`；0/缺省表示尚未绑定，取当前配置。 */
   configRev?: number
+  /** 可选：指定本次会话绑定的订阅账号 ID（agy / codex 订阅模式隔离）。 */
+  accountId?: string
+  /** 可选：显式覆盖 agy 隔离 `.gemini` 目录（供跨机借用租约注入）。 */
+  agyGeminiDir?: string
+  /** 可选：显式覆盖 codex 账号 `auth.json` 路径（供跨机借用租约注入）。 */
+  codexAuthJsonPath?: string
+  /** 可选：借用账号租约过期时间戳（epoch ms）。 */
+  accountLeaseExpiresAtMs?: number
+  /** 可选：标记当前账号是否为跨机借用态。 */
+  accountIsBorrowed?: boolean
 }
 
 export type EngineRuntimeUnavailable =

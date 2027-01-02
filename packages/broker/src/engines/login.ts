@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, rm } from 'node:fs/promises'
-import { delimiter } from 'node:path'
 
 import {
   getAgentPlugin,
@@ -12,8 +11,8 @@ import {
   type EngineStatusMap,
 } from '@starhive/protocol'
 
+import { probeManagedAccountAuth } from '../accounts/store.js'
 import { silentLogger, type Logger } from '../log.js'
-import { AGY_FORCE_FILE_STORAGE_ENV } from '../shared/agyAuth.js'
 import { probeAllLocalEngineAuth, probeLocalEngineAuth } from './auth.js'
 import type { EngineManager } from './installer.js'
 import {
@@ -36,14 +35,22 @@ import {
   stripAnsi,
 } from './login/parsers.js'
 import {
+  agyGeminiCredMtimeMs,
+  applyAccountLoginOverrides,
+  buildEngineLoginEnv,
   needsDeviceCodeBeforeReady,
+  persistManagedAccountMeta,
+  resolveAccountLoginTarget,
   resolveLoginSpec,
   shouldAutoSendEnter,
+  type AccountLoginTarget,
+  type EngineLoginStartOptions,
   type ResolvedLoginSpec,
 } from './login/specs.js'
 import type { SystemEngineProbe } from './system.js'
 
 export type { LoginPtyProcess, LoginPtySpawner, LoopbackForwarder } from './login/browserShim.js'
+export type { AccountLoginTarget, EngineLoginStartOptions } from './login/specs.js'
 export {
   extractDeviceCode,
   extractHttpsUrls,
@@ -54,6 +61,8 @@ export {
 
 export interface EngineLoginManagerOptions {
   home: string
+  /** Broker 根目录；用于按 accountId 隔离写入 `<root>/state/accounts/<id>/`。 */
+  root?: string
   toolsEnv?: NodeJS.ProcessEnv
   engines?: EngineManager | null
   systemEngines?: SystemEngineProbe | null
@@ -64,8 +73,8 @@ export interface EngineLoginManagerOptions {
   spawnPty?: LoginPtySpawner
   /** 测试可注入 loopback 回调转发。 */
   forwardLoopback?: LoopbackForwarder
-  /** 测试可注入本机登录态探测。 */
-  probeAuth?: (engine: EngineName) => Promise<EngineAuthStatus>
+  /** 测试可注入本机/托管账号登录态探测。 */
+  probeAuth?: (engine: EngineName, target?: AccountLoginTarget) => Promise<EngineAuthStatus>
   /** 测试可注入全引擎登录态探测。 */
   probeAllAuth?: () => Promise<Record<EngineName, EngineAuthStatus>>
   /** 测试可注入启动后自动按键延迟（默认 120ms）。 */
@@ -82,7 +91,11 @@ export interface EngineLoginPollResult {
 }
 
 export interface EngineLoginManager {
-  start(engine: EngineName, method?: EngineLoginMethod): Promise<EngineLoginSessionSnapshot>
+  start(
+    engine: EngineName,
+    method?: EngineLoginMethod,
+    startOptions?: EngineLoginStartOptions,
+  ): Promise<EngineLoginSessionSnapshot>
   poll(sessionId: string): Promise<EngineLoginPollResult>
   submit(sessionId: string, input: string): Promise<EngineLoginSessionSnapshot>
   cancel(sessionId: string): Promise<void>
@@ -107,7 +120,9 @@ const FINISHED_SESSION_RETENTION_MS = 5 * 60 * 1000
 
 interface ActiveLoginSession {
   sessionId: string
+  sessionKey: string
   engine: EngineName
+  accountTarget?: AccountLoginTarget
   spec: ResolvedLoginSpec
   status: EngineLoginSessionStatus
   authUrl?: string
@@ -142,14 +157,25 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
   const spawnPty = options.spawnPty ?? defaultSpawnPty
   const forwardLoopback = options.forwardLoopback ?? defaultForwardLoopback
   const sessions = new Map<string, ActiveLoginSession>()
-  const sessionByEngine = new Map<EngineName, string>()
-  const startGenByEngine = new Map<EngineName, number>()
+  const sessionByKey = new Map<string, string>()
+  const startGenByKey = new Map<string, number>()
   let stopEpoch = 0
 
-  const probeSingle = (engine: EngineName): Promise<EngineAuthStatus> =>
-    options.probeAuth !== undefined
-      ? options.probeAuth(engine)
-      : probeLocalEngineAuth(options.home, engine, options.toolsEnv)
+  const probeSingle = async (
+    engine: EngineName,
+    target?: AccountLoginTarget,
+  ): Promise<EngineAuthStatus> => {
+    if (options.probeAuth !== undefined) return options.probeAuth(engine, target)
+    if (target !== undefined && options.root !== undefined) {
+      return (await probeManagedAccountAuth(options.root, target.accountId, target.engine)).auth
+    }
+    return probeLocalEngineAuth(options.home, engine, options.toolsEnv)
+  }
+
+  const agyMtimeFor = (target?: AccountLoginTarget): Promise<number> =>
+    target?.agyGeminiDir !== undefined
+      ? agyGeminiCredMtimeMs(target.agyGeminiDir)
+      : agyCredMtimeMs(options.home)
 
   const probeAll = (): Promise<Record<EngineName, EngineAuthStatus>> =>
     options.probeAllAuth !== undefined
@@ -196,8 +222,8 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
       s.urlFile = null
       void rm(dir, { recursive: true, force: true }).catch(() => undefined)
     }
-    if (sessionByEngine.get(s.engine) === s.sessionId) {
-      sessionByEngine.delete(s.engine)
+    if (sessionByKey.get(s.sessionKey) === s.sessionId) {
+      sessionByKey.delete(s.sessionKey)
     }
   }
 
@@ -311,24 +337,28 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
     void readShimUrl(s)
   }
 
+  const completeLoginSession = async (
+    s: ActiveLoginSession,
+    auth: EngineAuthStatus,
+  ): Promise<void> => {
+    await persistManagedAccountMeta(options.root, s.accountTarget).catch(error => {
+      logger.warn(`failed to persist account meta: ${String(error)}`)
+    })
+    await refreshAllEnginesAuth()
+    finishSession(s, 'succeeded', { auth, message: `${getAgentPlugin(s.engine).label} 登录成功` })
+  }
+
   const checkAuthCompletion = async (s: ActiveLoginSession): Promise<boolean> => {
     if (s.disposed) return s.status === 'succeeded'
     if (s.status !== 'awaiting_browser' && s.status !== 'submitting') return false
-
-    const auth = await probeSingle(s.engine)
+    const auth = await probeSingle(s.engine, s.accountTarget)
     if (!auth.loggedIn) return false
-
     if (s.engine === 'agy') {
-      if (s.hadAuthBefore && (await agyCredMtimeMs(options.home)) <= s.agyMtimeBefore) return false
+      if (s.hadAuthBefore && (await agyMtimeFor(s.accountTarget)) <= s.agyMtimeBefore) return false
     } else if (s.hadAuthBefore) {
       return false
     }
-
-    await refreshAllEnginesAuth()
-    finishSession(s, 'succeeded', {
-      auth,
-      message: `${getAgentPlugin(s.engine).label} 登录成功`,
-    })
+    await completeLoginSession(s, auth)
     return true
   }
 
@@ -345,50 +375,54 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
     browserBin: string,
     engine: EngineName,
   ): Promise<Record<string, string>> => {
-    const proxyEnv: Record<string, string> =
+    const proxyEnv =
       (await options.systemEngines?.proxyEnv().catch(() => ({}) as Record<string, string>)) ?? {}
-    const base: Record<string, string> = {}
-    for (const [k, v] of Object.entries({ ...process.env, ...options.toolsEnv, ...proxyEnv })) {
-      if (typeof v === 'string') base[k] = v
-    }
-    const pathSep = platform === 'win32' ? ';' : delimiter
-    const pathParts = [shimDir]
-    const managedBin = options.engines?.managedBinDir()
-    if (managedBin !== undefined) pathParts.push(managedBin)
+    const managedBinDir = options.engines?.managedBinDir()
     const systemExtraDirs = options.systemEngines?.current(engine).extraPathDirs
-    if (systemExtraDirs !== undefined && systemExtraDirs.length > 0) pathParts.push(...systemExtraDirs)
-    const toolsPath = options.toolsEnv?.PATH ?? options.toolsEnv?.Path
-    const existingPath =
-      platform === 'win32'
-        ? (toolsPath ?? base.PATH ?? base.Path)
-        : (base.PATH ?? base.Path)
-    if (existingPath) pathParts.push(existingPath)
-    base.PATH = pathParts.join(pathSep)
-    if (platform === 'win32' && 'Path' in base) {
-      delete base.Path
+    return buildEngineLoginEnv({
+      home: options.home,
+      platform,
+      shimDir,
+      browserBin,
+      engine,
+      ...(options.toolsEnv !== undefined ? { toolsEnv: options.toolsEnv } : {}),
+      proxyEnv,
+      ...(managedBinDir !== undefined ? { managedBinDir } : {}),
+      ...(systemExtraDirs !== undefined ? { systemExtraDirs } : {}),
+    })
+  }
+
+  const assertStartStillActive = (key: string, myStopEpoch: number, myStartGen: number): void => {
+    if (stopEpoch !== myStopEpoch || startGenByKey.get(key) !== myStartGen) {
+      throw new EngineLoginError(
+        'CONFLICT',
+        stopEpoch !== myStopEpoch ? '登录服务已停止' : '已启动新的登录会话，当前请求已取消',
+      )
     }
-    base.HOME = options.home
-    if (platform === 'win32') {
-      base.USERPROFILE = options.home
-    }
-    base.BROWSER = browserBin
-    base.TERM = 'xterm-256color'
-    // Antigravity 通过网页登录时强制写入文件凭据（~/.gemini/antigravity-cli/antigravity-oauth-token），
-    // 避免 macOS LaunchDaemon / Windows 凭据库导致登录超时或 agy acp 无法读取凭据。
-    if (engine === 'agy' && base[AGY_FORCE_FILE_STORAGE_ENV] === undefined) {
-      base[AGY_FORCE_FILE_STORAGE_ENV] = '1'
-    }
-    return base
   }
 
   return {
-    async start(engine: EngineName, method?: EngineLoginMethod): Promise<EngineLoginSessionSnapshot> {
+    async start(
+      engine: EngineName,
+      method?: EngineLoginMethod,
+      startOptions?: EngineLoginStartOptions,
+    ): Promise<EngineLoginSessionSnapshot> {
+      const requestedAccountId = startOptions?.accountId
+      const sessionKey = requestedAccountId !== undefined ? `${engine}:${requestedAccountId}` : engine
       const myStopEpoch = stopEpoch
-      const myStartGen = (startGenByEngine.get(engine) ?? 0) + 1
-      startGenByEngine.set(engine, myStartGen)
+      const myStartGen = (startGenByKey.get(sessionKey) ?? 0) + 1
+      startGenByKey.set(sessionKey, myStartGen)
+
+      let accountTarget: AccountLoginTarget | undefined
+      if (requestedAccountId !== undefined) {
+        const targetRes = await resolveAccountLoginTarget(options.root, engine, requestedAccountId)
+        if (!targetRes.ok) throw new EngineLoginError(targetRes.code, targetRes.message)
+        accountTarget = targetRes.target
+        assertStartStillActive(sessionKey, myStopEpoch, myStartGen)
+      }
 
       const cancelExisting = (): void => {
-        const existingId = sessionByEngine.get(engine)
+        const existingId = sessionByKey.get(sessionKey)
         if (existingId === undefined) return
         const existing = sessions.get(existingId)
         if (existing !== undefined && !existing.disposed) {
@@ -398,14 +432,9 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
       cancelExisting()
 
       const spec = resolveLoginSpec(engine, method)
-      const beforeAuth = await probeSingle(engine).catch((): EngineAuthStatus => ({ loggedIn: false }))
-      const agyMtimeBefore = engine === 'agy' ? await agyCredMtimeMs(options.home) : 0
-      if (stopEpoch !== myStopEpoch || startGenByEngine.get(engine) !== myStartGen) {
-        throw new EngineLoginError(
-          'CONFLICT',
-          stopEpoch !== myStopEpoch ? '登录服务已停止' : '已启动新的登录会话，当前请求已取消',
-        )
-      }
+      const beforeAuth = await probeSingle(engine, accountTarget).catch((): EngineAuthStatus => ({ loggedIn: false }))
+      const agyMtimeBefore = engine === 'agy' ? await agyMtimeFor(accountTarget) : 0
+      assertStartStillActive(sessionKey, myStopEpoch, myStartGen)
 
       let createdShimDir: string | null = null
       let urlFile: string
@@ -416,12 +445,7 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
         urlFile = shim.urlFile
         env = await buildLoginEnv(createdShimDir, shim.browserBin, engine)
         await mkdir(options.home, { recursive: true }).catch(() => undefined)
-        if (stopEpoch !== myStopEpoch || startGenByEngine.get(engine) !== myStartGen) {
-          throw new EngineLoginError(
-            'CONFLICT',
-            stopEpoch !== myStopEpoch ? '登录服务已停止' : '已启动新的登录会话，当前请求已取消',
-          )
-        }
+        assertStartStillActive(sessionKey, myStopEpoch, myStartGen)
       } catch (error) {
         if (createdShimDir !== null) {
           await rm(createdShimDir, { recursive: true, force: true }).catch(() => undefined)
@@ -430,12 +454,15 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
       }
       const shimDir = createdShimDir
       const bin = resolveEngineBinary(engine)
+      const launchArgs = applyAccountLoginOverrides(spec.args, accountTarget, env)
       const now = Date.now()
       const sessionId = randomUUID()
 
       const session: ActiveLoginSession = {
         sessionId,
+        sessionKey,
         engine,
+        ...(accountTarget !== undefined ? { accountTarget } : {}),
         spec,
         status: 'starting',
         message: spec.initialMessage,
@@ -455,7 +482,7 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
       }
 
       try {
-        session.ptyProcess = spawnPty(bin, [...spec.args], {
+        session.ptyProcess = spawnPty(bin, launchArgs, {
           name: 'xterm-256color',
           cols: 240,
           rows: 40,
@@ -473,7 +500,7 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
 
       cancelExisting()
       sessions.set(sessionId, session)
-      sessionByEngine.set(engine, sessionId)
+      sessionByKey.set(sessionKey, sessionId)
 
       session.ptyProcess.onData(chunk => {
         processPtyOutput(session, chunk)
@@ -483,38 +510,22 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
         if (session.disposed) return
         void (async () => {
           await readShimUrl(session)
-          const auth = await probeSingle(session.engine).catch((): EngineAuthStatus => ({
-            loggedIn: false,
-          }))
+          const auth = await probeSingle(session.engine, session.accountTarget).catch((): EngineAuthStatus => ({ loggedIn: false }))
           if (exitCode === 0 && auth.loggedIn) {
-            await refreshAllEnginesAuth()
-            finishSession(session, 'succeeded', {
-              auth,
-              message: `${getAgentPlugin(session.engine).label} 登录成功`,
-            })
+            await completeLoginSession(session, auth)
             return
           }
           if (exitCode === 0) {
             await new Promise(resolve => setTimeout(resolve, 250))
-            const retryAuth = await probeSingle(session.engine).catch((): EngineAuthStatus => ({
-              loggedIn: false,
-            }))
+            const retryAuth = await probeSingle(session.engine, session.accountTarget).catch((): EngineAuthStatus => ({ loggedIn: false }))
             if (retryAuth.loggedIn) {
-              await refreshAllEnginesAuth()
-              finishSession(session, 'succeeded', {
-                auth: retryAuth,
-                message: `${getAgentPlugin(session.engine).label} 登录成功`,
-              })
+              await completeLoginSession(session, retryAuth)
               return
             }
-            finishSession(session, 'failed', {
-              error: '登录进程已退出，但未检测到本地登录凭据，请重试',
-            })
+            finishSession(session, 'failed', { error: '登录进程已退出，但未检测到本地登录凭据，请重试' })
             return
           }
-          finishSession(session, 'failed', {
-            error: sanitizeTerminalError(session.rawBuffer),
-          })
+          finishSession(session, 'failed', { error: sanitizeTerminalError(session.rawBuffer) })
         })()
       })
 
@@ -620,7 +631,7 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
 
     stopAll(): void {
       stopEpoch += 1
-      startGenByEngine.clear()
+      startGenByKey.clear()
       for (const session of sessions.values()) {
         if (session.cleanupTimer !== null) {
           clearTimeout(session.cleanupTimer)
@@ -633,7 +644,7 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
         }
       }
       sessions.clear()
-      sessionByEngine.clear()
+      sessionByKey.clear()
     },
   }
 }
