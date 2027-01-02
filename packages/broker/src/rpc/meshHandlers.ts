@@ -5,6 +5,7 @@ import {
   type NodeWebConfig,
 } from '@starhive/protocol'
 
+import type { AccountService } from '../accounts/service.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
@@ -38,6 +39,7 @@ export interface MeshRpcContext {
   isProjectAllowed?: (projectPath: string) => boolean
   updater?: Updater | null
   sudoService?: SudoService | null
+  accountService?: AccountService | null
   brokerRoot?: string | null
   selfDeviceId?: string
   homeDir?: string
@@ -69,6 +71,9 @@ const PEER_EXTENDED_MESH_OPS = new Set<string>([
   'sudo.audit',
   'telemetry.pullClusters',
   'proxy.issueUpstreamAuth',
+  'account.lend',
+  'account.status',
+  'account.revoke',
 ])
 
 /** 判断请求 op 是否属于 mesh.v1 RPC 族（含或不含 Peer 专属控制 op）。 */
@@ -230,6 +235,21 @@ export async function dispatchMeshRequest(
         selfDeviceId,
       })
     }
+    case 'account.lend': {
+      assertMemberCaller(ctx, '跨机借用订阅账号短期凭据')
+      const svc = requireAccountService(ctx)
+      return svc.handlePeerLend(ctx.peerDeviceId ?? '', frame.body)
+    }
+    case 'account.status': {
+      assertMemberCaller(ctx, '查询订阅账号运行态')
+      const svc = requireAccountService(ctx)
+      return svc.handlePeerStatus(ctx.peerDeviceId ?? '', frame.body)
+    }
+    case 'account.revoke': {
+      assertMemberCaller(ctx, '撤回本地账号租约')
+      const svc = requireAccountService(ctx)
+      return svc.handlePeerRevoke(ctx.peerDeviceId ?? '', frame.body)
+    }
     default:
       throw new BrokerRequestError('BAD_REQUEST', `unsupported mesh op: ${frame.op}`)
   }
@@ -287,6 +307,17 @@ function requireSudoService(ctx: MeshRpcContext): SudoService {
   const svc = ctx.sudoService
   if (svc === null || svc === undefined) {
     throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'sudo capability unavailable on this node')
+  }
+  return svc
+}
+
+function requireAccountService(ctx: MeshRpcContext): AccountService {
+  const svc = ctx.accountService
+  if (svc === null || svc === undefined) {
+    throw new BrokerRequestError(
+      'UNSUPPORTED_BY_DEVICE',
+      'subscription account lending service unavailable on this node',
+    )
   }
   return svc
 }

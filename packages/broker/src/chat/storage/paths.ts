@@ -120,6 +120,8 @@ export interface ChatMeta {
   engineVersion?: string
   authMode?: 'provider' | 'subscription'
   providerId?: string
+  /** 订阅模式绑定的账号 ID（用于会话粘性与 agy 租约重建后保持同账号）。 */
+  accountId?: string
   baseSeq: number
   hostInstances: ChatHostInstanceRecord[]
   pendingNativeConfirms: string[]

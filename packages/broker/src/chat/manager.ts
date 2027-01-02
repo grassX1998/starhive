@@ -216,6 +216,9 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     emit: hostPool.emit,
     handleLiveEvent: hostPool.handleLiveEvent,
     restartHostEngine: hostPool.restartHostEngine,
+    ...(options.ensureBorrowedTurnLease !== undefined
+      ? { ensureBorrowedTurnLease: options.ensureBorrowedTurnLease }
+      : {}),
   })
   cancelInFlightTasks = cancelAllInFlightTasks
 

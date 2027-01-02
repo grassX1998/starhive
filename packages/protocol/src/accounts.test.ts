@@ -1,14 +1,21 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  ACCOUNT_LEND_ERROR_CODES,
+  ERROR_CODES,
+  SENSITIVE_PEER_RPC_OPS,
   SUBSCRIPTION_ACCOUNT_ENGINES,
+  accountLendResponseSchema,
   accountQuotaSnapshotSchema,
   accountRuntimeSnapshotMapSchema,
   accountRuntimeSnapshotSchema,
   agentConfigSchema,
   effectiveAgentConfigSchema,
   isAccountSharedWithDevice,
+  isUiOp,
   mergePreservedAgentConfigUnknownFields,
+  parseBrokerFrame,
+  parseBrokerResponse,
   parseStoredAgentConfig,
   quotaWindowSchema,
   resolveAgentConfig,
@@ -162,5 +169,86 @@ describe('accountRuntime schemas', () => {
     expect(
       quotaWindowSchema.safeParse({ ...window, usedPercent: 101 }).success,
     ).toBe(false)
+  })
+})
+
+describe('account mesh Peer RPC schemas (AC-4)', () => {
+  it('注册 account.lend / account.status / account.revoke 与精确错误码且不暴露到 /ws/ui', () => {
+    for (const code of ACCOUNT_LEND_ERROR_CODES) {
+      expect(ERROR_CODES).toContain(code)
+    }
+    expect(SENSITIVE_PEER_RPC_OPS.has('account.lend')).toBe(true)
+    expect(isUiOp('account.lend')).toBe(false)
+    expect(isUiOp('account.status')).toBe(false)
+    expect(isUiOp('account.revoke')).toBe(false)
+
+    const lendReq = parseBrokerFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'req-1',
+        op: 'account.lend',
+        body: { accountId: 'acc_a1b2c3d4e5f6', engine: 'agy', minValidMs: 60_000 },
+      }),
+    )
+    expect(lendReq.ok).toBe(true)
+
+    const statusReq = parseBrokerFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'req-2',
+        op: 'account.status',
+        body: { accountId: 'acc_a1b2c3d4e5f6', forceQuotaRefresh: true },
+      }),
+    )
+    expect(statusReq.ok).toBe(true)
+
+    const revokeReq = parseBrokerFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'req-3',
+        op: 'account.revoke',
+        body: { accountId: 'acc_a1b2c3d4e5f6', reason: 'unshared' },
+      }),
+    )
+    expect(revokeReq.ok).toBe(true)
+  })
+
+  it('account.lend 响应严格禁止任何层级的 refresh_token 字段', () => {
+    const validAgy = parseBrokerResponse(
+      'account.lend',
+      JSON.stringify({
+        t: 'res',
+        id: '1',
+        ok: true,
+        body: {
+          engine: 'agy',
+          tokenPayloadJson: JSON.stringify({ token: { access_token: 'ya29.ok', expiry: '2027-01-02T12:00:00Z' } }),
+          expiresAtMs: 1_800_000_000_000,
+          waitedMs: 0,
+        },
+      }),
+    )
+    expect(validAgy.ok).toBe(true)
+
+    const leakyAgy = accountLendResponseSchema.safeParse({
+      engine: 'agy',
+      tokenPayloadJson: JSON.stringify({
+        token: { access_token: 'ya29.ok', refresh_token: '1//leaked' },
+      }),
+      expiresAtMs: 1_800_000_000_000,
+      waitedMs: 0,
+    })
+    expect(leakyAgy.success).toBe(false)
+
+    const leakyCodex = accountLendResponseSchema.safeParse({
+      engine: 'codex',
+      tokens: {
+        access_token: 'eyJ.ok.sig',
+        refresh_token: 'rt_leaked',
+      },
+      expiresAtMs: 1_800_000_000_000,
+      waitedMs: 0,
+    })
+    expect(leakyCodex.success).toBe(false)
   })
 })

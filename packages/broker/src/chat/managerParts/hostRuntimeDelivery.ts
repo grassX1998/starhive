@@ -23,6 +23,7 @@ import {
 } from '../log.js'
 import type { ChatHostPlannedExitReason } from '../storage/paths.js'
 import type { BrokerToHostMessage, ChatHostOp } from '../wire.js'
+import { buildChatRuntimePin } from './accountLeaseTurn.js'
 import { invalidateSummaryAndNotify } from './runtimeLifecycle.js'
 import { enrichRuntimeWithSubtaskIpc } from './subtasks.js'
 import { hydrateChatActivityFromState, resetChatActivity } from './stallWatchdog.js'
@@ -43,10 +44,7 @@ export async function resolveRuntimeForChat(
   meta: ChatMeta,
 ): Promise<ChatRuntime['runtime']> {
   try {
-    const result = await deps.options.runtimeProvider.resolve(
-      meta.engine,
-      meta.configRev > 0 ? { configRev: meta.configRev } : undefined,
-    )
+    const result = await deps.options.runtimeProvider.resolve(meta.engine, buildChatRuntimePin(meta))
     if ('unavailable' in result) return { unavailable: result.unavailable }
     return enrichRuntimeWithSubtaskIpc(result, meta, deps.options.subtaskRuntimeFor)
   } catch (error) {
@@ -64,17 +62,18 @@ async function bindRuntimeMeta(
   const needsFallbackRebind =
     meta.configRev > 0 && result.configRev > 0 && meta.configRev !== result.configRev
   const needsAuth = meta.authMode === undefined && result.authMode !== undefined
-  if (!needsInitialBind && !needsFallbackRebind && !needsAuth) return
+  const needsAccount = meta.accountId === undefined && result.accountId !== undefined
+  if (!needsInitialBind && !needsFallbackRebind && !needsAuth && !needsAccount) return
   const patch: Partial<Omit<ChatMeta, 'chatId' | 'engine'>> = {}
   const unset: (keyof ChatMeta)[] = []
   if (needsInitialBind) {
-    meta.configRev = result.configRev
-    meta.engineVersion = result.version
-    patch.configRev = result.configRev
-    patch.engineVersion = result.version
+    meta.configRev = result.configRev; meta.engineVersion = result.version
+    patch.configRev = result.configRev; patch.engineVersion = result.version
   } else if (needsFallbackRebind) {
-    meta.configRev = result.configRev
-    patch.configRev = result.configRev
+    meta.configRev = result.configRev; patch.configRev = result.configRev
+  }
+  if (needsAccount && result.accountId !== undefined) {
+    meta.accountId = result.accountId; patch.accountId = result.accountId
   }
   if (result.authMode !== undefined) {
     meta.authMode = result.authMode

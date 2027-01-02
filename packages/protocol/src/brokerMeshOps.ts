@@ -1,4 +1,12 @@
 import {
+  accountLendBodySchema,
+  accountLendResponseSchema,
+  accountRevokeBodySchema,
+  accountRevokeResponseSchema,
+  accountStatusBodySchema,
+  accountStatusResponseSchema,
+} from './accountMesh.js'
+import {
   agentConfigFetchSkillBlobBodySchema,
   agentConfigFetchSkillSourceBodySchema,
   agentConfigFetchSkillSourceResponseSchema,
@@ -194,5 +202,23 @@ export const brokerMeshOps = {
     direction: 'gateway->broker',
     body: proxyIssueUpstreamAuthBodySchema,
     response: proxyIssueUpstreamAuthResponseSchema,
+  },
+  'account.lend': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: accountLendBodySchema,
+    response: accountLendResponseSchema,
+  },
+  'account.status': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: accountStatusBodySchema,
+    response: accountStatusResponseSchema,
+  },
+  'account.revoke': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: accountRevokeBodySchema,
+    response: accountRevokeResponseSchema,
   },
 } as const

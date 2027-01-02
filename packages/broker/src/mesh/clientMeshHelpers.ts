@@ -97,6 +97,7 @@ export function createBrokerZeroHubServices(input: {
   agentConfig: AgentConfigManager | null
   getPeerPool?: () => MtlsPeerPool | null
   onAgentConfigApplied?: () => void
+  onAccountsConfigChanged?: () => void
   updater: Updater | null
   getSelfSummary: () => DeviceSummary
   getPeerTransport: () => PeerAutoUpdateTransport | null
@@ -165,6 +166,7 @@ export function createBrokerZeroHubServices(input: {
             void workspaceAgentConfig.applyLocal().catch(error => {
               input.logger.warn(`workspace agentConfig auto-apply failed: ${String(error)}`)
             })
+            input.onAccountsConfigChanged?.()
           }
         }
         if (directReleases !== null) {

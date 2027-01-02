@@ -52,7 +52,7 @@ const BROKER_OWNED_META_FIELDS = [
   'configRev',
   'engineVersion',
   'authMode',
-  'providerId',
+  'providerId', 'accountId',
   'title',
   'cronScout', 'cronActionMode', 'deliveryOverride', 'triggerOrigin', 'notifyOn', 'taskIntent', 'recyclePolicy', 'managedMissionId', 'pendingMissionStartAuth', 'missionId', 'findingMeta', 'blueprintRef', 'sourceTrust', 'taintSources', 'stagingDrafts',
 ] as const
@@ -530,9 +530,8 @@ function normalizeMeta(value: unknown): ChatMeta | null {
   if (record.authMode === 'provider' || record.authMode === 'subscription') {
     meta.authMode = record.authMode
   }
-  if (typeof record.providerId === 'string' && record.providerId.length > 0) {
-    meta.providerId = record.providerId
-  }
+  if (typeof record.providerId === 'string' && record.providerId.length > 0) meta.providerId = record.providerId
+  if (typeof record.accountId === 'string' && record.accountId.length > 0) meta.accountId = record.accountId
   if (typeof record.familyRoot === 'string' && record.familyRoot.length > 0) {
     meta.familyRoot = record.familyRoot
   }

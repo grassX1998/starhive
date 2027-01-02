@@ -26,6 +26,18 @@ export const ERROR_CODES = [
   'TASK_NOT_MERGED',
   /** 严格只读托管 Subtask 拒绝用户直接对话/分叉/回退（subtasks.v1）。 */
   'SUBTASK_READ_ONLY',
+  /** 跨机账号租借：目标账号不存在或非本宿主机托管。 */
+  'ACCOUNT_NOT_FOUND',
+  /** 跨机账号租借：目标账号已停用。 */
+  'ACCOUNT_DISABLED',
+  /** 跨机账号租借：调用方设备不在账号 sharedTo 白名单内或已吊销。 */
+  'NOT_ALLOWED',
+  /** 跨机账号租借：宿主机 refresh_token 已永久失效，需要宿主机重新登录。 */
+  'HOST_AUTH_EXPIRED',
+  /** 跨机账号租借：宿主机正在刷新且超出同步等待预算。 */
+  'RENEW_IN_PROGRESS',
+  /** 跨机账号租借：宿主机刷新因瞬时网络/上游异常失败。 */
+  'RENEW_TRANSIENT_FAILED',
 ] as const
 
 export type ErrorCode = (typeof ERROR_CODES)[number]

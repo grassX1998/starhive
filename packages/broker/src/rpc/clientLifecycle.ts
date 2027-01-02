@@ -57,6 +57,7 @@ export function createDeviceRuntimeFromServices(input: {
     workspace: input.workspace,
     webController: input.webController,
     sudoService: s.sudo?.sudoService ?? null,
+    accountService: s.accountService,
   })
 }
 
@@ -72,6 +73,7 @@ export function startBrokerBackgroundServices(
   })
   services.systemEngines?.start()
   services.authProbe?.start()
+  services.accountService?.start()
   services.taskMonitor?.start()
   // 旧 CronScheduler 已退场，全部定时/事件自动化由 UnifiedFlowEngine 统一调度。
   void services.taskBridge?.start().catch(error => {
@@ -116,6 +118,7 @@ export async function stopBrokerRuntime(ctx: StopBrokerRuntimeContext): Promise<
   s.systemEngines?.stop()
   s.engineLogin.stopAll()
   s.authProbe?.stop()
+  s.accountService?.stop()
   s.missionRunner?.stop()
   s.botManager?.beginDrain('broker_restarting')
   await Promise.all([

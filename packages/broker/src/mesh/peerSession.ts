@@ -11,6 +11,7 @@ import {
   type PeerProjectItem,
 } from '@starhive/protocol'
 
+import type { AccountService } from '../accounts/service.js'
 import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
@@ -94,6 +95,7 @@ export interface DeviceRuntimeDeps {
   workspace?: WorkspaceRuntime | null
   workspaceAgentConfig?: WorkspaceAgentConfigService | null
   sudoService?: SudoService | null
+  accountService?: AccountService | null
 }
 
 /**
@@ -228,6 +230,7 @@ export class PeerSession {
         workspaceAgentConfig: this.runtime.deps.workspaceAgentConfig ?? null,
         updater: this.runtime.deps.updater,
         sudoService: this.runtime.deps.sudoService ?? null,
+        accountService: this.runtime.deps.accountService ?? null,
         brokerRoot,
         selfDeviceId: this.runtime.deps.deviceId,
         homeDir: this.runtime.deps.home,
@@ -381,6 +384,10 @@ export class DeviceRuntime {
 
   setWorkspaceAgentConfig(service: WorkspaceAgentConfigService | null): void {
     this.deps.workspaceAgentConfig = service
+  }
+
+  setAccountService(service: AccountService | null): void {
+    this.deps.accountService = service
   }
 
   createSession(options: PeerSessionOptions): PeerSession {
