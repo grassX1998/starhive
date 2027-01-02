@@ -1,4 +1,19 @@
 import type {
+  AccountAdoptLocalRequest,
+  AccountAdoptLocalResponse,
+  AccountDeleteResponse,
+  AccountLoginCancelRequest,
+  AccountLoginCancelResponse,
+  AccountLoginPollRequest,
+  AccountLoginPollResponse,
+  AccountLoginStartRequest,
+  AccountLoginStartResponse,
+  AccountLoginSubmitRequest,
+  AccountLoginSubmitResponse,
+  AccountPatchRequest,
+  AccountPatchResponse,
+  AccountRefreshQuotaResponse,
+  AccountsListResponse,
   AgentConfigGetResponse,
   AgentConfigImportApplyRequest,
   AgentConfigImportApplyResponse,
@@ -289,6 +304,33 @@ export class ApiClient {
     sessionId: string,
   ): Promise<DeviceEngineLoginCancelResponse> {
     return this.agentConfig.cancelDeviceEngineLogin(deviceId, sessionId)
+  }
+  listAccounts(): Promise<AccountsListResponse> {
+    return this.agentConfig.listAccounts()
+  }
+  startAccountLogin(body: AccountLoginStartRequest): Promise<AccountLoginStartResponse> {
+    return this.agentConfig.startAccountLogin(body)
+  }
+  pollAccountLogin(body: AccountLoginPollRequest): Promise<AccountLoginPollResponse> {
+    return this.agentConfig.pollAccountLogin(body)
+  }
+  submitAccountLogin(body: AccountLoginSubmitRequest): Promise<AccountLoginSubmitResponse> {
+    return this.agentConfig.submitAccountLogin(body)
+  }
+  cancelAccountLogin(body: AccountLoginCancelRequest): Promise<AccountLoginCancelResponse> {
+    return this.agentConfig.cancelAccountLogin(body)
+  }
+  adoptLocalAccount(body: AccountAdoptLocalRequest): Promise<AccountAdoptLocalResponse> {
+    return this.agentConfig.adoptLocalAccount(body)
+  }
+  updateAccount(accountId: string, body: AccountPatchRequest): Promise<AccountPatchResponse> {
+    return this.agentConfig.updateAccount(accountId, body)
+  }
+  deleteAccount(accountId: string): Promise<AccountDeleteResponse> {
+    return this.agentConfig.deleteAccount(accountId)
+  }
+  refreshAccountQuota(accountId: string): Promise<AccountRefreshQuotaResponse> {
+    return this.agentConfig.refreshAccountQuota(accountId)
   }
   getUsage(query?: {
     range?: UsageRange

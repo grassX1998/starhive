@@ -1,10 +1,16 @@
 import {
   ENGINE_LOCK,
   engineStatusOf as protocolEngineStatusOf,
+  isAccountSharedWithDevice,
+  type AccountClusterStatus,
+  type AccountPatchRequest,
   type DeviceSummary,
   type EngineName,
   type EngineStatus,
+  type LocalAdoptableAccount,
   type ProviderConfig,
+  type SubscriptionAccountConfig,
+  type SubscriptionAccountEngine,
 } from '@starhive/protocol'
 import { Fragment, type ReactNode } from 'react'
 
@@ -27,6 +33,7 @@ import {
 } from '../../../state/agent'
 import { SegControl } from '../AgentConfigFields'
 import type { WebAgentPlugin } from '../plugins/registry'
+import { AccountPoolSection } from './AccountPoolSection'
 import type { AgentPanelContext } from './shared'
 
 function extractErrorGist(raw: string): string {
@@ -57,6 +64,20 @@ export interface EngineCardProps {
   onProbeAuth: (device: DeviceSummary) => void
   onSyncProviderModels: (provider: ProviderConfig) => void
   onWebLogin: (device: DeviceSummary, engine: EngineName) => void
+  accountPool?: {
+    accounts: readonly AccountClusterStatus[]
+    adoptable: readonly LocalAdoptableAccount[]
+    refreshingIds: Readonly<Record<string, boolean>>
+    adoptingKeys: Readonly<Record<string, boolean>>
+    busyIds: Readonly<Record<string, boolean>>
+    onAddAccount: (engine: SubscriptionAccountEngine) => void
+    onReloginAccount: (account: SubscriptionAccountConfig) => void
+    onAdoptLocal: (item: LocalAdoptableAccount) => void
+    onToggleEnabled: (account: SubscriptionAccountConfig, enabled: boolean) => void
+    onUpdateAccount: (accountId: string, patch: AccountPatchRequest) => Promise<boolean>
+    onDeleteAccount: (account: SubscriptionAccountConfig) => Promise<boolean>
+    onRefreshQuota: (accountId: string) => void
+  }
 }
 
 export function EngineCard(props: EngineCardProps): ReactNode {
@@ -326,12 +347,37 @@ export function EngineCard(props: EngineCardProps): ReactNode {
           <div className="l">
             <span className="auth-title-row">
               Google 订阅登录
-              <span className="ovtag only">本机登录</span>
+              <span className="ovtag only">支持跨机共享</span>
             </span>
             <small>{AGENT_UI.enginesV2.agyAuthHint}</small>
           </div>
         </div>
       )}
+
+      {props.accountPool !== undefined &&
+      (engine === 'agy' ||
+        (engine === 'codex' &&
+          (managedAuth?.mode === 'subscription' ||
+            props.accountPool.accounts.some(item => item.account.engine === 'codex') ||
+            props.accountPool.adoptable.some(item => item.engine === 'codex')))) ? (
+        <AccountPoolSection
+          engine={engine}
+          accounts={props.accountPool.accounts}
+          adoptable={props.accountPool.adoptable}
+          devices={ctx.devices}
+          canWrite={ctx.canWrite}
+          refreshingIds={props.accountPool.refreshingIds}
+          adoptingKeys={props.accountPool.adoptingKeys}
+          busyIds={props.accountPool.busyIds}
+          onAddAccount={() => props.accountPool!.onAddAccount(engine)}
+          onReloginAccount={props.accountPool.onReloginAccount}
+          onAdoptLocal={props.accountPool.onAdoptLocal}
+          onToggleEnabled={props.accountPool.onToggleEnabled}
+          onUpdateAccount={props.accountPool.onUpdateAccount}
+          onDeleteAccount={props.accountPool.onDeleteAccount}
+          onRefreshQuota={props.accountPool.onRefreshQuota}
+        />
+      ) : null}
 
       <div className="eng-nodes">
         {devices.length === 0 ? (
@@ -361,10 +407,22 @@ export function EngineCard(props: EngineCardProps): ReactNode {
               status.activeVersion !== undefined &&
               status.activeVersion.replace(/^v/i, '') === targetVersion.replace(/^v/i, '')
             const loginCmd = plugin.descriptor.auth.loginCommand
+            const sharedAccountForDevice =
+              engine === 'agy' || (engine === 'codex' && modeOnDevice === 'subscription')
+                ? props.accountPool?.accounts.find(
+                    item =>
+                      item.account.engine === engine &&
+                      item.account.enabled &&
+                      item.authState !== 'expired' &&
+                      item.authState !== 'missing' &&
+                      isAccountSharedWithDevice(item.account, device.deviceId),
+                  )
+                : undefined
             const showLogin =
               hasEngines &&
               isOnline &&
               loginCmd !== undefined &&
+              sharedAccountForDevice === undefined &&
               (auth?.loggedIn === false ||
                 (auth === undefined && modeOnDevice === 'subscription'))
 
@@ -407,6 +465,10 @@ export function EngineCard(props: EngineCardProps): ReactNode {
                       auth?.loggedIn === true ? (
                         <span className="pill ok">
                           {AGENT_UI.enginesV2.authLoggedIn(auth.account ?? auth.source)}
+                        </span>
+                      ) : sharedAccountForDevice !== undefined ? (
+                        <span className="pill ok" data-testid={`engine-shared-auth-${engine}-${device.deviceId}`}>
+                          {`已通过 ${sharedAccountForDevice.hostHostname} 共享账号可用`}
                         </span>
                       ) : auth?.loggedIn === false ? (
                         <span className="pill need">{AGENT_UI.enginesV2.authLoggedOut}</span>

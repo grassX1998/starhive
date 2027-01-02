@@ -2467,3 +2467,252 @@
   min-width: 0;
   min-height: 0;
 }
+
+/* 订阅账号池与 Quota 进度条 */
+.acv .acct-pool {
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--sub) 45%, var(--card));
+}
+.acv .acct-pool-hd {
+  align-items: center;
+  gap: 10px;
+}
+.acv .acct-pool-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.acv .acct-adopt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 14px 10px;
+}
+.acv .acct-adopt-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--okbd);
+  background: var(--okbg);
+  font-size: 12.5px;
+}
+.acv .acct-adopt-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.acv .acct-rows {
+  display: flex;
+  flex-direction: column;
+}
+.acv .acct-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.acv .acct-row.is-disabled {
+  opacity: 0.65;
+}
+.acv .acct-row.is-alert {
+  background: color-mix(in srgb, var(--errbg) 35%, transparent);
+}
+.acv .acct-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 280px;
+  min-width: 0;
+}
+.acv .acct-row-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.acv .acct-label {
+  font-weight: 600;
+  font-size: 13px;
+}
+.acv .acct-email {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acv .acct-row-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.acv .acct-quota-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 520px;
+}
+.acv .acct-quota-item {
+  display: grid;
+  grid-template-columns: minmax(96px, 148px) minmax(90px, 1fr) 36px auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+}
+.acv .acct-quota-name {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acv .acct-quota-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.acv .acct-quota-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+.acv .acct-quota-fill.tone-ok {
+  background: var(--ok);
+}
+.acv .acct-quota-fill.tone-warn {
+  background: var(--warn);
+}
+.acv .acct-quota-fill.tone-err {
+  background: var(--err);
+}
+.acv .acct-quota-pct {
+  text-align: right;
+  font-weight: 600;
+}
+.acv .acct-quota-pct.tone-ok {
+  color: var(--text);
+}
+.acv .acct-quota-pct.tone-warn {
+  color: var(--warn);
+}
+.acv .acct-quota-pct.tone-err {
+  color: var(--err);
+}
+.acv .acct-quota-reset {
+  white-space: nowrap;
+}
+.acv .acct-quota-detail {
+  margin-top: 2px;
+}
+.acct-edit-dlg {
+  width: 520px;
+}
+.acct-edit-dlg .field,
+.acct-login-setup .field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.acct-edit-dlg .field > span,
+.acct-login-setup .field > span {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.acct-edit-dlg .inp,
+.acct-login-setup .inp,
+.acct-login-setup .sel {
+  width: 100%;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+}
+.acct-edit-body,
+.acct-login-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.acct-edit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.acct-share-radios {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+.acct-radio-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.acct-peer-checklist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--sub);
+}
+.acct-peer-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.acct-egress-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--warnbd);
+  background: var(--warnbg);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.draft-account-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.draft-account-picker .sel {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  max-width: 190px;
+}
+@media (max-width: 640px) {
+  .acv .acct-quota-item {
+    grid-template-columns: minmax(76px, 118px) minmax(60px, 1fr) 32px auto;
+    gap: 6px;
+  }
+  .acct-edit-grid {
+    grid-template-columns: 1fr;
+  }
+}

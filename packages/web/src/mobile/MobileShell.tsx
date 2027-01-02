@@ -364,13 +364,19 @@ export function MobileShell(props: MobileShellProps): ReactNode {
       onToast: props.onToast,
     })
 
-  const handleCreateChat = async (deviceId: string, cwd: string, engine: ChatEngine, firstMessage: string): Promise<void> => {
+  const handleCreateChat = async (
+    deviceId: string,
+    cwd: string,
+    engine: ChatEngine,
+    firstMessage: string,
+    accountOptions?: { accountId?: string; accountPinned?: boolean },
+  ): Promise<void> => {
     if (props.connection === null) {
       props.onToast('连接尚未就绪，请稍候重试')
       throw new Error('connection unavailable')
     }
     try {
-      const created = await props.connection.createChat(deviceId, engine, cwd)
+      const created = await props.connection.createChat(deviceId, engine, cwd, undefined, accountOptions)
       if (firstMessage) await props.connection.sendChat(deviceId, created.chatId, firstMessage)
       props.onRefreshChats(deviceId)
       const nowIso = new Date().toISOString()
@@ -381,6 +387,8 @@ export function MobileShell(props: MobileShellProps): ReactNode {
           chatId: created.chatId, engine, cwd, mode: 'default',
           turnState: firstMessage ? 'running' : 'idle',
           pendingApprovals: 0, lastSeq: 0,
+          ...(accountOptions?.accountId !== undefined ? { accountId: accountOptions.accountId } : {}),
+          ...(accountOptions?.accountPinned === true ? { accountPinned: true } : {}),
           title: firstMessage.slice(0, 48) || undefined,
           createdAt: nowIso, updatedAt: nowIso,
         },

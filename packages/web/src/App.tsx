@@ -5,6 +5,7 @@ import { ApiClient } from './api/client'
 import { BotEditorModal } from './components/bot/BotEditorModal'
 import { useBotShellController } from './components/bot/useBotShellController'
 import { BotForwardContext, useBotForwardController } from './components/chat/BotForwardContext'
+import { SubscriptionAccountsProvider } from './components/chat/SubscriptionAccountsContext'
 import { ContextMenu, type MenuState } from './components/ContextMenu'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { lazyWithRecovery } from './lazy'
@@ -40,6 +41,7 @@ import { useDeviceChats } from './hooks/useDeviceChats'
 import { useDesktopClientUpdate } from './hooks/useDesktopClientUpdate'
 import { useDeviceOperations } from './hooks/useDeviceOperations'
 import { useEnabledEngines } from './hooks/useEnabledEngines'
+import { useSubscriptionAccounts } from './hooks/useSubscriptionAccounts'
 import { useHostAgentInbox } from './hooks/useHostAgentInbox'
 import { useProjectChatActions } from './hooks/useProjectChatActions'
 import { useWorkspaceBootstrap } from './hooks/useWorkspaceBootstrap'
@@ -192,6 +194,7 @@ export function App(props: AppProps): ReactNode {
   }, [state.ackedUpdates])
 
   const enabledEnginesByDevice = useEnabledEngines(api, state.auth, connection, ws.devices)
+  const subscriptionAccounts = useSubscriptionAccounts(api, state.auth, connection, ws.devices)
 
   const requireConnection = (): UiConnection => {
     if (connectionRef.current === null) throw new ConnectionError('INTERNAL', 'connection is not open')
@@ -378,7 +381,7 @@ export function App(props: AppProps): ReactNode {
     onCreateShell: (deviceId, cwd) => { void ops.createSession(deviceId, 'shell', cwd, undefined, false) },
     onRefreshChats: refreshDeviceChats, onToast: showToast, onLogout: logout,
   })
-  if (gated !== null) return gated
+  if (gated !== null) return <SubscriptionAccountsProvider value={subscriptionAccounts.accounts}>{gated}</SubscriptionAccountsProvider>
   const openSettingsGeneral = (): void => openSettings('general')
   const openSettingsUpdates = (): void => openSettings('updates')
   const openAgentDefault = (): void => openAgentConfig()
@@ -391,6 +394,7 @@ export function App(props: AppProps): ReactNode {
   const activeBotDecisionDeckVisible = ws.active?.type === 'bot' && !botShell.offlineBotIds.has(ws.active.botId) && (botShell.summaries[ws.active.botId]?.pendingDecisionsCount ?? 0) > 0
 
   return (
+    <SubscriptionAccountsProvider value={subscriptionAccounts.accounts}>
     <BotForwardContext.Provider value={botForward.contextValue}>
       <BootstrapRecoveryBar api={api} bootstrapRetry={bootstrapRetry} onRetryNow={retryBootstrap} onPaired={refreshGatewayInfo} onToast={showToast} />
       <div className={`app${state.sidebar ? '' : ' noside'}`}>
@@ -635,5 +639,6 @@ export function App(props: AppProps): ReactNode {
       ) : null}
       <ToastList toasts={state.toasts} onDismiss={id => dispatch({ type: 'dismiss-toast', id })} />
     </BotForwardContext.Provider>
+    </SubscriptionAccountsProvider>
   )
 }

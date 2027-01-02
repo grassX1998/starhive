@@ -70,9 +70,12 @@ export class ChatRpcClient {
     engine: ChatEngine,
     cwd: string,
     mode?: ChatMode,
+    accountOptions?: { accountId?: string; accountPinned?: boolean },
   ): Promise<{ chatId: string }> {
     const body: UiReqBody<'chat.create'> = { deviceId, engine, cwd }
     if (mode !== undefined) body.mode = mode
+    if (accountOptions?.accountId !== undefined) body.accountId = accountOptions.accountId
+    if (accountOptions?.accountPinned === true) body.accountPinned = true
     return this.host.request('chat.create', body)
   }
 

@@ -1,5 +1,6 @@
 import {
   DEFAULT_ENGINE,
+  type AccountClusterStatus,
   type ChatEngine,
   type DeviceSummary,
   type Project,
@@ -7,7 +8,9 @@ import {
 import { useState, type ReactNode } from 'react'
 
 import { engineState, pickerEngines } from '../components/chat/chatCache'
+import { useSubscriptionAccountsContext } from '../components/chat/SubscriptionAccountsContext'
 import { KIND_LABEL } from '../copy'
+import { selectableAccountsForDeviceEngine } from '../hooks/useSubscriptionAccounts'
 import { Button } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
 
@@ -17,20 +20,25 @@ export interface MobileNewChatSheetProps {
   projects: readonly Project[]
   defaultDeviceId?: string
   enabledEnginesByDevice?: Readonly<Record<string, ReadonlySet<ChatEngine>>>
+  subscriptionAccounts?: readonly AccountClusterStatus[]
   onClose: () => void
   onCreateChat: (
     deviceId: string,
     cwd: string,
     engine: ChatEngine,
     firstMessage: string,
+    accountOptions?: { accountId?: string; accountPinned?: boolean },
   ) => Promise<void>
 }
 
 /** 移动端「新建任务 / 对话」底部抽屉，供「待办」与「任务」Tab 复用。 */
 export function MobileNewChatSheet(props: MobileNewChatSheetProps): ReactNode {
+  const contextAccounts = useSubscriptionAccountsContext()
+  const allAccounts = props.subscriptionAccounts ?? contextAccounts
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('')
   const [selectedCwd, setSelectedCwd] = useState<string>('')
   const [selectedEngine, setSelectedEngine] = useState<ChatEngine>(DEFAULT_ENGINE)
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('')
   const [firstPrompt, setFirstPrompt] = useState('')
   const [creating, setCreating] = useState(false)
 
@@ -57,13 +65,31 @@ export function MobileNewChatSheet(props: MobileNewChatSheetProps): ReactNode {
   const effectiveEngine: ChatEngine | '' = availableEngines.includes(selectedEngine)
     ? selectedEngine
     : (availableEngines[0] ?? '')
+  const selectableAccounts =
+    activeDevId && effectiveEngine !== ''
+      ? selectableAccountsForDeviceEngine(allAccounts, activeDevId, effectiveEngine)
+      : []
+  const effectiveAccountId = selectableAccounts.some(item => item.account.id === selectedAccountId)
+    ? selectedAccountId
+    : ''
 
   const handleSubmit = async (): Promise<void> => {
     if (!activeDevId || !effectiveEngine || creating) return
     setCreating(true)
     try {
-      await props.onCreateChat(activeDevId, activeCwd, effectiveEngine, firstPrompt.trim())
+      const accountOptions =
+        effectiveAccountId !== ''
+          ? { accountId: effectiveAccountId, accountPinned: true }
+          : undefined
+      await props.onCreateChat(
+        activeDevId,
+        activeCwd,
+        effectiveEngine,
+        firstPrompt.trim(),
+        ...(accountOptions !== undefined ? [accountOptions] : []),
+      )
       setFirstPrompt('')
+      setSelectedAccountId('')
       props.onClose()
     } catch {
       // 错误已由上层 Toast 提示，保持弹窗开启便于重试。
@@ -132,7 +158,10 @@ export function MobileNewChatSheet(props: MobileNewChatSheetProps): ReactNode {
             aria-label="选择引擎"
             value={effectiveEngine}
             disabled={availableEngines.length === 0}
-            onChange={e => setSelectedEngine(e.target.value as ChatEngine)}
+            onChange={e => {
+              setSelectedEngine(e.target.value as ChatEngine)
+              setSelectedAccountId('')
+            }}
             style={{ width: '100%', minHeight: 40 }}
           >
             {availableEngines.length === 0 ? (
@@ -146,6 +175,28 @@ export function MobileNewChatSheet(props: MobileNewChatSheetProps): ReactNode {
             )}
           </select>
         </label>
+
+        {selectableAccounts.length >= 2 ? (
+          <label>
+            <span className="small muted" style={{ display: 'block', marginBottom: 4 }}>
+              订阅账号（可选覆盖）
+            </span>
+            <select
+              aria-label="选择订阅账号"
+              data-testid="mobile-new-chat-account-select"
+              value={effectiveAccountId}
+              onChange={e => setSelectedAccountId(e.target.value)}
+              style={{ width: '100%', minHeight: 40 }}
+            >
+              <option value="">自动调度（按 Quota 优先）</option>
+              {selectableAccounts.map(item => (
+                <option key={item.account.id} value={item.account.id}>
+                  {`${item.account.label} (${item.hostHostname})`}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
 
         <label>
           <span className="small muted" style={{ display: 'block', marginBottom: 4 }}>

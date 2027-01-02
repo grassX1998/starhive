@@ -74,6 +74,7 @@ const PEER_EXTENDED_MESH_OPS = new Set<string>([
   'account.lend',
   'account.status',
   'account.revoke',
+  'account.adoptLocal',
 ])
 
 /** 判断请求 op 是否属于 mesh.v1 RPC 族（含或不含 Peer 专属控制 op）。 */
@@ -249,6 +250,11 @@ export async function dispatchMeshRequest(
       assertMemberCaller(ctx, '撤回本地账号租约')
       const svc = requireAccountService(ctx)
       return svc.handlePeerRevoke(ctx.peerDeviceId ?? '', frame.body)
+    }
+    case 'account.adoptLocal': {
+      assertMemberCaller(ctx, '一键纳管本机订阅账号')
+      const svc = requireAccountService(ctx)
+      return svc.handlePeerAdoptLocal(frame.body)
     }
     default:
       throw new BrokerRequestError('BAD_REQUEST', `unsupported mesh op: ${frame.op}`)

@@ -225,8 +225,9 @@ export class UiRpcFacade {
     engine: ChatEngine,
     cwd: string,
     mode?: ChatMode,
+    accountOptions?: { accountId?: string; accountPinned?: boolean },
   ): Promise<{ chatId: string }> {
-    return this.chatClient.createChat(deviceId, engine, cwd, mode)
+    return this.chatClient.createChat(deviceId, engine, cwd, mode, accountOptions)
   }
   sendChat(
     deviceId: string,

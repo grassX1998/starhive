@@ -1,4 +1,19 @@
 import type {
+  AccountAdoptLocalRequest,
+  AccountAdoptLocalResponse,
+  AccountDeleteResponse,
+  AccountLoginCancelRequest,
+  AccountLoginCancelResponse,
+  AccountLoginPollRequest,
+  AccountLoginPollResponse,
+  AccountLoginStartRequest,
+  AccountLoginStartResponse,
+  AccountLoginSubmitRequest,
+  AccountLoginSubmitResponse,
+  AccountPatchRequest,
+  AccountPatchResponse,
+  AccountRefreshQuotaResponse,
+  AccountsListResponse,
   AgentConfigGetResponse,
   AgentConfigImportApplyRequest,
   AgentConfigImportApplyResponse,
@@ -105,6 +120,15 @@ export interface AgentConfigApi {
     deviceId: string,
     sessionId: string,
   ): Promise<DeviceEngineLoginCancelResponse>
+  listAccounts?(): Promise<AccountsListResponse>
+  startAccountLogin?(body: AccountLoginStartRequest): Promise<AccountLoginStartResponse>
+  pollAccountLogin?(body: AccountLoginPollRequest): Promise<AccountLoginPollResponse>
+  submitAccountLogin?(body: AccountLoginSubmitRequest): Promise<AccountLoginSubmitResponse>
+  cancelAccountLogin?(body: AccountLoginCancelRequest): Promise<AccountLoginCancelResponse>
+  adoptLocalAccount?(body: AccountAdoptLocalRequest): Promise<AccountAdoptLocalResponse>
+  updateAccount?(accountId: string, body: AccountPatchRequest): Promise<AccountPatchResponse>
+  deleteAccount?(accountId: string): Promise<AccountDeleteResponse>
+  refreshAccountQuota?(accountId: string): Promise<AccountRefreshQuotaResponse>
   getUsage(query?: UsageQuery): Promise<UsageQueryResponse>
   getWorkspaceStatus?(): Promise<WorkspaceStatusResponse>
 }

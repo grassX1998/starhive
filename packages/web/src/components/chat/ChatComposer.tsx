@@ -31,6 +31,10 @@ import type { ContextRingCompactionStats } from './ContextRing'
 import { ComposerPopMenu } from './ComposerPopMenu'
 import { ComposerQueueBar } from './ComposerQueueBar'
 import {
+  resolveComposerAccountBadge,
+  type ChatAccountSelectorConfig,
+} from './SubscriptionAccountsContext'
+import {
   buildInput,
   fuzzy,
   IMMEDIATE_MODE_ENGINES,
@@ -107,6 +111,8 @@ export interface ChatComposerProps {
   onCompact?: () => void
   /** 草稿持久化键（deviceId:chatId）；刷新页面或切换对话后自动恢复。 */
   draftKey?: string
+  /** 订阅账号池轻量指示或选择（仅多账号或已绑定账号时生效）。 */
+  accountSelector?: ChatAccountSelectorConfig
 }
 
 /** 输入与控制区：Enter 发送 / Shift+Enter 换行、引用芯片、模式、模型、排队与命令。 */
@@ -197,6 +203,7 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         : CHAT_UI.modeRunningNext
       : CHAT_UI.modeBusy
     : CHAT_UI.modeLabel
+  const accountBadge = resolveComposerAccountBadge(props.accountSelector)
   const canSend =
     !offline && !uploading && (text.trim() !== '' || readyImages > 0) && (!props.busy || canSendWhileBusy || shell)
 
@@ -526,6 +533,17 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         activeGroupKey={activeGroupKey}
         effortOptions={effortOptions}
         activeEffortValue={activeEffortValue}
+        {...(props.accountSelector !== undefined
+          ? {
+              accountOptions: props.accountSelector.options,
+              ...(props.accountSelector.selectedAccountId !== undefined
+                ? { selectedAccountId: props.accountSelector.selectedAccountId }
+                : {}),
+              ...(props.accountSelector.onSelectAccount !== undefined
+                ? { onPickAccount: props.accountSelector.onSelectAccount }
+                : {}),
+            }
+          : {})}
         modelRunningHint={modelRunningHint}
         canQueue={canQueue}
         canSteer={canSteer}
@@ -603,6 +621,7 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         {...(props.modelLabel === undefined ? {} : { modelLabel: props.modelLabel })}
         hasEffortOptions={effortOptions.length > 0}
         {...(activeEffortLabel === undefined ? {} : { activeEffortLabel })}
+        {...(accountBadge === undefined ? {} : { accountBadge })}
         {...(props.usage === undefined ? {} : { usage: props.usage })}
         {...(props.contextLimit === undefined ? {} : { contextLimit: props.contextLimit })}
         {...(props.compaction === undefined ? {} : { compaction: props.compaction })}
