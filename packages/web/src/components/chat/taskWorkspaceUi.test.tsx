@@ -9,6 +9,7 @@ import { ScmView } from '../editor/ScmView'
 import { ProjectScmDrawer } from '../project/ProjectScmDrawer'
 import { TaskContextBar } from './TaskContextBar'
 import { TaskDraftView } from './TaskDraftView'
+import { TaskLocalMergePopover } from './TaskLocalMergePopover'
 import { TaskNonGitChangesPopover } from './TaskNonGitChangesPopover'
 import { TaskPlanDualTrackControls } from './TaskPlanDualTrackControls'
 import { isRiskySubtask, subtaskArchiveBadge } from './useTaskArchiveFlow'
@@ -435,5 +436,33 @@ describe('tasks.v2 Web UI adaptation (git-local / git-empty / non-git)', () => {
     }
     expect(isRiskySubtask(nonGitInplaceSubtask)).toBe(false)
     expect(subtaskArchiveBadge(nonGitInplaceSubtask)).toEqual({ label: '已完成', tone: 'ok' })
+  })
+
+  it('TaskLocalMergePopover sends explicit autoMerge: false on manual submit', async () => {
+    const mergeTaskLocal = vi.fn(async () => ({ merged: true, archived: true }))
+    const onMerged = vi.fn()
+    const onClose = vi.fn()
+    render(
+      <TaskLocalMergePopover
+        connection={{ mergeTaskLocal } as unknown as UiConnection}
+        deviceId="d-1"
+        chatId="t-local-1"
+        branch="feat/local"
+        baseBranch="main"
+        onClose={onClose}
+        onMerged={onMerged}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('local-merge-submit'))
+    await waitFor(() => expect(mergeTaskLocal).toHaveBeenCalledTimes(1))
+    expect(mergeTaskLocal).toHaveBeenCalledWith('d-1', {
+      chatId: 't-local-1',
+      strategy: 'ff-only',
+      autoArchive: true,
+      autoMerge: false,
+    })
+    expect(onMerged).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })

@@ -254,6 +254,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           chatId,
           strategy: strategy ?? 'ff-only',
           autoArchive: true,
+          autoMerge: false,
         })
         if (!res.merged) {
           props.onToast(res.message ?? '本地合并失败')

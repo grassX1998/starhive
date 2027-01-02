@@ -844,6 +844,57 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
     const autoCopyMeta = { ...dirtyCopyMeta, workspace: { ...dirtyCopyMeta.workspace!, autoApplyCopy: true } }
     expect(evaluateEventTurnApplyCopyGate({ meta: autoCopyMeta, origin: 'event' }).allowed).toBe(true)
     expect(evaluateEventTurnApplyCopyGate({ meta: autoCopyMeta, origin: 'event', overwriteConflicts: true }).allowed).toBe(false)
+    expect(
+      evaluateEventTurnApplyCopyGate({ meta: autoCopyMeta, origin: 'event', taintSources: ['ci_failed'] }).allowed,
+    ).toBe(false)
+    expect(
+      evaluateEventTurnApplyCopyGate({
+        meta: { ...autoCopyMeta, sourceTrust: 'untrusted' },
+        origin: 'event',
+      }).allowed,
+    ).toBe(false)
+    expect(
+      evaluateEventTurnApplyCopyGate({
+        meta: { ...autoCopyMeta, taintSources: ['webhook:external'] },
+        origin: 'event',
+      }).allowed,
+    ).toBe(false)
+    expect(
+      evaluateEventTurnApplyCopyGate({
+        meta: { ...autoCopyMeta, sourceTrust: 'untrusted' },
+        origin: 'user',
+        taintSources: ['ci_failed'],
+      }).allowed,
+    ).toBe(true)
+
+    // 纵深验证：经 bridge.applyTaskCopy 传入受污 event Turn 或命中受污目标任务时返回 policy_denied 且不派发 task.applyCopy
+    await seedIdleTask(root, 't-copy-tainted', proj, {
+      taskIntent: 'execute',
+      sourceTrust: 'untrusted',
+      workspace: {
+        mode: 'copy',
+        rootPath: dirtyCopy.copyPath,
+        vcsKind: 'non-git',
+        autoApplyCopy: true,
+      },
+    })
+    dispatch.mockClear()
+    const taintedTargetRes = await bridge.applyTaskCopy({
+      chatId: 't-copy-tainted',
+      scope: DEVICE_HOST_SCOPE,
+      origin: 'event',
+    })
+    expect(taintedTargetRes.applied).toBe(false)
+    expect(taintedTargetRes.blockedReason).toBe('policy_denied')
+    const taintedTurnRes = await bridge.applyTaskCopy({
+      chatId: 't-copy-dirty',
+      scope: DEVICE_HOST_SCOPE,
+      origin: 'event',
+      taintSources: ['github_pr_comment'],
+    })
+    expect(taintedTurnRes.applied).toBe(false)
+    expect(taintedTurnRes.blockedReason).toBe('policy_denied')
+    expect(dispatch).not.toHaveBeenCalled()
 
     const tools = buildScopedControlTools(DEVICE_HOST_SCOPE, {
       listManagedProjects: () => [proj],

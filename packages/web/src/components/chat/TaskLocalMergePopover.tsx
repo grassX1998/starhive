@@ -41,6 +41,7 @@ export function TaskLocalMergePopover({
         chatId,
         strategy,
         autoArchive,
+        autoMerge: false,
       })
       setResult(res)
       if (res.merged) {

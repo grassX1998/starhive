@@ -94,6 +94,8 @@ export const taskMergeLocalBodySchema = z
     strategy: taskLocalMergeStrategySchema.optional(),
     commitMessage: z.string().min(1).max(2000).optional(),
     autoArchive: z.boolean().optional(),
+    /** 是否按受控自动本地合并门禁执行（命中高危路径时禁止自动合入并返回结构化阻断原因）。 */
+    autoMerge: z.boolean().optional(),
   })
   .strict()
 
@@ -105,6 +107,7 @@ export const TASK_LOCAL_MERGE_BLOCK_REASONS = [
   'diverged',
   'conflict',
   'not_worktree',
+  'high_risk_paths',
 ] as const
 
 export const taskLocalMergeBlockReasonSchema = z.enum(TASK_LOCAL_MERGE_BLOCK_REASONS)
@@ -120,6 +123,7 @@ export const taskMergeLocalResponseSchema = z
     archived: z.boolean().optional(),
     reason: taskLocalMergeBlockReasonSchema.optional(),
     conflictFiles: z.array(filePathSchema).max(200).optional(),
+    highRiskMatchedPaths: z.array(filePathSchema).max(200).optional(),
     message: z.string().max(2000).optional(),
   })
   .strict()

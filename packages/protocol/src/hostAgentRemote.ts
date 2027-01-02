@@ -348,6 +348,7 @@ export const hostAgentRemoteTaskMergeLocalResponseSchema = z
     archived: z.boolean().optional(),
     reason: z.union([taskLocalMergeBlockReasonSchema, z.literal('policy_denied')]).optional(),
     conflictFiles: z.array(filePathSchema).max(200).optional(),
+    highRiskMatchedPaths: z.array(filePathSchema).max(200).optional(),
     message: z.string().max(2000).optional(),
   })
   .strict()
