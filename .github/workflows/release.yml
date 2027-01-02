@@ -657,7 +657,7 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -712,24 +712,152 @@ jobs:
           IS_PRERELEASE: ${{ needs.plan.outputs.prerelease }}
         shell: bash
         run: |
+          set -euo pipefail
+          shopt -s nullglob
+
           ls -la dist/release-bundle/
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/release-bundle/* --clobber
-            EDIT_ARGS=(--notes-file dist/release-notes.md)
-            if [ "$IS_PRERELEASE" = "true" ]; then
-              EDIT_ARGS+=(--prerelease)
-            else
-              EDIT_ARGS+=(--prerelease=false)
+          BUNDLE_FILES=(dist/release-bundle/*)
+          if [ "${#BUNDLE_FILES[@]}" -eq 0 ]; then
+            echo "::error::No release assets found in dist/release-bundle/" >&2
+            exit 1
+          fi
+
+          IFS=' ' read -r -a RETRY_DELAYS <<< "${GH_RETRY_DELAYS:-5 15 30}" || true
+          MAX_ATTEMPTS=$(( ${#RETRY_DELAYS[@]} + 1 ))
+
+          is_non_retryable_gh_error() {
+            local output="$1"
+            if grep -Eiq '(HTTP 4(08|29)([^0-9]|$)|rate limit)' <<<"$output"; then
+              return 1
             fi
-            gh release edit "$TAG" "${EDIT_ARGS[@]}"
-          else
-            CREATE_ARGS=(
+            if grep -Eiq 'HTTP 4[0-9]{2}([^0-9]|$)' <<<"$output"; then
+              return 0
+            fi
+            return 1
+          }
+
+          # Return codes: 0=exists, 1=confirmed not found, 2=non-retryable 4xx or retries exhausted
+          release_exists() {
+            local tag="$1"
+            local attempt output status delay
+            for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
+              if output=$(gh release view "$tag" --json tagName 2>&1); then
+                return 0
+              else
+                status=$?
+              fi
+              if grep -Eiq 'release not found' <<<"$output"; then
+                return 1
+              fi
+              printf '::warning::gh release view %s failed (attempt %d/%d, exit %d): %s\n' \
+                "$tag" "$attempt" "$MAX_ATTEMPTS" "$status" "$output" >&2
+              if is_non_retryable_gh_error "$output"; then
+                return 2
+              fi
+              if (( attempt < MAX_ATTEMPTS )); then
+                delay="${RETRY_DELAYS[attempt - 1]}"
+                if (( delay > 0 )); then
+                  sleep "$delay"
+                fi
+              fi
+            done
+            return 2
+          }
+
+          retry_gh() {
+            local attempt output status delay
+            for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
+              if output=$("$@" 2>&1); then
+                if [ -n "$output" ]; then
+                  printf '%s\n' "$output"
+                fi
+                return 0
+              else
+                status=$?
+              fi
+              printf '::warning::Command failed (attempt %d/%d, exit %d): %s\n%s\n' \
+                "$attempt" "$MAX_ATTEMPTS" "$status" "$*" "$output" >&2
+              if is_non_retryable_gh_error "$output"; then
+                return "$status"
+              fi
+              if (( attempt < MAX_ATTEMPTS )); then
+                delay="${RETRY_DELAYS[attempt - 1]}"
+                if (( delay > 0 )); then
+                  sleep "$delay"
+                fi
+              fi
+            done
+            return "$status"
+          }
+
+          ensure_release_draft() {
+            local attempt exists_status output status delay
+            local create_args=(
+              --draft
               --target "$GITHUB_SHA"
               --title "$TAG"
               --notes-file dist/release-notes.md
             )
             if [ "$IS_PRERELEASE" = "true" ]; then
-              CREATE_ARGS+=(--prerelease)
+              create_args+=(--prerelease)
             fi
-            gh release create "$TAG" dist/release-bundle/* "${CREATE_ARGS[@]}"
+
+            for (( attempt = 1; attempt <= MAX_ATTEMPTS; attempt++ )); do
+              if release_exists "$TAG"; then
+                exists_status=0
+              else
+                exists_status=$?
+              fi
+              if [ "$exists_status" -eq 0 ]; then
+                echo "Release $TAG already exists; proceeding to idempotent upload and publish."
+                return 0
+              fi
+              if [ "$exists_status" -ne 1 ]; then
+                echo "::error::Failed to verify whether release $TAG exists; aborting before create." >&2
+                return 1
+              fi
+
+              if output=$(gh release create "$TAG" "${create_args[@]}" 2>&1); then
+                if [ -n "$output" ]; then
+                  printf '%s\n' "$output"
+                fi
+                return 0
+              else
+                status=$?
+              fi
+              printf '::warning::gh release create %s --draft failed (attempt %d/%d, exit %d):\n%s\n' \
+                "$TAG" "$attempt" "$MAX_ATTEMPTS" "$status" "$output" >&2
+
+              if grep -Eiq 'already[_ ]exists' <<<"$output"; then
+                if release_exists "$TAG"; then
+                  echo "Release $TAG confirmed present after already_exists response."
+                  return 0
+                fi
+              fi
+
+              if is_non_retryable_gh_error "$output"; then
+                return "$status"
+              fi
+              if (( attempt < MAX_ATTEMPTS )); then
+                delay="${RETRY_DELAYS[attempt - 1]}"
+                if (( delay > 0 )); then
+                  sleep "$delay"
+                fi
+              fi
+            done
+            return "$status"
+          }
+
+          ensure_release_draft
+          retry_gh gh release upload "$TAG" "${BUNDLE_FILES[@]}" --clobber
+
+          EDIT_ARGS=(
+            --draft=false
+            --notes-file dist/release-notes.md
+          )
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            EDIT_ARGS+=(--prerelease)
+          else
+            EDIT_ARGS+=(--prerelease=false)
           fi
+          retry_gh gh release edit "$TAG" "${EDIT_ARGS[@]}"
