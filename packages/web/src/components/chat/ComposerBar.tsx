@@ -6,6 +6,12 @@ import { Icon } from '../../icons'
 import type { ComposerPop } from './composerUtils'
 import { ContextRing, type ContextRingCompactionStats } from './ContextRing'
 
+export interface ComposerAccountOption {
+  id: string
+  label: string
+  subtitle?: string
+}
+
 export interface ComposerBarProps {
   engine: ChatEngine
   busy: boolean
@@ -25,6 +31,12 @@ export interface ComposerBarProps {
   modelLabel?: string
   hasEffortOptions: boolean
   activeEffortLabel?: string
+  /** 订阅账号池轻量指示/切换（仅多账号或已绑定账号时展示）。 */
+  accountBadge?: {
+    label: string
+    title: string
+    interactive: boolean
+  }
   usage?: ChatUsageState
   contextLimit?: number
   compaction?: ContextRingCompactionStats
@@ -57,6 +69,7 @@ export function ComposerBar({
   modelLabel,
   hasEffortOptions,
   activeEffortLabel,
+  accountBadge,
   usage,
   contextLimit,
   compaction,
@@ -155,6 +168,32 @@ export function ComposerBar({
           {modelLabel}
         </span>
       )}
+      {accountBadge !== undefined ? (
+        accountBadge.interactive ? (
+          <button
+            type="button"
+            className={`cpill caccount-btn${pop === 'account' ? ' on' : ''}`}
+            data-testid="composer-account-btn"
+            title={accountBadge.title}
+            aria-label="订阅账号"
+            aria-haspopup="menu"
+            aria-expanded={pop === 'account'}
+            disabled={offline}
+            onClick={() => onTogglePop('account')}
+          >
+            <span>{accountBadge.label}</span>
+            <Icon name="chev" className="chev" />
+          </button>
+        ) : (
+          <span
+            className="cmodel caccount-static"
+            data-testid="composer-account-pill"
+            title={accountBadge.title}
+          >
+            {accountBadge.label}
+          </span>
+        )
+      ) : null}
       <div className="cbar-acts">
         <ContextRing
           usage={usage}

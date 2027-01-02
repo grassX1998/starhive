@@ -8,6 +8,7 @@ import {
   type ComposerPop,
   type GroupedModelOption,
 } from './composerUtils'
+import type { ComposerAccountOption } from './ComposerBar'
 
 type CatalogCommand = NonNullable<ChatCatalogResponse['commands']>[number]
 
@@ -37,6 +38,9 @@ export interface ComposerPopMenuProps {
   activeGroupKey: string | undefined
   effortOptions: readonly EffortOption[]
   activeEffortValue: string | undefined
+  accountOptions?: readonly ComposerAccountOption[]
+  selectedAccountId?: string
+  onPickAccount?: (accountId: string | undefined) => void
   modelRunningHint: string
   canQueue: boolean
   canSteer: boolean
@@ -62,6 +66,9 @@ export function ComposerPopMenu({
   activeGroupKey,
   effortOptions,
   activeEffortValue,
+  accountOptions,
+  selectedAccountId,
+  onPickAccount,
   modelRunningHint,
   canQueue,
   canSteer,
@@ -329,6 +336,61 @@ export function ComposerPopMenu({
         {modelRunningHint}
       </div>,
     )
+  } else if (pop === 'account' && accountOptions !== undefined && onPickAccount !== undefined) {
+    items.push(
+      <div className="mg" key="mg">
+        订阅账号
+      </div>,
+    )
+    const isAuto = selectedAccountId === undefined
+    items.push(
+      <button
+        key="auto"
+        type="button"
+        role="menuitemradio"
+        aria-checked={isAuto}
+        data-testid="composer-account-opt-auto"
+        className={`mi${isAuto ? ' on' : ''}`}
+        onClick={() => {
+          onPickAccount(undefined)
+          onClosePop()
+        }}
+      >
+        <span className="mchk" aria-hidden="true">
+          {isAuto ? <Icon name="check" /> : null}
+        </span>
+        <span className="nm">自动调度</span>
+        <span className="ds">按 Quota 优先并自动故障转移</span>
+      </button>,
+    )
+    accountOptions.forEach(opt => {
+      const selected = selectedAccountId === opt.id
+      items.push(
+        <button
+          key={opt.id}
+          type="button"
+          role="menuitemradio"
+          aria-checked={selected}
+          data-testid={`composer-account-opt-${opt.id}`}
+          className={`mi${selected ? ' on' : ''}`}
+          onClick={() => {
+            onPickAccount(opt.id)
+            onClosePop()
+          }}
+        >
+          <span className="mchk" aria-hidden="true">
+            {selected ? <Icon name="check" /> : null}
+          </span>
+          <span className="nm">{opt.label}</span>
+          {opt.subtitle !== undefined ? <span className="ds">{opt.subtitle}</span> : null}
+        </button>,
+      )
+    })
+    items.push(
+      <div className="foot" key="foot">
+        指定账号将锁定该账号运行，不自动切换
+      </div>,
+    )
   } else if (pop === 'send') {
     items.push(
       <div className="mg" key="mg">
@@ -404,7 +466,7 @@ export function ComposerPopMenu({
       ? ' narrow mode-pop'
       : pop === 'model'
         ? ' narrow model-pop'
-        : pop === 'effort'
+        : pop === 'effort' || pop === 'account'
           ? ' narrow effort-pop'
           : pop === 'send'
             ? ' narrow'

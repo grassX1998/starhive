@@ -3,6 +3,8 @@ import { z } from 'zod'
 import { accountRuntimeSnapshotSchema } from './accountRuntime.js'
 import {
   accountIdentityFingerprintSchema,
+  accountShareScopeSchema,
+  subscriptionAccountConfigSchema,
   subscriptionAccountEngineSchema,
   subscriptionAccountIdSchema,
 } from './agentConfigSchemas/accounts.js'
@@ -169,3 +171,26 @@ export const accountRevokeResponseSchema = z
   .strict()
 
 export type AccountRevokeResponse = z.infer<typeof accountRevokeResponseSchema>
+
+/** `account.adoptLocal` 请求体（一键纳管目标宿主机既有 ~/.gemini 或 ~/.codex 登录态）。 */
+export const accountAdoptLocalBodySchema = z
+  .object({
+    engine: subscriptionAccountEngineSchema,
+    label: nonEmptyStringSchema.max(128).optional(),
+    accountId: subscriptionAccountIdSchema.optional(),
+    sharedTo: accountShareScopeSchema.optional(),
+    maxConcurrent: z.number().int().min(1).max(64).optional(),
+    egressHint: z.string().max(128).optional(),
+  })
+  .strict()
+
+export type AccountAdoptLocalBody = z.infer<typeof accountAdoptLocalBodySchema>
+
+/** `account.adoptLocal` 响应体（仅返回不含任何凭据的 NS2 账号元数据）。 */
+export const accountAdoptLocalPeerResponseSchema = z
+  .object({
+    account: subscriptionAccountConfigSchema,
+  })
+  .strict()
+
+export type AccountAdoptLocalPeerResponse = z.infer<typeof accountAdoptLocalPeerResponseSchema>

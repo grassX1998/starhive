@@ -11,6 +11,7 @@ import type { PlanDecision } from '../components/chat/PlanCard'
 import { PlanMissionDualFaceBar } from '../components/chat/PlanMissionDualFaceBar'
 import { computeSilentMinutes, isStallBannerVisible } from '../components/chat/stallFormat'
 import { TaskPlanReviewPanel } from '../components/chat/TaskStagingDrafts'
+import { resolveActiveChatAccountSelector, useSubscriptionAccountsContext } from '../components/chat/SubscriptionAccountsContext'
 import { useChatSubscription } from '../components/chat/useChatSubscription'
 import { useHostAgentFilePreview } from '../components/hostAgent/HostAgentFilePreviewModal'
 import type { UiConnection } from '../conn/UiConnection'
@@ -143,6 +144,8 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
   const readOnlySubtask = isSubtaskSummary(props.summary)
   const isArchived = props.summary.archived === true && !reopenedLocally
   const online = props.connection !== null && props.connectionOpen && props.deviceOnline
+  const subAccounts = useSubscriptionAccountsContext()
+  const activeAccountSelector = useMemo(() => resolveActiveChatAccountSelector({ accounts: subAccounts, deviceId: props.deviceId, engine: props.summary.engine, ...(props.summary.accountId !== undefined ? { accountId: props.summary.accountId } : {}), ...(props.summary.accountPinned === true ? { accountPinned: true } : {}) }), [subAccounts, props.deviceId, props.summary.engine, props.summary.accountId, props.summary.accountPinned])
 
   const stallSummary = useMemo(() => {
     const s = props.summary
@@ -591,6 +594,7 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
               features,
               catalog,
               ...(state.model !== undefined ? { model: state.model } : {}),
+              ...(activeAccountSelector !== undefined ? { accountSelector: activeAccountSelector } : {}),
               onSetMode: mode => void handleSetMode(mode),
               onSetModel: handleSetModel,
             }}

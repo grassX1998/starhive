@@ -398,7 +398,11 @@ export async function dispatchBrokerRequest(
           'engine web login is not enabled on this broker',
         )
       }
-      const session = await ctx.engineLogin.start(engine, frame.body.method)
+      const session = await ctx.engineLogin.start(
+        engine,
+        frame.body.method,
+        frame.body.accountId !== undefined ? { accountId: frame.body.accountId } : undefined,
+      )
       return { session }
     }
     case 'engines.loginPoll': {

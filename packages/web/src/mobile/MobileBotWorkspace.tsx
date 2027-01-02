@@ -106,7 +106,7 @@ export interface MobileBotWorkspaceProps {
   onOpenChat?: (deviceId: string, chat: ChatSummary) => void
   onOpenMission?: (deviceId: string, chat: ChatSummary) => void
   onOpenTask: (chatId: string, projectPath?: string, deviceId?: string) => void
-  onCreateChat?: (deviceId: string, cwd: string, engine: ChatEngine, firstMessage: string) => Promise<void>
+  onCreateChat?: (deviceId: string, cwd: string, engine: ChatEngine, firstMessage: string, accountOptions?: { accountId?: string; accountPinned?: boolean }) => Promise<void>
   onQuickApproveChat?: (deviceId: string, chat: ChatSummary, decision: 'once' | 'reject') => Promise<void>
   onOpenQuickIdea: (botId: string) => void
   onRefreshChats?: (deviceId: string) => void

@@ -188,7 +188,7 @@ export interface ComposerSendOptions {
   mentions?: readonly ChatMention[]
 }
 
-export type ComposerPop = 'slash' | 'mention' | 'mode' | 'model' | 'effort' | 'send' | null
+export type ComposerPop = 'slash' | 'mention' | 'mode' | 'model' | 'effort' | 'account' | 'send' | null
 
 export const EFFORT_LABEL: Record<string, string> = {
   minimal: '极低',

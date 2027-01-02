@@ -1,4 +1,13 @@
 import {
+  accountAdoptLocalResponseSchema,
+  accountDeleteResponseSchema,
+  accountLoginCancelResponseSchema,
+  accountLoginPollResponseSchema,
+  accountLoginStartResponseSchema,
+  accountLoginSubmitResponseSchema,
+  accountPatchResponseSchema,
+  accountRefreshQuotaResponseSchema,
+  accountsListResponseSchema,
   agentConfigGetResponseSchema,
   agentConfigImportApplyResponseSchema,
   agentConfigImportScanResponseSchema,
@@ -24,6 +33,21 @@ import {
   engineVersionsCheckResponseSchema,
   engineVersionsPutResponseSchema,
   usageQueryResponseSchema,
+  type AccountAdoptLocalRequest,
+  type AccountAdoptLocalResponse,
+  type AccountDeleteResponse,
+  type AccountLoginCancelRequest,
+  type AccountLoginCancelResponse,
+  type AccountLoginPollRequest,
+  type AccountLoginPollResponse,
+  type AccountLoginStartRequest,
+  type AccountLoginStartResponse,
+  type AccountLoginSubmitRequest,
+  type AccountLoginSubmitResponse,
+  type AccountPatchRequest,
+  type AccountPatchResponse,
+  type AccountRefreshQuotaResponse,
+  type AccountsListResponse,
   type AgentConfigGetResponse,
   type AgentConfigImportApplyRequest,
   type AgentConfigImportApplyResponse,
@@ -310,6 +334,56 @@ export class AgentConfigApi {
       'POST',
       `/api/devices/${encodeURIComponent(deviceId)}/engines/login/${encodeURIComponent(sessionId)}/cancel`,
       deviceEngineLoginCancelResponseSchema,
+      {},
+    )
+  }
+
+  listAccounts(): Promise<AccountsListResponse> {
+    return this.request('GET', '/api/accounts', accountsListResponseSchema)
+  }
+
+  startAccountLogin(body: AccountLoginStartRequest): Promise<AccountLoginStartResponse> {
+    return this.request('POST', '/api/accounts/login/start', accountLoginStartResponseSchema, body)
+  }
+
+  pollAccountLogin(body: AccountLoginPollRequest): Promise<AccountLoginPollResponse> {
+    return this.request('POST', '/api/accounts/login/poll', accountLoginPollResponseSchema, body)
+  }
+
+  submitAccountLogin(body: AccountLoginSubmitRequest): Promise<AccountLoginSubmitResponse> {
+    return this.request('POST', '/api/accounts/login/submit', accountLoginSubmitResponseSchema, body)
+  }
+
+  cancelAccountLogin(body: AccountLoginCancelRequest): Promise<AccountLoginCancelResponse> {
+    return this.request('POST', '/api/accounts/login/cancel', accountLoginCancelResponseSchema, body)
+  }
+
+  adoptLocalAccount(body: AccountAdoptLocalRequest): Promise<AccountAdoptLocalResponse> {
+    return this.request('POST', '/api/accounts/adopt-local', accountAdoptLocalResponseSchema, body)
+  }
+
+  updateAccount(accountId: string, body: AccountPatchRequest): Promise<AccountPatchResponse> {
+    return this.request(
+      'PATCH',
+      `/api/accounts/${encodeURIComponent(accountId)}`,
+      accountPatchResponseSchema,
+      body,
+    )
+  }
+
+  deleteAccount(accountId: string): Promise<AccountDeleteResponse> {
+    return this.request(
+      'DELETE',
+      `/api/accounts/${encodeURIComponent(accountId)}`,
+      accountDeleteResponseSchema,
+    )
+  }
+
+  refreshAccountQuota(accountId: string): Promise<AccountRefreshQuotaResponse> {
+    return this.request(
+      'POST',
+      `/api/accounts/${encodeURIComponent(accountId)}/refresh-quota`,
+      accountRefreshQuotaResponseSchema,
       {},
     )
   }

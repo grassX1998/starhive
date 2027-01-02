@@ -433,6 +433,8 @@ export const enginesLoginStartBodySchema = z
   .object({
     engine: engineIdentifierSchema,
     method: engineLoginMethodSchema.optional(),
+    /** 可选：指定隔离账号 ID（^acc_[a-z0-9]{8,24}$），写入 <root>/state/accounts/<id>/。 */
+    accountId: z.string().regex(/^acc_[a-z0-9]{8,24}$/, 'invalid account id').optional(),
   })
   .strict()
 

@@ -78,6 +78,8 @@ export function buildSummaryFromCached(
   const resolvedTitle = resolveSummaryTitle(meta, cached.fallbackTitle)
   if (resolvedTitle !== undefined) summary.title = resolvedTitle
   if (meta.engineVersion !== undefined) summary.engineVersion = meta.engineVersion
+  if (meta.accountId !== undefined) summary.accountId = meta.accountId
+  if (meta.accountPinned === true) summary.accountPinned = true
   if (meta.closedAt !== undefined) summary.closedAt = meta.closedAt
   if (meta.archived !== undefined) summary.archived = meta.archived
   if (meta.kind !== undefined) summary.kind = meta.kind
@@ -168,6 +170,8 @@ export async function collectSnapshot(
       const input: ChatSnapshotInput = { fromSeq }
       const result = (await deps.requestHost(runtime, 'snapshot', input)) as ChatSnapshotResult
       const brokerSummaryPatch: Partial<ChatSummary> = {
+        ...(meta.accountId !== undefined ? { accountId: meta.accountId } : {}),
+        ...(meta.accountPinned === true ? { accountPinned: true } : {}),
         ...(meta.archived !== undefined ? { archived: meta.archived } : {}),
         ...(meta.archiveReason !== undefined ? { archiveReason: meta.archiveReason } : {}),
         ...(meta.worktree !== undefined ? { worktree: meta.worktree } : {}),

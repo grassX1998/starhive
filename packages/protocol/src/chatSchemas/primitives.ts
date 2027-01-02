@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { subscriptionAccountIdSchema } from '../agentConfigSchemas/accounts.js'
 import {
   filePathSchema,
   nonEmptyStringSchema,
@@ -480,6 +481,10 @@ const chatSummaryObjectSchema = z
     runningBgTasks: z.number().int().nonnegative().optional(),
     /** 引擎版本（锁定的制品版本）；未知时省略。 */
     engineVersion: z.string().min(1).max(64).optional(),
+    /** 订阅账号池：当前对话绑定或自动调度选中的账号 ID（缺省表示未绑定/非订阅账号池）。 */
+    accountId: subscriptionAccountIdSchema.optional(),
+    /** 订阅账号池：是否由用户在创建时显式锁定账号（锁定后禁止自动故障转移切号）。 */
+    accountPinned: z.boolean().optional(),
     /** chat.close 后写入；列表默认不返回已关闭对话。 */
     closedAt: timestampSchema.optional(),
     /** chat.v3：chat.archive 设置；仅当协商了 chat.v3 的连接在摘要中看到（旧连接由 gateway 投影剥离）。 */

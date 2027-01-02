@@ -111,8 +111,9 @@ export const STARHIVE_AGENT_CRON_CONFIG_SKILL: SystemSkillDefinition = {
 ## 1. 引擎、AgentConfig 与渲染边界
 
 - **引擎与自动热更新**：3 个对称引擎（\`agy\` / \`codex\` / \`dsh\`）；\`agy\` 与 \`dsh\` 共享 ACP stdio 底座，\`dsh\` 支持隔离前缀 \`npm-package\` 与 \`latest\`/\`next\`/\`alpha\` 通道。开启 \`engineUpdate.autoUpdate\` 自动检查并经 \`retain\`/\`release\` 零中断热切。
-- **核心配置域**（NS2 \`agent.config\`，活跃 \`root\`/\`member\` 节点可写）：\`engines\`（启停/鉴权/默认模型）、\`engineUpdate\`、\`providers\`（扁平模型目录 + \`SecretRef\`）、\`hostAgent\`（\`defaultModel\` / \`dreamModel\`）、\`instructions\`、\`skills\`、\`skillSources\`、\`mcp\`、\`deviceOverrides\`。
-- **关键接口**：\`GET/PUT /api/agent-config\`、\`POST /api/agent-config/model-test\`（连通性测试）、\`POST /api/agent-config/skill-sources/:id/sync\`、\`/api/devices/:id/engines*\`；Bot 控制面 \`list_skill_sources\` / \`manage_skill_source\`。
+- **核心配置域**（NS2 \`agent.config\`，活跃 \`root\`/\`member\` 节点可写）：\`engines\`（启停/鉴权/默认模型）、\`engineUpdate\`、\`accounts\`（\`agy\`/\`codex\` 订阅账号池零密钥元数据，含 \`hostDeviceId\`/\`storageKind\`/\`sharedTo\`/\`enabled\`/\`maxConcurrent\`/\`egressHint\`）、\`providers\`（扁平模型目录 + \`SecretRef\`）、\`hostAgent\`（\`defaultModel\` / \`dreamModel\`）、\`instructions\`、\`skills\`、\`skillSources\`、\`mcp\`、\`deviceOverrides\`。
+- **关键接口**：\`GET/PUT /api/agent-config\`、\`POST /api/agent-config/model-test\`（连通性测试）、\`POST /api/agent-config/skill-sources/:id/sync\`、\`/api/devices/:id/engines*\`、\`/api/accounts\`（列表 / \`login/{start,poll,submit,cancel}\` / \`adopt-local\` 一键纳管 / \`PATCH|DELETE /:id\` / \`POST /:id/refresh-quota\`）；Bot 控制面 \`list_skill_sources\` / \`manage_skill_source\`。
+- **订阅账号池与跨机租借边界**：\`refresh_token\` 仅存宿主机 \`<root>/state/accounts/<id>/\`（\`0600\`）或 \`host-home\` 原生目录，严禁跨机分发或写入 NS2；远端节点经 \`:8445\` mTLS \`account.lend\` 仅租借短期 \`access_token\`，由宿主机单主刷新与单点采集 Quota（经 5s 心跳汇总），多账号自动按 Quota 调度并在 429/401 时故障转移；跨机共享默认 \`sharedTo: 'all'\`，建议共享节点配置统一出口代理或 Tailnet Exit Node 防上游风控。
 - **渲染目录与防双份注入**：渲染产物位于 \`<root>/state/agent-config/<rev>/<engine>/\`；**严禁**在 \`CODEX_HOME\`、\`<rev>/agy/\` 或 \`<rev>/dsh/\` 下手写 \`AGENTS.md\`（Codex 走 \`model_instructions_file\`、Agy 走 ACP \`systemPrompt.append\`、DSH 走 \`instructions.md + starhive.patch.yml\`，重复写入会导致全局指令双份加载）。
 - **Skills 订阅源红线**：URL 仅允许 \`https://\`、\`ssh://\` 或 \`user@host:path\`（禁 \`file://\`、\`http://\`、\`ext::\`、内嵌密码）；拉取强制禁 symlinks/hooks/submodules；外部 Skill 名称禁止与内置 \`SYSTEM_SKILLS\` 冲突。
 

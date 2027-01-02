@@ -1,5 +1,7 @@
 import {
   normalizeAccountRuntimeSnapshotAt,
+  type AccountAdoptLocalBody,
+  type AccountAdoptLocalPeerResponse,
   type AccountRuntimeSnapshot,
   type SubscriptionAccountConfig,
   type SubscriptionAccountEngine,
@@ -11,7 +13,11 @@ import type { AccountLeaseClient } from './leaseClient.js'
 import type { HostQuotaProber } from './quotaProber.js'
 import type { HostAccountRefresher } from './refresher.js'
 import type { AccountScheduler } from './scheduler.js'
-import { resolveHostAccountCredentialLocation } from './store.js'
+import {
+  AccountStoreError,
+  bindHostHomeAccount,
+  resolveHostAccountCredentialLocation,
+} from './store.js'
 import { redactAccountSecrets } from './tokenCodec.js'
 
 const STATUS_REFRESH_TIMEOUT_MS = 15_000
@@ -481,4 +487,35 @@ function triggerHostQuotaRefreshAfterRateLimit(
         `remote account.status quota refresh failed for ${account.id}: ${redactAccountSecrets(String(error))}`,
       )
     })
+}
+
+/** 一键纳管本机既有 ~/.gemini / ~/.codex 登录态为 `host-home` 订阅账号（绝不复制 refresh_token）。 */
+export async function adoptLocalHostAccount(
+  deps: { root: string; home?: string; selfDeviceId: string; now: () => number },
+  body: AccountAdoptLocalBody,
+): Promise<AccountAdoptLocalPeerResponse> {
+  if (deps.home === undefined || deps.home.trim().length === 0) {
+    throw new BrokerRequestError('NOT_FOUND', '当前节点未配置宿主 HOME 目录，无法纳管本机登录')
+  }
+  const defaultLabel = body.engine === 'agy' ? 'Antigravity 本机订阅' : 'Codex 本机订阅'
+  try {
+    const account = await bindHostHomeAccount({
+      root: deps.root,
+      home: deps.home,
+      engine: body.engine,
+      hostDeviceId: deps.selfDeviceId,
+      label: body.label?.trim() || defaultLabel,
+      ...(body.accountId !== undefined ? { accountId: body.accountId } : {}),
+      ...(body.sharedTo !== undefined ? { sharedTo: body.sharedTo } : {}),
+      ...(body.maxConcurrent !== undefined ? { maxConcurrent: body.maxConcurrent } : {}),
+      ...(body.egressHint !== undefined ? { egressHint: body.egressHint } : {}),
+      now: () => new Date(deps.now()),
+    })
+    return { account }
+  } catch (error) {
+    if (error instanceof AccountStoreError && error.code === 'HOST_HOME_UNAVAILABLE') {
+      throw new BrokerRequestError('NOT_FOUND', `本机未检测到可用的 ${body.engine} 官方订阅登录态`)
+    }
+    throw error
+  }
 }

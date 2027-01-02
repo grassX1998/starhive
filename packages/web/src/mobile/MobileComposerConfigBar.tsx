@@ -8,6 +8,7 @@ import type {
 import { useState, type ReactNode } from 'react'
 
 import { modeOptions } from '../components/chat/composerUtils'
+import type { ChatAccountSelectorConfig } from '../components/chat/SubscriptionAccountsContext'
 import { useComposerModel } from '../components/chat/useComposerModel'
 import { CHAT_UI } from '../copy'
 import { Icon } from '../icons'
@@ -24,6 +25,8 @@ export interface MobileComposerConfigProps {
   modelLabel?: string
   onSetMode: (mode: ChatMode) => void
   onSetModel?: (patch: { model: string; effort?: string }) => Promise<boolean>
+  /** 订阅账号池轻量指示或选择（仅多账号或已绑定账号时展示）。 */
+  accountSelector?: ChatAccountSelectorConfig
 }
 
 export interface MobileComposerConfigBarProps extends MobileComposerConfigProps {
@@ -32,7 +35,7 @@ export interface MobileComposerConfigBarProps extends MobileComposerConfigProps 
   disabled: boolean
 }
 
-type ActiveSheet = 'none' | 'mode' | 'model' | 'effort'
+type ActiveSheet = 'none' | 'mode' | 'model' | 'effort' | 'account'
 
 /** 移动端对话输入栏轻量配置条 + 底部 ActionSheet：模式 / 模型 / 思考强度切换。 */
 export function MobileComposerConfigBar(props: MobileComposerConfigBarProps): ReactNode {
@@ -64,6 +67,21 @@ export function MobileComposerConfigBar(props: MobileComposerConfigBarProps): Re
 
   const canSetModel = props.features.has('setModel') && modelTitle !== undefined
   const showEffort = canSetModel && effortOptions.length > 0 && activeEffortLabel !== undefined
+  const accountSelector = props.accountSelector
+  const accountInteractive =
+    accountSelector !== undefined &&
+    accountSelector.onSelectAccount !== undefined &&
+    accountSelector.options.length >= 2
+  const accountPillLabel =
+    accountSelector === undefined
+      ? undefined
+      : accountSelector.onSelectAccount !== undefined
+        ? accountSelector.selectedAccountId !== undefined
+          ? `账号：${accountSelector.options.find(o => o.id === accountSelector.selectedAccountId)?.label ?? accountSelector.selectedAccountId}`
+          : '账号：自动'
+        : accountSelector.activeAccountLabel
+  const showAccountPill =
+    accountSelector !== undefined && (accountInteractive || accountPillLabel !== undefined)
   const standardGroups = modelGroups.filter(group => group.category !== 'orchestrator')
   const orchestratorGroups = modelGroups.filter(group => group.category === 'orchestrator')
 
@@ -112,6 +130,31 @@ export function MobileComposerConfigBar(props: MobileComposerConfigBarProps): Re
             <span>{activeEffortLabel}</span>
             <Icon name="chev" className="chev" />
           </button>
+        ) : null}
+
+        {showAccountPill && accountPillLabel !== undefined ? (
+          accountInteractive ? (
+            <button
+              type="button"
+              className="m-composer-cfg-pill"
+              data-testid={`${props.testIdPrefix}-account-pill`}
+              aria-label="订阅账号"
+              title={accountSelector?.activeAccountTitle}
+              disabled={props.disabled}
+              onClick={() => setSheet('account')}
+            >
+              <span className="m-composer-cfg-pill-text">{accountPillLabel}</span>
+              <Icon name="chev" className="chev" />
+            </button>
+          ) : (
+            <span
+              className="m-composer-cfg-static"
+              data-testid={`${props.testIdPrefix}-account-pill`}
+              title={accountSelector?.activeAccountTitle}
+            >
+              {accountPillLabel}
+            </span>
+          )
         ) : null}
       </div>
 
@@ -245,6 +288,61 @@ export function MobileComposerConfigBar(props: MobileComposerConfigBarProps): Re
           </div>
         </div>
       </MobileBottomSheet>
+
+      {accountInteractive && accountSelector !== undefined ? (
+        <MobileBottomSheet
+          open={sheet === 'account'}
+          title="订阅账号"
+          onClose={() => setSheet('none')}
+        >
+          <div className="m-cfg-sheet-list" data-testid={`${props.testIdPrefix}-account-sheet`}>
+            <button
+              type="button"
+              className={`m-card${accountSelector.selectedAccountId === undefined ? ' active-outline' : ''}`}
+              data-testid={`${props.testIdPrefix}-account-opt-auto`}
+              onClick={() => {
+                accountSelector.onSelectAccount?.(undefined)
+                setSheet('none')
+              }}
+            >
+              <div className="m-card-row">
+                <span className="m-card-title">自动调度</span>
+                {accountSelector.selectedAccountId === undefined ? (
+                  <span className="muted small">当前</span>
+                ) : null}
+              </div>
+              <div className="muted small" style={{ marginTop: 2 }}>
+                按 Quota 优先并自动故障转移
+              </div>
+            </button>
+            {accountSelector.options.map(option => {
+              const selected = option.id === accountSelector.selectedAccountId
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  className={`m-card${selected ? ' active-outline' : ''}`}
+                  data-testid={`${props.testIdPrefix}-account-opt-${option.id}`}
+                  onClick={() => {
+                    accountSelector.onSelectAccount?.(option.id)
+                    setSheet('none')
+                  }}
+                >
+                  <div className="m-card-row">
+                    <span className="m-card-title">{option.label}</span>
+                    {selected ? <span className="muted small">当前</span> : null}
+                  </div>
+                  {option.subtitle !== undefined ? (
+                    <div className="muted small" style={{ marginTop: 2 }}>
+                      {option.subtitle}
+                    </div>
+                  ) : null}
+                </button>
+              )
+            })}
+          </div>
+        </MobileBottomSheet>
+      ) : null}
     </>
   )
 }

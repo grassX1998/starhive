@@ -1,15 +1,21 @@
 import {
   getAgentPlugin,
+  type AccountClusterStatus,
+  type AccountPatchRequest,
   type DeviceSummary,
   type EngineName,
   type EngineNpmDistTag,
   type EngineStatus,
+  type LocalAdoptableAccount,
   type ProviderConfig,
+  type SubscriptionAccountConfig,
+  type SubscriptionAccountEngine,
 } from '@starhive/protocol'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import { isApiError } from '../../../api/transport'
 import { AGENT_UI } from '../../../copy'
+import { mergeAccountsWithLiveDevices } from '../../../hooks/useSubscriptionAccounts'
 import { Icon } from '../../../icons'
 import {
   engineAutoUpdateSummary,
@@ -54,7 +60,152 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
   const [loginTarget, setLoginTarget] = useState<{
     device: DeviceSummary
     engine: EngineName
+    accountPool?: {
+      engine: SubscriptionAccountEngine
+      existingAccount?: SubscriptionAccountConfig
+    }
   } | null>(null)
+  const [rawAccounts, setRawAccounts] = useState<AccountClusterStatus[]>([])
+  const [adoptable, setAdoptable] = useState<LocalAdoptableAccount[]>([])
+  const [refreshingAccounts, setRefreshingAccounts] = useState<Record<string, boolean>>({})
+  const [adoptingKeys, setAdoptingKeys] = useState<Record<string, boolean>>({})
+  const [busyAccounts, setBusyAccounts] = useState<Record<string, boolean>>({})
+
+  const loadAccounts = useCallback(async (): Promise<void> => {
+    if (ctx.api.listAccounts === undefined) return
+    try {
+      const res = await ctx.api.listAccounts()
+      setRawAccounts(res.accounts)
+      setAdoptable(res.adoptable)
+    } catch {
+      // 旧节点不支持 /api/accounts 时静默降级
+    }
+  }, [ctx.api])
+
+  useEffect(() => {
+    void loadAccounts()
+  }, [loadAccounts, ctx.config.rev])
+
+  const liveAccounts = useMemo(
+    () => mergeAccountsWithLiveDevices(rawAccounts, ctx.devices),
+    [rawAccounts, ctx.devices],
+  )
+
+  const handleAdoptLocal = async (item: LocalAdoptableAccount): Promise<void> => {
+    if (ctx.api.adoptLocalAccount === undefined) return
+    const key = `${item.deviceId}:${item.engine}`
+    if (adoptingKeys[key] === true) return
+    setAdoptingKeys(prev => ({ ...prev, [key]: true }))
+    try {
+      const res = await ctx.api.adoptLocalAccount({
+        hostDeviceId: item.deviceId,
+        engine: item.engine,
+        sharedTo: 'all',
+      })
+      ctx.onToast(`已纳管 ${item.hostname} 的本机账号「${res.account.label}」并开启全集群共享`)
+      await loadAccounts()
+      if (!ctx.dirty) await ctx.onReloadConfig()
+    } catch (error) {
+      ctx.onToast(appendError('一键纳管本机登录失败', error))
+    } finally {
+      setAdoptingKeys(prev => ({ ...prev, [key]: false }))
+    }
+  }
+
+  const handleUpdateAccount = async (
+    accountId: string,
+    patch: AccountPatchRequest,
+  ): Promise<boolean> => {
+    if (ctx.api.updateAccount === undefined) return false
+    setBusyAccounts(prev => ({ ...prev, [accountId]: true }))
+    try {
+      const res = await ctx.api.updateAccount(accountId, patch)
+      ctx.onToast(`已更新账号「${res.account.label}」`)
+      await loadAccounts()
+      if (!ctx.dirty) await ctx.onReloadConfig()
+      return true
+    } catch (error) {
+      ctx.onToast(appendError('更新账号配置失败', error))
+      return false
+    } finally {
+      setBusyAccounts(prev => ({ ...prev, [accountId]: false }))
+    }
+  }
+
+  const handleToggleAccountEnabled = async (
+    account: SubscriptionAccountConfig,
+    enabled: boolean,
+  ): Promise<void> => {
+    await handleUpdateAccount(account.id, { enabled })
+  }
+
+  const handleDeleteAccount = async (account: SubscriptionAccountConfig): Promise<boolean> => {
+    if (ctx.api.deleteAccount === undefined) return false
+    setBusyAccounts(prev => ({ ...prev, [account.id]: true }))
+    try {
+      await ctx.api.deleteAccount(account.id)
+      ctx.onToast(`已删除账号「${account.label}」`)
+      await loadAccounts()
+      if (!ctx.dirty) await ctx.onReloadConfig()
+      return true
+    } catch (error) {
+      ctx.onToast(appendError('删除账号失败', error))
+      return false
+    } finally {
+      setBusyAccounts(prev => ({ ...prev, [account.id]: false }))
+    }
+  }
+
+  const handleRefreshAccountQuota = async (accountId: string): Promise<void> => {
+    if (ctx.api.refreshAccountQuota === undefined || refreshingAccounts[accountId] === true) return
+    setRefreshingAccounts(prev => ({ ...prev, [accountId]: true }))
+    try {
+      const res = await ctx.api.refreshAccountQuota(accountId)
+      setRawAccounts(prev =>
+        prev.map(item =>
+          item.account.id === accountId
+            ? {
+                ...item,
+                authState: res.snapshot.authState,
+                ...(res.snapshot.authError !== undefined ? { authError: res.snapshot.authError } : {}),
+                ...(res.snapshot.quota !== undefined ? { quota: res.snapshot.quota } : {}),
+                updatedAtMs: res.snapshot.updatedAtMs,
+              }
+            : item,
+        ),
+      )
+      ctx.onToast('已刷新账号 Quota 与认证状态')
+    } catch (error) {
+      ctx.onToast(appendError('刷新账号 Quota 失败', error))
+    } finally {
+      setRefreshingAccounts(prev => ({ ...prev, [accountId]: false }))
+    }
+  }
+
+  const openAddAccountModal = (engine: SubscriptionAccountEngine): void => {
+    const preferred =
+      (!isGlobal ? devices.find(d => d.status === 'online') : undefined) ??
+      ctx.devices.find(d => d.status === 'online') ??
+      ctx.devices[0]
+    if (preferred === undefined) {
+      ctx.onToast('暂无在线节点可用于发起账号登录')
+      return
+    }
+    setLoginTarget({ device: preferred, engine, accountPool: { engine } })
+  }
+
+  const openReloginAccountModal = (account: SubscriptionAccountConfig): void => {
+    const host = ctx.devices.find(d => d.deviceId === account.hostDeviceId)
+    if (host === undefined || host.status !== 'online') {
+      ctx.onToast('宿主机当前离线，无法重新登录')
+      return
+    }
+    setLoginTarget({
+      device: host,
+      engine: account.engine,
+      accountPool: { engine: account.engine, existingAccount: account },
+    })
+  }
 
   const isGlobal = isGlobalScope(ctx.scope)
   const devices = useMemo(
@@ -265,6 +416,25 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
             onProbeAuth={device => void handleProbeAuth(device)}
             onSyncProviderModels={provider => void handleSyncProviderModels(provider)}
             onWebLogin={(device, engine) => setLoginTarget({ device, engine })}
+            {...(ctx.api.listAccounts !== undefined
+              ? {
+                  accountPool: {
+                    accounts: liveAccounts,
+                    adoptable,
+                    refreshingIds: refreshingAccounts,
+                    adoptingKeys,
+                    busyIds: busyAccounts,
+                    onAddAccount: openAddAccountModal,
+                    onReloginAccount: openReloginAccountModal,
+                    onAdoptLocal: item => void handleAdoptLocal(item),
+                    onToggleEnabled: (account, enabled) =>
+                      void handleToggleAccountEnabled(account, enabled),
+                    onUpdateAccount: handleUpdateAccount,
+                    onDeleteAccount: handleDeleteAccount,
+                    onRefreshQuota: accountId => void handleRefreshAccountQuota(accountId),
+                  },
+                }
+              : {})}
           />
         ))}
       </div>
@@ -274,9 +444,30 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
           api={ctx.api}
           device={loginTarget.device}
           engine={loginTarget.engine}
+          {...(loginTarget.accountPool !== undefined
+            ? {
+                accountPool: {
+                  engine: loginTarget.accountPool.engine,
+                  devices: ctx.devices,
+                  initialHostDeviceId: loginTarget.device.deviceId,
+                  ...(loginTarget.accountPool.existingAccount !== undefined
+                    ? { existingAccount: loginTarget.accountPool.existingAccount }
+                    : {}),
+                  onAccountSaved: () => {
+                    void loadAccounts()
+                    if (!ctx.dirty) void ctx.onReloadConfig()
+                  },
+                },
+              }
+            : {})}
           onClose={() => setLoginTarget(null)}
           onToast={ctx.onToast}
           onSucceeded={engines => {
+            if (loginTarget.accountPool !== undefined) {
+              void loadAccounts()
+              if (!ctx.dirty) void ctx.onReloadConfig()
+              return
+            }
             if (engines !== undefined) {
               setProbedEngines(prev => ({ ...prev, [loginTarget.device.deviceId]: engines }))
             } else {

@@ -222,6 +222,10 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
   - 跨引擎 Subagents 表单已从全局 Agent 配置 UI 移除，回归各项目原生文件约定。
 - **Agent 版本自动热更新**：
   - `ZeroHubEngineAutoUpdater` 按极简 `engineUpdate`（`autoUpdate` 开关 + 可选 `dshChannel`）定时检查官方稳定版，经 `retain`/`release` 原子软链平滑热下发至在线及新上线设备，进行中的对话不受影响。
+- **跨机订阅账号池、短期凭据租借与 Quota 调度（`accounts[]` + `:8445` mTLS）**：
+  - **零 `refresh_token` 跨机分发**：NS2 `agent.config.accounts[]` 仅同步零密钥元数据（`id` / `engine` / `label` / `hostDeviceId` / `storageKind` / `sharedTo` / `enabled` / `maxConcurrent` / `egressHint` / `accountEmail` / `identityFingerprint`）；完整 OAuth `refresh_token` 仅留在唯一宿主机 `<root>/state/accounts/<id>/`（`0600` + 防 symlink）或按需一键纳管的宿主机 `~/.gemini`/`~/.codex`（`host-home`，绝不复制凭据）。
+  - **Host 单主刷新 + 单点 Quota 采集**：远端节点经 `:8445` mTLS Peer RPC（`account.lend` / `account.status` / `account.revoke` / `account.adoptLocal`）按需借用剥离 `refresh_token` 的短期 `access_token` 落盘 `<root>/state/account-leases/<id>/`，Host 侧由 `HostAccountRefresher`（单飞去重 + 活跃预续期）与 `HostQuotaProber`（`codex` `wham/usage` + `agy` 串行队列 `AgyQuotaLane`）单点维护，并经 5s 心跳与 `DeviceSummary.accounts` 实时广播脱敏运行态与软并发活跃会话数；禁用/取消共享/节点吊销立刻 `unlent` 清理本地租约。
+  - **多账号调度、故障转移与 UI 闭环**：`AccountScheduler` 按 3 条选号铁律（健康未耗尽 → 非拥挤 → Pace 优先）与 `identityFingerprint` 跨机去重选号，支持会话粘性及零副作用回合 429/401 自动切号；`@starhive/web-server` 提供 `/api/accounts`（列表/隔离网页登录/一键纳管/改名启停与共享范围/删除/手动刷新 Quota）并经 `/ws/ui` 实时推送；Web 端维持极简 4 分栏，将账号池与 Quota 进度条（含重置倒计时与 `agy` Gemini/3P 区分）内嵌至 `agy`/`codex` 引擎卡，桌面端与移动端仅在多账号（`>= 2`）时提供轻量「自动 / 指定账号」覆盖并透传 `chat.create`/`task.create`。
 
 ## 7. 部署：Zero-Hub TLS、Tailnet 接入与服务托管
 

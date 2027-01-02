@@ -1,4 +1,6 @@
 import {
+  accountAdoptLocalBodySchema,
+  accountAdoptLocalPeerResponseSchema,
   accountLendBodySchema,
   accountLendResponseSchema,
   accountRevokeBodySchema,
@@ -220,5 +222,11 @@ export const brokerMeshOps = {
     direction: 'gateway->broker',
     body: accountRevokeBodySchema,
     response: accountRevokeResponseSchema,
+  },
+  'account.adoptLocal': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: accountAdoptLocalBodySchema,
+    response: accountAdoptLocalPeerResponseSchema,
   },
 } as const

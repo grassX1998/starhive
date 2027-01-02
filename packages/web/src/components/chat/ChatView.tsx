@@ -35,6 +35,7 @@ const CatalogSheet = lazyWithRecovery(() =>
 )
 import { UnifiedChatSurface } from '../chatSurface'
 import { ChatComposer, type ComposerSendOptions } from './ChatComposer'
+import { resolveActiveChatAccountSelector, useSubscriptionAccountsContext } from './SubscriptionAccountsContext'
 import { ChatInteractionDock } from './ChatInteractionDock'
 import type { PendingChatAttachment } from './chatAttachments'
 import { ChatViewBanners, chatErrorText, type ChatCatalogStatus, type ChatStallControl } from './ChatViewBanners'
@@ -188,11 +189,10 @@ export function ChatView(props: ChatViewProps): ReactNode {
   const listFeatures = v3 ? features : closedChat ? CLOSED_REPLAY_FEATURES : features
   const [internalSheet, setInternalSheet] = useState<CatalogSheetKind | null>(null)
   const [dismissedErrorKey, setDismissedErrorKey] = useState<string | null>(null)
+  const subAccounts = useSubscriptionAccountsContext()
+  const activeAccountSelector = useMemo(() => resolveActiveChatAccountSelector({ accounts: subAccounts, deviceId: state.deviceId, engine: state.engine, ...(state.summary?.accountId !== undefined ? { accountId: state.summary.accountId } : {}), ...(state.summary?.accountPinned === true ? { accountPinned: true } : {}) }), [subAccounts, state.deviceId, state.engine, state.summary?.accountId, state.summary?.accountPinned])
   const sheet = props.sheet !== undefined ? props.sheet : internalSheet
-  const setSheet = (next: CatalogSheetKind | null): void => {
-    setInternalSheet(next)
-    props.onSetSheet?.(next)
-  }
+  const setSheet = (next: CatalogSheetKind | null): void => { setInternalSheet(next); props.onSetSheet?.(next) }
   const inChildView = props.childView !== null && props.childView !== undefined
   const viewKey = inChildView ? `child:${props.childView!.childRef}` : `chat:${state.deviceId}:${state.chatId}`
   const displayItems = inChildView ? props.childView!.items : state.items
@@ -618,6 +618,7 @@ export function ChatView(props: ChatViewProps): ReactNode {
             {...(props.onQueueEdit === undefined ? {} : { onQueueEdit: props.onQueueEdit })}
             {...(props.onSetModel === undefined ? {} : { onSetModel: props.onSetModel })}
             {...(modelLabel === undefined ? {} : { modelLabel })}
+            {...(activeAccountSelector === undefined ? {} : { accountSelector: activeAccountSelector })}
             {...(features.has('usage') && state.usage !== undefined ? { usage: state.usage } : {})}
             {...(contextLimit === undefined ? {} : { contextLimit })}
             {...(compactionStats === undefined ? {} : { compaction: compactionStats })}

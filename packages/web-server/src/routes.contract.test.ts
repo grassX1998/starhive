@@ -65,6 +65,7 @@ function extractFrontendRoutes(): Array<{ file: string; method: string; rawPath:
         .replace(/\$\{encodeURIComponent\(execId\)\}/g, 'exec-1')
         .replace(/\$\{encodeURIComponent\(sessionId\)\}/g, 'login-1')
         .replace(/\$\{encodeURIComponent\(requestId\)\}/g, 'req-1')
+        .replace(/\$\{encodeURIComponent\(accountId\)\}/g, 'acc_a1b2c3d4e5f6')
 
       routes.push({ file: rel, method, rawPath, path: concretePath })
     }
@@ -106,6 +107,18 @@ function makeAgentConfig(): AgentConfig {
     skills: [],
     mcp: [],
     deviceOverrides: {},
+    accounts: [
+      {
+        id: 'acc_a1b2c3d4e5f6',
+        engine: 'agy',
+        label: 'Test Account',
+        hostDeviceId: 'dev-1',
+        storageKind: 'managed',
+        sharedTo: 'all',
+        enabled: true,
+        createdAt: new Date().toISOString(),
+      },
+    ],
   }
 }
 
@@ -177,6 +190,16 @@ describe('web-server REST 路由契约测试', () => {
               updatedAt: Date.now(),
             },
             engines: makeEngineStatusMap(),
+          }
+        case 'account.status':
+          return {
+            snapshot: {
+              accountId: 'acc_a1b2c3d4e5f6',
+              engine: 'agy',
+              authState: 'ok',
+              activeSessions: 0,
+              updatedAtMs: Date.now(),
+            },
           }
         case 'agentConfig.modelTest':
           return { ok: true, latencyMs: 12 }

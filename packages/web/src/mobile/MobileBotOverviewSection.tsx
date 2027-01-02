@@ -79,6 +79,7 @@ export interface MobileBotOverviewSectionProps {
     cwd: string,
     engine: ChatEngine,
     firstMessage: string,
+    accountOptions?: { accountId?: string; accountPinned?: boolean },
   ) => Promise<void>
   onQuickApproveChat?: (
     deviceId: string,

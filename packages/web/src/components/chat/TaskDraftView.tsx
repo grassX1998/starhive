@@ -2,6 +2,7 @@ import {
   formatInplaceLockedMessage,
   parseInplaceLockedError,
   resolveEffectiveDeliveryPolicy,
+  type AccountClusterStatus,
   type ChatEngine,
   type DeviceSummary,
   type ProjectDeliveryMode,
@@ -27,6 +28,7 @@ import {
   resolveBaseBranchOptions,
   type TaskDeliveryModeChoice,
 } from './taskDraftHelpers'
+import { DraftAccountSelect, useSubscriptionAccountsContext } from './SubscriptionAccountsContext'
 import { TaskDraftWorkspaceSection } from './TaskDraftWorkspaceSection'
 import { TaskIntentPicker } from './TaskIntentControls'
 import { WorktreeSetupCard } from './WorktreeSetupCard'
@@ -38,6 +40,7 @@ export interface TaskDraftViewProps {
   projectPath: string
   device: DeviceSummary | undefined
   enabledEngines?: ReadonlySet<ChatEngine>
+  subscriptionAccounts?: readonly AccountClusterStatus[]
   onOpenEngineSettings?: () => void
   onDismiss: () => void
   onCreated: (chatId: string, engine: ChatEngine) => void
@@ -58,8 +61,11 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
   }, [device, engines])
 
   const gitCapable = deviceCapAvailable(device, 'git')
+  const contextAccounts = useSubscriptionAccountsContext()
+  const subAccounts = props.subscriptionAccounts ?? contextAccounts
   const [mode, setMode] = useState<'task' | 'session'>('task')
   const [engine, setEngine] = useState<ChatEngine>(defaultEngine)
+  const [selectedAccountId, setSelectedAccountId] = useState('')
   const [inspect, setInspect] = useState<ProjectInspectResponse | null>(null)
   const [inspectRev, setInspectRev] = useState(0)
   const [branches, setBranches] = useState<GitBranch[]>([])
@@ -229,7 +235,9 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
     setBusy(true)
     setErrorMsg(null)
     try {
-      const created = await connection.createChat(deviceId, engine, projectPath)
+      const created = selectedAccountId !== ''
+        ? await connection.createChat(deviceId, engine, projectPath, undefined, { accountId: selectedAccountId, accountPinned: true })
+        : await connection.createChat(deviceId, engine, projectPath)
       writeLastEngine(engine)
       try {
         await connection.sendChatV3(deviceId, created.chatId, {
@@ -321,6 +329,7 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
         ...(customSetup !== '' ? { setupCommand: customSetup } : {}),
         ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
         ...(taskIntent !== 'execute' ? { taskIntent } : {}),
+        ...(selectedAccountId !== '' ? { accountId: selectedAccountId, accountPinned: true } : {}),
         initialInput: {
           clientMessageId,
           text: trimmedPrompt,
@@ -527,7 +536,7 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
                     className={`chip${engine === item ? ' on' : ''}`}
                     disabled={disabled}
                     title={st === 'ready' ? KIND_LABEL[item] : engineStateHint(st, item)}
-                    onClick={() => setEngine(item)}
+                    onClick={() => { setEngine(item); setSelectedAccountId('') }}
                   >
                     <Icon name={item} />
                     {KIND_LABEL[item]}
@@ -536,6 +545,8 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
               })}
             </div>
           )}
+
+          <DraftAccountSelect accounts={subAccounts} deviceId={deviceId} engine={engine} value={selectedAccountId} disabled={formLocked} onChange={setSelectedAccountId} />
 
           {mode === 'task' ? (
             <button
@@ -621,17 +632,8 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
             {...(inspect?.vcsKind !== 'non-git' && branchName.trim() !== '' ? { branchHint: branchName.trim() } : {})}
             cancelling={cancelling}
             onCancel={handleCancelSetup}
-            onRetry={() => {
-              setActiveOpId(null)
-              setProgress(null)
-              void launchTask()
-            }}
-            onFallbackSession={() => {
-              setActiveOpId(null)
-              setProgress(null)
-              setMode('session')
-              void launchSession()
-            }}
+            onRetry={() => { setActiveOpId(null); setProgress(null); void launchTask() }}
+            onFallbackSession={() => { setActiveOpId(null); setProgress(null); setMode('session'); void launchSession() }}
           />
         ) : null}
 

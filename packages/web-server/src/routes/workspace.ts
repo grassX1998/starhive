@@ -51,6 +51,7 @@ import {
 } from '../http/helpers.js'
 import type { PeerRouter, WorkspaceRuntimeInfo, ZeroHubWebController } from '../types.js'
 import type { MeshUiHub } from '../ui/hub.js'
+import { handleAccountRoutes } from './accounts.js'
 import { handleAgentConfigExtraRoutes } from './agentConfigExtras.js'
 import { handleBotRoutes } from './bots.js'
 import { handleOnboardingRoutes } from './onboarding.js'
@@ -144,6 +145,23 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         method,
         principal,
         controller,
+        uiHub,
+        workspaceInfo,
+        assertCanWrite: label => assertCanWrite(principal, workspaceInfo, label),
+      })
+      if (handled) return true
+    }
+
+    // 0.2 订阅账号池管理、隔离网页登录、一键纳管与 Quota 刷新路由（/api/accounts*）
+    if (pathname === '/api/accounts' || pathname.startsWith('/api/accounts/')) {
+      const handled = await handleAccountRoutes({
+        req,
+        res,
+        pathname,
+        method,
+        principal,
+        controller,
+        router,
         uiHub,
         workspaceInfo,
         assertCanWrite: label => assertCanWrite(principal, workspaceInfo, label),

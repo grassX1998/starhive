@@ -1,6 +1,8 @@
 import {
   isAccountSharedWithDevice,
   normalizeAccountRuntimeSnapshotAt,
+  type AccountAdoptLocalBody,
+  type AccountAdoptLocalPeerResponse,
   type AccountLendBody,
   type AccountLendResponse,
   type AccountRevokeBody,
@@ -17,6 +19,7 @@ import { silentLogger, type Logger } from '../log.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import {
   ClusterAccountSnapshotStore,
+  adoptLocalHostAccount,
   buildSelfAccountSnapshots,
   coordinateTurnAccountFailure,
   preflightTurnAccount,
@@ -36,6 +39,7 @@ import {
 import { HostQuotaProber, type HostQuotaProberOptions } from './quotaProber.js'
 import { HostAccountRefresher, type HostAccountRefresherOptions } from './refresher.js'
 import { AccountScheduler } from './scheduler.js'
+import { removeAccountStorage } from './store.js'
 import { redactAccountSecrets } from './tokenCodec.js'
 
 export type { SelectedSubscriptionAccountRuntime }
@@ -43,16 +47,8 @@ export type { SelectedSubscriptionAccountRuntime }
 const REVOKE_NOTIFY_TIMEOUT_MS = 5_000
 
 export interface AccountServicePeerTransport extends AccountLeasePeerTransport {
-  sendRevoke?(
-    peerDeviceId: string,
-    body: AccountRevokeBody,
-    timeoutMs: number,
-  ): Promise<AccountRevokeResponse>
-  requestStatus?(
-    hostDeviceId: string,
-    body: AccountStatusBody,
-    timeoutMs: number,
-  ): Promise<AccountStatusResponse>
+  sendRevoke?(peerDeviceId: string, body: AccountRevokeBody, timeoutMs: number): Promise<AccountRevokeResponse>
+  requestStatus?(hostDeviceId: string, body: AccountStatusBody, timeoutMs: number): Promise<AccountStatusResponse>
 }
 
 export interface AccountServiceOptions {
@@ -231,25 +227,14 @@ export class AccountService {
   }
 
   /** 处理远端 Peer 经 :8445 mTLS 发起的 `account.lend` 请求。 */
-  async handlePeerLend(
-    peerDeviceId: string,
-    body: AccountLendBody,
-  ): Promise<AccountLendResponse> {
+  async handlePeerLend(peerDeviceId: string, body: AccountLendBody): Promise<AccountLendResponse> {
     const account = this.findHostedAccount(body.accountId)
     if (account === undefined || account.engine !== body.engine) {
-      throw new BrokerRequestError(
-        'ACCOUNT_NOT_FOUND',
-        `本宿主机未托管账号 ${body.accountId} (${body.engine})`,
-      )
+      throw new BrokerRequestError('ACCOUNT_NOT_FOUND', `本宿主机未托管账号 ${body.accountId} (${body.engine})`)
     }
-    if (!account.enabled) {
-      throw new BrokerRequestError('ACCOUNT_DISABLED', `账号 ${account.id} 已停用`)
-    }
+    if (!account.enabled) throw new BrokerRequestError('ACCOUNT_DISABLED', `账号 ${account.id} 已停用`)
     if (!isAccountSharedWithDevice(account, peerDeviceId)) {
-      throw new BrokerRequestError(
-        'NOT_ALLOWED',
-        `设备 ${peerDeviceId} 不在账号 ${account.id} 的共享白名单内`,
-      )
+      throw new BrokerRequestError('NOT_ALLOWED', `设备 ${peerDeviceId} 不在账号 ${account.id} 的共享白名单内`)
     }
     let borrowers = this.activeBorrowers.get(account.id)
     if (borrowers === undefined) {
@@ -260,9 +245,7 @@ export class AccountService {
 
     try {
       return await this.refresher.lendAccount(account, {
-        ...(body.rejectedTokenHash !== undefined
-          ? { rejectedTokenHash: body.rejectedTokenHash }
-          : {}),
+        ...(body.rejectedTokenHash !== undefined ? { rejectedTokenHash: body.rejectedTokenHash } : {}),
         ...(body.minValidMs !== undefined ? { minValidMs: body.minValidMs } : {}),
       })
     } catch (error) {
@@ -293,30 +276,30 @@ export class AccountService {
         .refreshQuota(account, {
           force: body.forceQuotaRefresh === true,
           urgent: true,
-          ...(body.rateLimitHitAtMs !== undefined
-            ? { rateLimitHitAtMs: body.rateLimitHitAtMs }
-            : {}),
+          ...(body.rateLimitHitAtMs !== undefined ? { rateLimitHitAtMs: body.rateLimitHitAtMs } : {}),
         })
         .catch(error => {
-          this.logger.warn(
-            `force quota refresh for ${account.id} failed: ${redactAccountSecrets(String(error))}`,
-          )
+          this.logger.warn(`force quota refresh for ${account.id} failed: ${redactAccountSecrets(String(error))}`)
         })
     }
     const base = await this.refresher.getHostAccountStatus(account)
     const quota = this.quotaProber.getQuotaSnapshot(account.id)
     const activeSessions = this.getActiveAccountSessionCounts()[account.id] ?? 0
     const snapshot: AccountRuntimeSnapshot = normalizeAccountRuntimeSnapshotAt(
-      {
-        ...base,
-        ...(quota !== undefined ? { quota } : {}),
-        activeSessions,
-      },
+      { ...base, ...(quota !== undefined ? { quota } : {}), activeSessions },
       this.now(),
     )
     this.localHostStatusCache.set(account.id, snapshot)
-    this.snapshots.upsertDeviceSnapshot(this.selfDeviceId, snapshot)
+    this.onLocalAccountSnapshotsChanged?.(this.buildLocalAccountSnapshotsSync())
     return { snapshot }
+  }
+
+  /** 一键纳管本机既有 ~/.gemini / ~/.codex 登录态（仅落盘 meta.json，不复制 refresh_token）。 */
+  async handlePeerAdoptLocal(body: AccountAdoptLocalBody): Promise<AccountAdoptLocalPeerResponse> {
+    return adoptLocalHostAccount(
+      { root: this.root, ...(this.home !== undefined ? { home: this.home } : {}), selfDeviceId: this.selfDeviceId, now: this.now },
+      body,
+    )
   }
 
   /** 处理 Host 经 :8445 mTLS 主动发来的 `account.revoke` 通知，立刻清理本地租约。 */
@@ -350,13 +333,17 @@ export class AccountService {
     for (const [id, prev] of this.prevHostAccounts) {
       const next = nextById.get(id)
       const borrowers = this.activeBorrowers.get(id)
-      if (borrowers === undefined || borrowers.size === 0) continue
-
       if (next === undefined || next.hostDeviceId !== this.selfDeviceId) {
-        await this.notifyBorrowersRevoked(id, 'deleted', [...borrowers])
-        this.activeBorrowers.delete(id)
+        if (prev.storageKind === 'managed') {
+          await removeAccountStorage(this.root, id).catch(() => undefined)
+        }
+        if (borrowers !== undefined && borrowers.size > 0) {
+          await this.notifyBorrowersRevoked(id, 'deleted', [...borrowers])
+          this.activeBorrowers.delete(id)
+        }
         continue
       }
+      if (borrowers === undefined || borrowers.size === 0) continue
       if (!next.enabled && prev.enabled) {
         await this.notifyBorrowersRevoked(id, 'disabled', [...borrowers])
         this.activeBorrowers.delete(id)
