@@ -10,7 +10,8 @@ import {
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { readTxn, stateDir, type TxnPhase } from '../src/txn'
+import { childPidFilePath } from '../src/staleChild'
+import { readTxn, type TxnPhase } from '../src/txn'
 import {
   BEHAVIOR,
   cleanupRootProcesses,
@@ -64,7 +65,7 @@ function writeChildPidFile(
   record: { pid: number; gen?: number; entry?: string; bootId?: string; pidStart?: string },
 ): void {
   writeFileSync(
-    path.join(stateDir(root), 'launcher-child.json'),
+    childPidFilePath(root),
     `${JSON.stringify({ gen: 1, entry: 'releases/v1/main.mjs', ...record })}\n`,
     { mode: 0o600 },
   )
@@ -518,7 +519,13 @@ describe('launcher resume after SIGKILL', () => {
     setCurrent(root, v1)
 
     const first = launch({ confirmMs: 1_000 })
-    await waitFor(() => readTxn(root)?.phase === 'prepared', 'txn prepared')
+    await waitFor(
+      () =>
+        readTxn(root)?.phase === 'prepared' &&
+        existsSync(childPidFilePath(root)) &&
+        logHas(root, 'spawn'),
+      'txn prepared with child pid persisted',
+    )
     await first.killNow()
 
     launch({ confirmMs: 1_000 })
@@ -539,7 +546,13 @@ describe('launcher resume after SIGKILL', () => {
     setCurrent(root, v1)
 
     const first = launch({ confirmMs: 2_000 })
-    await waitFor(() => readTxn(root)?.phase === 'switched', 'txn switched')
+    await waitFor(
+      () =>
+        readTxn(root)?.phase === 'switched' &&
+        existsSync(childPidFilePath(root)) &&
+        logHas(root, 'spawn'),
+      'txn switched with child pid persisted',
+    )
     await first.killNow()
 
     launch({ confirmMs: 2_000 })
@@ -564,8 +577,12 @@ describe('launcher resume after SIGKILL', () => {
 
     const first = launch({ confirmMs: 3_000 })
     await waitFor(
-      () => readTxn(root)?.phase === 'confirming' && countEvents(root, 'v2', 'start') >= 1,
-      'confirming with candidate started',
+      () =>
+        readTxn(root)?.phase === 'confirming' &&
+        countEvents(root, 'v2', 'start') >= 1 &&
+        existsSync(childPidFilePath(root)) &&
+        logHas(root, 'spawn'),
+      'confirming with candidate started and child pid persisted',
     )
     await first.killNow()
 
