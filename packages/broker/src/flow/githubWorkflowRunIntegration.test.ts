@@ -736,4 +736,70 @@ describe('GitHub Workflow Run Poller & Self-Feedback Engine', () => {
       expect(ev.taintSources.length).toBeGreaterThan(0)
     }
   })
+
+  it.each([
+    {
+      name: 'gh CLI HTTP 500 on api.github.com',
+      excerpt: 'HTTP 500 (https://api.github.com/repos/acme/app/releases)',
+      expectedClass: 'transient_infra' as const,
+    },
+    {
+      name: 'gh CLI HTTP 500 with message body on api.github.com',
+      excerpt: 'HTTP 500: Internal Server Error (https://api.github.com/repos/acme/app/releases)',
+      expectedClass: 'transient_infra' as const,
+    },
+    {
+      name: 'gh CLI HTTP 502 on api.github.com',
+      excerpt: 'HTTP 502 (https://api.github.com/repos/acme/app/releases)',
+      expectedClass: 'transient_infra' as const,
+    },
+    {
+      name: 'gh CLI HTTP 503 on uploads.github.com',
+      excerpt: 'HTTP 503 (https://uploads.github.com/repos/acme/app/releases/1/assets)',
+      expectedClass: 'transient_infra' as const,
+    },
+    {
+      name: 'gh CLI HTTP 504 on api.github.com',
+      excerpt: 'HTTP 504 (https://api.github.com/repos/acme/app/actions/runs)',
+      expectedClass: 'transient_infra' as const,
+    },
+    {
+      name: 'local service HTTP 500 stays code_regression',
+      excerpt: 'HTTP 500 (http://127.0.0.1:3000/api)',
+      expectedClass: 'code_regression' as const,
+    },
+    {
+      name: 'spoofed github subdomain HTTP 500 stays code_regression',
+      excerpt: 'HTTP 500 (https://api.github.com.evil.example/repos/acme/app/releases)',
+      expectedClass: 'code_regression' as const,
+    },
+    {
+      name: 'GitHub API HTTP 404 stays code_regression',
+      excerpt: 'HTTP 404 (https://api.github.com/repos/acme/app/releases)',
+      expectedClass: 'code_regression' as const,
+    },
+    {
+      name: 'gh CLI HTTP 500 combined with test failure stays code_regression',
+      excerpt: 'HTTP 500 (https://api.github.com/repos/acme/app/releases)\nFAIL tests/release.test.ts',
+      expectedClass: 'code_regression' as const,
+    },
+  ])('classifyWorkflowRunFailure gh CLI 5xx matrix: $name', ({ excerpt, expectedClass }) => {
+    const res = classifyWorkflowRunFailure(
+      { conclusion: 'failure' },
+      [
+        {
+          id: 9301,
+          name: 'publish-release',
+          status: 'completed',
+          conclusion: 'failure',
+          runnerName: 'GitHub Actions 4',
+          stepsCount: 3,
+          executedStepsCount: 3,
+          failedSteps: ['Create GitHub Release'],
+        },
+      ],
+      [{ jobId: 9301, excerpt, truncated: false, hasLog: true }],
+    )
+    expect(res.failureClass).toBe(expectedClass)
+  })
 })

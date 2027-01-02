@@ -87,7 +87,7 @@ const CODE_REGRESSION_LOG_RE =
   /(?:\berror\s+TS\d+\b|\bAssertionError\b|\bSyntaxError\b|\bTypeError\b|\bReferenceError\b|\bERR_TEST_FAILURE\b|\bFAIL\s+\S+|\bFailed\s+tests?\b|\bELIFECYCLE\b|\bESLint\b[^\n]{0,80}\berror\b|compilation\s+failed|cannot\s+find\s+module|property\s+'[^']+'\s+does\s+not\s+exist|expected\s+.+\s+to\s+(?:be|equal|match|contain))/i
 
 const TRANSIENT_INFRA_LOG_RE =
-  /(?:lost\s+communication\s+with\s+the\s+server|runner\s+has\s+received\s+a\s+shutdown\s+signal|\bECONNRESET\b|\bETIMEDOUT\b|\bEAI_AGAIN\b|\bENOTFOUND\b|\bECONNREFUSED\b|socket\s+hang\s+up|TLS\s+handshake\s+timeout|Could\s+not\s+resolve\s+host|\b502\s+Bad\s+Gateway\b|\b503\s+Service\s+Unavailable\b|\b504\s+Gateway\s+Timeout\b|secondary\s+rate\s+limit|API\s+rate\s+limit\s+exceeded|fetch\s+failed|The\s+job\s+was\s+not\s+acquired\s+by\s+Runner)/i
+  /(?:lost\s+communication\s+with\s+the\s+server|runner\s+has\s+received\s+a\s+shutdown\s+signal|\bECONNRESET\b|\bETIMEDOUT\b|\bEAI_AGAIN\b|\bENOTFOUND\b|\bECONNREFUSED\b|socket\s+hang\s+up|TLS\s+handshake\s+timeout|Could\s+not\s+resolve\s+host|\b502\s+Bad\s+Gateway\b|\b503\s+Service\s+Unavailable\b|\b504\s+Gateway\s+Timeout\b|\bHTTP\s+50[0234](?::[^\n(]{1,120})?\s+\(https:\/\/(?:api|uploads)\.github\.com\/|secondary\s+rate\s+limit|API\s+rate\s+limit\s+exceeded|fetch\s+failed|The\s+job\s+was\s+not\s+acquired\s+by\s+Runner)/i
 
 function githubActionsHeaders(token: string, extra?: Record<string, string>): Record<string, string> {
   return {
