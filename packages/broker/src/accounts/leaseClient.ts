@@ -247,6 +247,16 @@ export class AccountLeaseClient {
     return parsed
   }
 
+  /** 纯内存检查本地是否持有处于安全宽限期内的远端租约（供调度器同步择优，零磁盘 I/O）。 */
+  hasCachedGraceLeaseSync(account: SubscriptionAccountConfig, nowMs = this.now()): boolean {
+    const meta = this.leases.get(account.id)
+    if (meta === undefined) return false
+    if (meta.hostDeviceId !== account.hostDeviceId || meta.engine !== account.engine) return false
+    const graceMinMs =
+      account.engine === 'codex' ? BORROWER_CODEX_GRACE_MIN_MS : BORROWER_AGY_GRACE_MIN_MS
+    return meta.expiresAtMs - nowMs >= graceMinMs
+  }
+
   /** 立刻物理删除本地租约目录与内存缓存（unlent）。 */
   async unlent(accountId: string, reason?: string): Promise<boolean> {
     const validId = assertValidAccountId(accountId)

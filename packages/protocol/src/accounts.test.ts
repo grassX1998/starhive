@@ -10,10 +10,14 @@ import {
   accountRuntimeSnapshotMapSchema,
   accountRuntimeSnapshotSchema,
   agentConfigSchema,
+  buildBrokerHeartbeatBody,
+  buildBrokerHelloBody,
+  deviceSummarySchema,
   effectiveAgentConfigSchema,
   isAccountSharedWithDevice,
   isUiOp,
   mergePreservedAgentConfigUnknownFields,
+  normalizeQuotaSnapshotAt,
   parseBrokerFrame,
   parseBrokerResponse,
   parseStoredAgentConfig,
@@ -250,5 +254,71 @@ describe('account mesh Peer RPC schemas (AC-4)', () => {
       waitedMs: 0,
     })
     expect(leakyCodex.success).toBe(false)
+  })
+
+  it('hello / heartbeat / metrics.update / DeviceSummary 可选携带轻量 accounts 快照，且支持过 resetsAtMs 内存归零', () => {
+    const baseMetrics = {
+      cpuLoad: { load1: 0.1, load5: 0.2, load15: 0.3 },
+      mem: { totalBytes: 1024, usedBytes: 512 },
+      disk: { totalBytes: 2048, usedBytes: 1024 },
+      uptimeSec: 120,
+    }
+    const snap = {
+      accountId: 'acc_a1b2c3d4e5f6',
+      engine: 'codex' as const,
+      authState: 'ok' as const,
+      activeSessions: 2,
+      updatedAtMs: 1_800_000_000_000,
+      quota: {
+        state: 'ok' as const,
+        checkedAtMs: 1_800_000_000_000,
+        windows: [
+          {
+            key: '5h',
+            label: '5h',
+            usedPercent: 95,
+            windowMinutes: 300,
+            resetsAtMs: 1_800_000_050_000,
+          },
+        ],
+      },
+    }
+
+    const hello = buildBrokerHelloBody([], {
+      protocol: 1,
+      version: '1.0.0',
+      hostname: 'node-a',
+      os: 'linux',
+      arch: 'x64',
+      accounts: [snap],
+    })
+    expect(hello.accounts).toHaveLength(1)
+
+    const hb = buildBrokerHeartbeatBody([], { metrics: baseMetrics, accounts: [snap] })
+    expect(hb.accounts?.[0]?.activeSessions).toBe(2)
+
+    const metricsEvt = parseBrokerFrame(
+      JSON.stringify({ t: 'evt', op: 'metrics.update', body: { metrics: baseMetrics, accounts: [snap] } }),
+    )
+    expect(metricsEvt.ok).toBe(true)
+
+    const summary = deviceSummarySchema.safeParse({
+      deviceId: 'dev-a',
+      hostname: 'node-a',
+      os: 'linux',
+      arch: 'x64',
+      version: '1.0.0',
+      status: 'online',
+      lastSeenAt: null,
+      accounts: [snap],
+    })
+    expect(summary.success).toBe(true)
+
+    // 内存过 resetsAtMs 自动归零且不修改原始快照
+    const beforeReset = normalizeQuotaSnapshotAt(snap.quota, 1_800_000_040_000)
+    expect(beforeReset.windows[0]?.usedPercent).toBe(95)
+    const afterReset = normalizeQuotaSnapshotAt(snap.quota, 1_800_000_050_000)
+    expect(afterReset.windows[0]?.usedPercent).toBe(0)
+    expect(snap.quota.windows[0]?.usedPercent).toBe(95)
   })
 })

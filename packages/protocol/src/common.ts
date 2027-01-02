@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { accountRuntimeSnapshotListSchema } from './accountRuntime.js'
 import { base64DecodedBytes, isStandardBase64 } from './base64.js'
 import { MAX_BASE64_CHUNK_CHARS, MAX_PATH_CHARS, MAX_U32 } from './constants.js'
 import { engineStatusMapSchema } from './engines.js'
@@ -454,6 +455,8 @@ export const deviceSummarySchema = z
     linkMode: peerLinkModeSchema.optional(),
     /** 可选：节点终端守护服务（Windows StarhivePtyHost / Linux 托管 tmux）就绪态；旧节点或非托管节点省略。 */
     terminalReady: z.boolean().optional(),
+    /** 可选：节点上报的订阅账号运行态快照（宿主 Quota/authState 与本节点活跃会话数）。 */
+    accounts: accountRuntimeSnapshotListSchema.optional(),
   })
   .strict()
 

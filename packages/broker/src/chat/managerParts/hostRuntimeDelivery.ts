@@ -62,7 +62,7 @@ async function bindRuntimeMeta(
   const needsFallbackRebind =
     meta.configRev > 0 && result.configRev > 0 && meta.configRev !== result.configRev
   const needsAuth = meta.authMode === undefined && result.authMode !== undefined
-  const needsAccount = meta.accountId === undefined && result.accountId !== undefined
+  const needsAccount = result.accountId !== undefined && meta.accountId !== result.accountId
   if (!needsInitialBind && !needsFallbackRebind && !needsAuth && !needsAccount) return
   const patch: Partial<Omit<ChatMeta, 'chatId' | 'engine'>> = {}
   const unset: (keyof ChatMeta)[] = []

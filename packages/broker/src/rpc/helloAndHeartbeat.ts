@@ -1,5 +1,6 @@
 import {
   PROTOCOL_VERSION,
+  type AccountRuntimeSnapshot,
   type BrokerFeature,
   type DeviceCap,
   type DeviceSummary,
@@ -98,6 +99,7 @@ export function buildBrokerLocalSummary(input: {
   engines: EngineManager | null
   metrics?: Metrics
   terminalReady?: boolean
+  accounts?: AccountRuntimeSnapshot[]
   peerPort: number
   web?: NodeWebConfig
 }): DeviceSummary {
@@ -116,6 +118,7 @@ export function buildBrokerLocalSummary(input: {
     lastSeenAt: input.metrics?.sampledAt ?? new Date().toISOString(),
     ...(input.metrics !== undefined ? { metrics: input.metrics } : {}),
     ...(input.terminalReady !== undefined ? { terminalReady: input.terminalReady } : {}),
+    ...(input.accounts !== undefined && input.accounts.length > 0 ? { accounts: input.accounts } : {}),
     home: input.home,
     caps,
     ...(input.tailnet !== null ? { tailnet: input.tailnet } : {}),

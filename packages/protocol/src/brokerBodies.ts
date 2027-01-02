@@ -1,6 +1,10 @@
 import { z } from 'zod'
 
 import {
+  accountRuntimeSnapshotListSchema,
+  type AccountRuntimeSnapshot,
+} from './accountRuntime.js'
+import {
   brokerConfigParamsSchema,
   brokerConfigSchema,
   creatableSessionKindSchema,
@@ -40,6 +44,8 @@ export const heartbeatBodySchema = z
     engines: engineStatusMapSchema.optional(),
     /** 终端守护服务就绪态；旧 broker 或非托管模式省略。 */
     terminalReady: z.boolean().optional(),
+    /** 可选：本节点订阅账号运行态快照（宿主 Quota/authState 与本节点 activeSessions）。 */
+    accounts: accountRuntimeSnapshotListSchema.optional(),
   })
   .strict()
 
@@ -49,6 +55,8 @@ export const metricsUpdateBodySchema = z
     metrics: metricsSchema,
     /** 可选：节点终端守护服务就绪态；旧节点或非托管模式省略。 */
     terminalReady: z.boolean().optional(),
+    /** 可选：本节点订阅账号运行态快照（供全集群心跳聚合 Quota 与软并发计数）。 */
+    accounts: accountRuntimeSnapshotListSchema.optional(),
   })
   .strict()
 
@@ -76,6 +84,8 @@ export const helloBodySchema = z
     webPort: portSchema.optional(),
     /** 终端守护服务就绪态；旧 broker 或非托管模式省略。 */
     terminalReady: z.boolean().optional(),
+    /** 可选：本节点订阅账号运行态快照（宿主 Quota/authState 与本节点 activeSessions）。 */
+    accounts: accountRuntimeSnapshotListSchema.optional(),
   })
   .strict()
 
@@ -98,6 +108,7 @@ export interface BrokerHelloData {
   webBind?: WebBindMode
   webPort?: number
   terminalReady?: boolean
+  accounts?: AccountRuntimeSnapshot[]
 }
 
 /** 构造首个 hello body。 */
@@ -123,6 +134,7 @@ export function buildBrokerHelloBody(
     ...(data.webBind === undefined ? {} : { webBind: data.webBind }),
     ...(data.webPort === undefined ? {} : { webPort: data.webPort }),
     ...(data.terminalReady === undefined ? {} : { terminalReady: data.terminalReady }),
+    ...(data.accounts === undefined ? {} : { accounts: data.accounts }),
   }
   return helloBodySchema.parse(body)
 }
@@ -133,6 +145,7 @@ export interface BrokerHeartbeatData {
   metrics: z.infer<typeof metricsSchema>
   engines?: EngineStatusMap
   terminalReady?: boolean
+  accounts?: AccountRuntimeSnapshot[]
 }
 
 /** 构造 heartbeat body。 */
@@ -144,6 +157,7 @@ export function buildBrokerHeartbeatBody(
     metrics: data.metrics,
     ...(data.engines === undefined ? {} : { engines: data.engines }),
     ...(data.terminalReady === undefined ? {} : { terminalReady: data.terminalReady }),
+    ...(data.accounts === undefined ? {} : { accounts: data.accounts }),
   }
   return heartbeatBodySchema.parse(body)
 }

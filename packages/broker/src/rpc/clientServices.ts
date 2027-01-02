@@ -104,6 +104,7 @@ export interface CreateBrokerServicesParams {
   onFanoutEnginesStatus?: (engines: import('@starhive/protocol').EngineStatusMap) => void
   onFanoutUpdateProgress?: (body: BrokerEvtBody<'update.progress'>) => boolean
   onFanoutUpdateFailed?: (body: BrokerEvtBody<'update.failed'>) => boolean
+  onLocalAccountSnapshotsChanged?: (snapshots: import('@starhive/protocol').AccountRuntimeSnapshot[]) => void
   getDirectReleaseToken?: () => string | undefined
   getDirectReleaseApiBaseUrl?: () => string | undefined
   getDirectReleaseFallbackProxyUrls?: () => readonly string[] | undefined
@@ -260,6 +261,10 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           getEngines: () => enginesRef,
           getSystemEngines: () => systemEngines,
           ...(params.getMeshPeerPool !== undefined ? { getPeerPool: params.getMeshPeerPool } : {}),
+          getActiveAccountSessionCounts: () => chatRef?.getActiveAccountSessionCounts?.() ?? {},
+          ...(params.onLocalAccountSnapshotsChanged !== undefined
+            ? { onLocalAccountSnapshotsChanged: params.onLocalAccountSnapshotsChanged }
+            : {}),
           logger,
         })
   const agentConfig =
@@ -271,7 +276,10 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           engines,
           ...(systemEngines !== null ? { system: systemEngines } : {}),
           ...(accountService !== null
-            ? { resolveBorrowedAccount: input => accountService.resolveBorrowedRuntimePin(input) }
+            ? {
+                resolveBorrowedAccount: input => accountService.resolveBorrowedRuntimePin(input),
+                selectSubscriptionAccount: input => accountService.selectAccountForRuntime(input),
+              }
             : {}),
           pinnedRevs: async () => {
             const metas = await listChatMetas(root)
@@ -502,7 +510,11 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             ? { onUsage: record => { params.onLocalUsageRecord?.(record) } }
             : {}),
           ...(accountService !== null
-            ? { ensureBorrowedTurnLease: input => accountService.ensureBorrowedTurnLease(input) }
+            ? {
+                ensureBorrowedTurnLease: input => accountService.ensureBorrowedTurnLease(input),
+                preflightTurnAccount: input => accountService.preflightTurnAccount(input),
+                handleTurnAccountFailure: input => accountService.handleTurnAccountFailure(input),
+              }
             : {}),
           logger,
           random,

@@ -122,6 +122,8 @@ export interface ChatMeta {
   providerId?: string
   /** 订阅模式绑定的账号 ID（用于会话粘性与 agy 租约重建后保持同账号）。 */
   accountId?: string
+  /** 是否手动锁定账号（为 true 时禁止自动故障转移切号）。 */
+  accountPinned?: boolean
   baseSeq: number
   hostInstances: ChatHostInstanceRecord[]
   pendingNativeConfirms: string[]

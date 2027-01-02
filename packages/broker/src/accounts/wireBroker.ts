@@ -1,4 +1,4 @@
-import type { SubscriptionAccountConfig } from '@starhive/protocol'
+import type { AccountRuntimeSnapshot, SubscriptionAccountConfig } from '@starhive/protocol'
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
@@ -18,13 +18,15 @@ export interface CreateBrokerAccountServiceInput {
   getEngines: () => EngineManager | null
   getSystemEngines: () => SystemEngineProbe | null
   getPeerPool?: () => HostRemotePeerPool | null
+  getActiveAccountSessionCounts?: () => Record<string, number>
+  onLocalAccountSnapshotsChanged?: (snapshots: AccountRuntimeSnapshot[]) => void
   logger: Logger
 }
 
 /**
  * 在 Broker 宿主内装配 `AccountService`：
  * - 优先从 `WorkspaceAgentConfigService`（NS2 最新真相源）读取 `accounts[]`，缺省回退已渲染 `AgentConfigManager`；
- * - 复用 `MtlsPeerPool` 发起 `:8445` mTLS `account.lend` / `account.revoke`。
+ * - 复用 `MtlsPeerPool` 发起 `:8445` mTLS `account.lend` / `account.status` / `account.revoke`。
  */
 export function createBrokerAccountService(input: CreateBrokerAccountServiceInput): AccountService {
   const getAccounts = (): readonly SubscriptionAccountConfig[] => {
@@ -47,6 +49,8 @@ export function createBrokerAccountService(input: CreateBrokerAccountServiceInpu
       ensureConnected: (deviceId, timeoutMs) => pool.ensureConnected(deviceId, timeoutMs),
       requestLend: (hostDeviceId, body, timeoutMs) =>
         pool.request(hostDeviceId, 'account.lend', body, timeoutMs),
+      requestStatus: (hostDeviceId, body, timeoutMs) =>
+        pool.request(hostDeviceId, 'account.status', body, timeoutMs),
       sendRevoke: (peerDeviceId, body, timeoutMs) =>
         pool.request(peerDeviceId, 'account.revoke', body, timeoutMs),
     }
@@ -60,6 +64,12 @@ export function createBrokerAccountService(input: CreateBrokerAccountServiceInpu
     resolveBinPath: engine => input.getEngines()?.installed(engine)?.binPath ?? null,
     getProxyEnv: async () => (await input.getSystemEngines()?.proxyEnv().catch(() => ({}))) ?? {},
     getPeerTransport,
+    ...(input.getActiveAccountSessionCounts !== undefined
+      ? { getActiveAccountSessionCounts: input.getActiveAccountSessionCounts }
+      : {}),
+    ...(input.onLocalAccountSnapshotsChanged !== undefined
+      ? { onLocalAccountSnapshotsChanged: input.onLocalAccountSnapshotsChanged }
+      : {}),
     baseEnv: input.toolsEnv,
     logger: input.logger,
   })

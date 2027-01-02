@@ -3,27 +3,12 @@ import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/p
 import { join, resolve as resolvePath } from 'node:path'
 
 import {
-  ENGINE_NAMES,
-  MAX_AGENT_BLOB_CHUNK_BYTES,
-  buildImportScanResponse,
-  collectSecretRefs,
-  effectiveAgentConfigSchema,
-  getAgentPlugin,
-  resolveAgyMcpServers,
-  systemSkillsFingerprintData,
-  type AgentConfigAppliedBody,
-  type AgentConfigApplyBody,
-  type AgentConfigModelTestResponse,
-  type AgentConfigScanBlobGetBody,
-  type ChatEngine,
-  type EffectiveAgentConfig,
-  type EngineName,
-  type ErrorCode,
-  type HostAgentModelOption,
-  type HostAgentModelSelection,
-  type ImportScan,
-  type McpServer,
-  type ModelProtocol,
+  ENGINE_NAMES, MAX_AGENT_BLOB_CHUNK_BYTES, buildImportScanResponse, collectSecretRefs,
+  effectiveAgentConfigSchema, getAgentPlugin, resolveAgyMcpServers, systemSkillsFingerprintData,
+  type AgentConfigAppliedBody, type AgentConfigApplyBody, type AgentConfigModelTestResponse,
+  type AgentConfigScanBlobGetBody, type ChatEngine, type EffectiveAgentConfig, type EngineName,
+  type ErrorCode, type HostAgentModelOption, type HostAgentModelSelection, type ImportScan,
+  type McpServer, type ModelProtocol,
 } from '@starhive/protocol'
 
 import { getBrokerAgentPlugin } from '../agentPlugins/index.js'
@@ -37,7 +22,9 @@ import { overlayLiveProviderProxy } from '../shared/providerProxy.js'
 import {
   resolveAgyAccountIsolation,
   resolveCodexAccountIsolation,
+  resolveScheduledTuiAccountEnv,
   type BorrowedAccountResolver,
+  type SubscriptionAccountSelector,
 } from './accountIsolation.js'
 import { BlobError, collectBlobRefs, fetchBlobs, sha256Hex, type BlobChunk, type BlobGetter } from './blobs.js'
 import { listHostLlmModels, resolveDreamLlmRoute, resolveHostLlmRoute, type ResolvedHostLlmRoute } from './hostLlmRoute.js'
@@ -87,6 +74,8 @@ export interface AgentConfigManagerOptions {
   modelTestTimeoutMs?: number
   /** 跨机借用订阅账号解析器（未本机托管时向 Host 借用短期租约）。 */
   resolveBorrowedAccount?: BorrowedAccountResolver
+  /** 多账号池调度选择器（接入 AccountScheduler 3 条选号铁律与粘性）。 */
+  selectSubscriptionAccount?: SubscriptionAccountSelector
 }
 
 export interface AgentConfigManager extends AgentRuntimeProvider {
@@ -281,16 +270,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       await mkdir(tmpDir, { recursive: true, mode: 0o700 })
       const builtinTaskMcp = createBuiltinTaskMcp()
       for (const engine of ENGINE_NAMES) {
-        const result = renderEngine(
-          {
-            config,
-            blobs,
-            secrets: secretValue,
-            configDir: engineDir(rev, engine),
-            builtinMcpServers: builtinTaskMcp,
-          },
-          engine,
-        )
+        const result = renderEngine({ config, blobs, secrets: secretValue, configDir: engineDir(rev, engine), builtinMcpServers: builtinTaskMcp }, engine)
         const targetDir = join(tmpDir, engine)
         await writeRenderedFiles(targetDir, result)
         const resolved = resolveEngineProvider(config, engine)
@@ -446,6 +426,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     const accountIso = await resolveAgyAccountIsolation({
       root, home, config, ...(pin !== undefined ? { pin } : {}),
       ...(options.resolveBorrowedAccount !== undefined ? { resolveBorrowedAccount: options.resolveBorrowedAccount } : {}),
+      ...(options.selectSubscriptionAccount !== undefined ? { selectAccount: options.selectSubscriptionAccount } : {}),
     })
     if (!accountIso.ok) return { unavailable: accountIso.unavailable }
     pinRevAndEngine(rev, engine, installed.version)
@@ -513,6 +494,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
         ? await resolveCodexAccountIsolation({
             root, home, config, revDir: revDir(resolvedRev), baseConfigDir: targetDir, ...(pin !== undefined ? { pin } : {}),
             ...(options.resolveBorrowedAccount !== undefined ? { resolveBorrowedAccount: options.resolveBorrowedAccount } : {}),
+            ...(options.selectSubscriptionAccount !== undefined ? { selectAccount: options.selectSubscriptionAccount } : {}),
           })
         : { ok: true as const, value: {} }
     if (!codexAccountIso.ok) return { unavailable: codexAccountIso.unavailable }
@@ -631,7 +613,18 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
 
   async function resolveTuiEnv(engine: ChatEngine): Promise<Record<string, string>> {
     await load()
-    return currentConfig === null ? {} : buildEngineEnv(currentConfig, engine, secretValue).env
+    if (currentConfig === null) return {}
+    const baseEnv = buildEngineEnv(currentConfig, engine, secretValue).env
+    const codexSub = engine === 'codex' && resolveEngineProvider(currentConfig, 'codex').mode === 'subscription'
+    const accEnv = await resolveScheduledTuiAccountEnv({
+      engine, root, home, config: currentConfig,
+      revDir: currentRev !== null && currentRev > 0 ? revDir(currentRev) : null,
+      baseConfigDir: currentRev !== null && currentRev > 0 ? engineDir(currentRev, 'codex') : null,
+      codexSubscriptionMode: codexSub,
+      ...(options.resolveBorrowedAccount !== undefined ? { resolveBorrowedAccount: options.resolveBorrowedAccount } : {}),
+      ...(options.selectSubscriptionAccount !== undefined ? { selectAccount: options.selectSubscriptionAccount } : {}),
+    })
+    return { ...baseEnv, ...accEnv }
   }
 
   return {
