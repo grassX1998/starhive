@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -341,5 +341,256 @@ describe('evaluateSudoPolicy default-deny, structured remote whitelist & bypass 
     const localOnly: SudoPolicy = { enabled: true, allowRemote: false }
     expect(evaluateSudoPolicy(localOnly, { argv: ['timeout', '10', 'id'] }, false, root).allowed).toBe(true)
     expect(evaluateSudoPolicy(localOnly, { shell: 'id' }, false, root).allowed).toBe(true)
+  })
+
+  it('blocks attached short flags, deniedFlags bundles & malformed short tokens in custom remoteRules', () => {
+    const root = makeTempRoot()
+    const allowedDir = join(root, 'allowed')
+    mkdirSync(allowedDir, { recursive: true })
+
+    const makeCustomPolicy = (rules: NonNullable<SudoPolicy['remoteRules']>): SudoPolicy => ({
+      enabled: true,
+      allowRemote: true,
+      remoteProfile: 'custom',
+      remoteRules: rules,
+    })
+
+    const openPathsPolicy = makeCustomPolicy([{ command: 'tar', allowPaths: true }])
+    for (const argv of [
+      ['tar', '-C/etc', '-cf', '-', 'passwd'],
+      ['tar', '-D/var/log', '-cf', '-', 'syslog'],
+      ['tar', '-Hroot@host', '-cf', '-', 'a'],
+      ['tar', '-Mfoo', '-cf', '-', 'a'],
+      ['tar', '-xC/etc', 'passwd'],
+    ]) {
+      expect(
+        evaluateSudoPolicy(openPathsPolicy, { argv }, true, root, undefined, [], 'linux').allowed,
+        argv.join(' '),
+      ).toBe(false)
+    }
+
+    const deniedShortPolicy = makeCustomPolicy([
+      { command: 'grep', allowPaths: true, deniedFlags: ['-f'] },
+    ])
+    for (const argv of [
+      ['grep', '-f/etc/shadow', 'root'],
+      ['grep', '-xf/etc/shadow', 'root'],
+      ['grep', '-lf', 'root'],
+    ]) {
+      expect(
+        evaluateSudoPolicy(deniedShortPolicy, { argv }, true, root, undefined, [], 'linux').allowed,
+        argv.join(' '),
+      ).toBe(false)
+    }
+
+    const constrainedPolicy = makeCustomPolicy([
+      { command: 'grep', allowPaths: false },
+      { command: 'cat', allowPaths: true, allowedPathPrefixes: [allowedDir] },
+      { command: 'echo', allowPaths: true, allowedArgPatterns: ['^[a-z0-9-]+$'] },
+    ])
+    for (const argv of [
+      ['grep', '-f/etc/shadow', 'root'],
+      ['grep', '-xf/etc/shadow', 'root'],
+      ['grep', '-f../etc/shadow', 'root'],
+      ['grep', '-f~/secret', 'root'],
+      ['cat', '-file=/etc/shadow'],
+      ['cat', '-/'],
+      ['echo', '-n123'],
+    ]) {
+      expect(
+        evaluateSudoPolicy(constrainedPolicy, { argv }, true, root, undefined, [], 'linux').allowed,
+        argv.join(' '),
+      ).toBe(false)
+    }
+
+    // 同时配置 allowedFlags 与 deniedFlags 时，deniedFlags 优先拦截短参数组合
+    const precedencePolicy = makeCustomPolicy([
+      { command: 'ls', allowedFlags: ['-l', '-a', '-f'], deniedFlags: ['-f'] },
+    ])
+    expect(
+      evaluateSudoPolicy(precedencePolicy, { argv: ['ls', '-lf'] }, true, root, undefined, [], 'linux').allowed,
+    ).toBe(false)
+    expect(
+      evaluateSudoPolicy(precedencePolicy, { argv: ['ls', '-la'] }, true, root, undefined, [], 'linux').allowed,
+    ).toBe(true)
+  })
+
+  it('blocks symlink, dangling symlink & prefix-boundary escapes in allowedPathPrefixes', () => {
+    const root = makeTempRoot()
+    const allowedDir = join(root, 'allowed')
+    const siblingDir = join(root, 'allowed2')
+    const outsideDir = join(root, 'outside')
+    mkdirSync(allowedDir, { recursive: true })
+    mkdirSync(siblingDir, { recursive: true })
+    mkdirSync(outsideDir, { recursive: true })
+
+    const okFile = join(allowedDir, 'ok.log')
+    const siblingFile = join(siblingDir, 'sibling.log')
+    const secretFile = join(outsideDir, 'secret.txt')
+    writeFileSync(okFile, 'ok\n')
+    writeFileSync(siblingFile, 'sibling\n')
+    writeFileSync(secretFile, 'secret\n')
+
+    const leakFile = join(allowedDir, 'leak-file')
+    const leakDir = join(allowedDir, 'leak-dir')
+    const danglingFile = join(allowedDir, 'dangling-file')
+    const danglingDir = join(allowedDir, 'dangling-dir')
+    symlinkSync(secretFile, leakFile)
+    symlinkSync(outsideDir, leakDir)
+    symlinkSync(join(outsideDir, 'nonexistent.txt'), danglingFile)
+    symlinkSync(join(outsideDir, 'nonexistent-dir'), danglingDir)
+
+    const prefixPolicy: SudoPolicy = {
+      enabled: true,
+      allowRemote: true,
+      remoteProfile: 'custom',
+      remoteRules: [{ command: 'cat', allowPaths: true, allowedPathPrefixes: [allowedDir] }],
+    }
+
+    for (const safeTarget of [okFile, join(allowedDir, 'sub', 'future.log')]) {
+      expect(
+        evaluateSudoPolicy(prefixPolicy, { argv: ['cat', safeTarget] }, true, root, undefined, [], 'linux').allowed,
+        safeTarget,
+      ).toBe(true)
+    }
+
+    for (const blockedTarget of [
+      leakFile,
+      join(leakDir, 'secret.txt'),
+      danglingFile,
+      join(danglingDir, 'child.txt'),
+      join(allowedDir, '..', 'outside', 'secret.txt'),
+      siblingFile,
+      '~/secret.txt',
+      '$HOME/secret.txt',
+      '${HOME}/secret.txt',
+    ]) {
+      expect(
+        evaluateSudoPolicy(prefixPolicy, { argv: ['cat', blockedTarget] }, true, root, undefined, [], 'linux').allowed,
+        blockedTarget,
+      ).toBe(false)
+    }
+
+    // 根路径 `/` 前缀不因 `//` 失真
+    const rootPrefixPolicy: SudoPolicy = {
+      enabled: true,
+      allowRemote: true,
+      remoteProfile: 'custom',
+      remoteRules: [{ command: 'cat', allowPaths: true, allowedPathPrefixes: ['/'] }],
+    }
+    expect(
+      evaluateSudoPolicy(rootPrefixPolicy, { argv: ['cat', okFile] }, true, root, undefined, [], 'linux').allowed,
+    ).toBe(true)
+  })
+
+  it('enforces custom cwd prefix guard, blocks bare/attached symlink escapes & preserves valid short bundles', () => {
+    const root = makeTempRoot()
+    const allowedDir = join(root, 'allowed')
+    const outsideDir = join(root, 'outside')
+    mkdirSync(allowedDir, { recursive: true })
+    mkdirSync(outsideDir, { recursive: true })
+    writeFileSync(join(allowedDir, 'ok.log'), 'ERROR line\n')
+    writeFileSync(join(outsideDir, 'secret.txt'), 'root:x:0:0\n')
+
+    symlinkSync(join(outsideDir, 'secret.txt'), join(allowedDir, 'leak'))
+    symlinkSync(join(outsideDir, 'secret.txt'), join(allowedDir, 'escape'))
+    symlinkSync(join(outsideDir, 'future.txt'), join(allowedDir, 'dangling'))
+    symlinkSync(outsideDir, join(allowedDir, 'dir-link'))
+    symlinkSync(join(outsideDir, 'future-dir'), join(allowedDir, 'dangling-dir'))
+
+    // allowCustomCwd=true 但未开启 allowPaths 时必须拒绝 cwd 绕过
+    const noPathsCwdPolicy: SudoPolicy = {
+      enabled: true,
+      allowRemote: true,
+      remoteProfile: 'custom',
+      remoteRules: [{ command: 'cat', allowCustomCwd: true }],
+    }
+    const noPathsRes = evaluateSudoPolicy(
+      noPathsCwdPolicy,
+      { argv: ['cat', 'shadow'], cwd: '/etc' },
+      true,
+      root,
+      undefined,
+      [],
+      'linux',
+    )
+    expect(noPathsRes.allowed).toBe(false)
+    expect(noPathsRes.denialCode).toBe('REMOTE_CUSTOM_CWD_FORBIDDEN')
+
+    const cwdPrefixPolicy: SudoPolicy = {
+      enabled: true,
+      allowRemote: true,
+      remoteProfile: 'custom',
+      remoteRules: [
+        { command: 'cat', allowPaths: true, allowCustomCwd: true, allowedPathPrefixes: [allowedDir] },
+        { command: 'grep', allowPaths: true, allowCustomCwd: true, allowedPathPrefixes: [allowedDir] },
+        { command: 'ls', allowPaths: true, allowCustomCwd: true, allowedPathPrefixes: [allowedDir] },
+      ],
+    }
+
+    for (const badCwd of [
+      outsideDir,
+      'relative-dir',
+      join(allowedDir, 'dir-link'),
+      join(allowedDir, 'dangling-dir'),
+    ]) {
+      const res = evaluateSudoPolicy(
+        cwdPrefixPolicy,
+        { argv: ['cat', 'ok.log'], cwd: badCwd },
+        true,
+        root,
+        undefined,
+        [],
+        'linux',
+      )
+      expect(res.allowed, badCwd).toBe(false)
+      expect(res.denialCode, badCwd).toBe('REMOTE_CUSTOM_CWD_FORBIDDEN')
+    }
+
+    // 合法 cwd 下的裸名 symlink、悬空 symlink 与纯字母粘连短参数逃逸均被拒绝
+    for (const argv of [
+      ['cat', 'leak'],
+      ['cat', 'dangling'],
+      ['grep', '-fescape', 'root'],
+      ['grep', '-xfescape', 'root'],
+    ]) {
+      expect(
+        evaluateSudoPolicy(
+          cwdPrefixPolicy,
+          { argv, cwd: allowedDir },
+          true,
+          root,
+          undefined,
+          [],
+          'linux',
+        ).allowed,
+        argv.join(' '),
+      ).toBe(false)
+    }
+
+    // 合法裸文件、非文件模式串与纯字母短参数组合继续放行
+    for (const req of [
+      { argv: ['cat', 'ok.log'], cwd: allowedDir },
+      { argv: ['grep', 'ERROR', 'ok.log'], cwd: allowedDir },
+      { argv: ['ls', '-la', allowedDir] },
+      { argv: ['ls', '-la'], cwd: allowedDir },
+    ] satisfies SudoExecRequest[]) {
+      expect(
+        evaluateSudoPolicy(cwdPrefixPolicy, req, true, root, undefined, [], 'linux').allowed,
+        req.argv?.join(' '),
+      ).toBe(true)
+    }
+
+    // 预设规则短参数组合回归
+    for (const argv of [
+      ['ss', '-tulnp'],
+      ['ps', '-ef'],
+      ['systemctl', '-al', 'status', 'nginx'],
+    ]) {
+      expect(
+        evaluateSudoPolicy(readonlyDiagPolicy, { argv }, true, root, undefined, [], 'linux').allowed,
+        argv.join(' '),
+      ).toBe(true)
+    }
   })
 })

@@ -1,5 +1,5 @@
 import { realpathSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 
 import type {
   SudoExecRequest,
@@ -15,9 +15,13 @@ import {
 } from './remotePresets.js'
 import {
   GLOBAL_DENIED_REMOTE_FLAGS,
+  hasDeniedShortFlag,
+  hasExistingPathTargetSync,
   hasPathSeparator,
+  isPathAllowedByPrefixes,
   isShortFlagBundleAllowed,
   matchesAllowedCommand,
+  resolveCanonicalPathStrictSync,
   splitFlagToken,
   validateRemoteAllowedServiceName,
 } from './remoteRuleHelpers.js'
@@ -87,29 +91,102 @@ function isDarwinForbiddenRemoteBinary(bin: string): boolean {
 }
 
 function looksLikePathToken(token: string): boolean {
-  if (token === '~' || token.startsWith('~/') || token.startsWith('$HOME')) return true
+  if (
+    token === '~' ||
+    token.startsWith('~/') ||
+    token.startsWith('$HOME') ||
+    token.startsWith('${HOME}')
+  ) {
+    return true
+  }
   if (token.startsWith('/') || token.startsWith('./') || token.startsWith('../')) return true
   return token.includes('/') || token.includes('\\') || token.includes('..')
+}
+
+function validateCustomCwd(
+  rule: SudoRemoteRule,
+  req: SudoExecRequest,
+): { ok: true; effectiveCwd?: string } | { ok: false; match: BuiltinRemoteMatch } {
+  if (req.cwd === undefined) return { ok: true }
+  const reject = (detail?: string): { ok: false; match: BuiltinRemoteMatch } => ({
+    ok: false,
+    match: {
+      matched: false,
+      denialCode: 'REMOTE_CUSTOM_CWD_FORBIDDEN',
+      denialReason: detail ?? `远程规则 "${rule.id ?? rule.command}" 禁止自定义 cwd`,
+    },
+  })
+
+  if (rule.allowCustomCwd !== true) return reject()
+  if (rule.allowPaths !== true) {
+    return reject(`远程规则 "${rule.id ?? rule.command}" 未允许路径参数，禁止自定义 cwd`)
+  }
+  if (
+    !isAbsolute(req.cwd) ||
+    req.cwd === '~' ||
+    req.cwd.startsWith('~/') ||
+    req.cwd.startsWith('$HOME') ||
+    req.cwd.startsWith('${HOME}')
+  ) {
+    return reject(`远程规则 "${rule.id ?? rule.command}" 要求自定义 cwd 为绝对路径`)
+  }
+  if (resolveCanonicalPathStrictSync(req.cwd) === null) {
+    return reject(`远程规则 "${rule.id ?? rule.command}" 拒绝无法解析规范路径的自定义 cwd`)
+  }
+  if (
+    rule.allowedPathPrefixes !== undefined &&
+    rule.allowedPathPrefixes.length > 0 &&
+    !isPathAllowedByPrefixes(req.cwd, rule.allowedPathPrefixes)
+  ) {
+    return reject(`远程规则 "${rule.id ?? rule.command}" 拒绝超出 allowedPathPrefixes 的自定义 cwd`)
+  }
+  return { ok: true, effectiveCwd: resolve(req.cwd) }
 }
 
 function validateCustomValueToken(
   token: string,
   rule: SudoRemoteRule,
   argRegexes: Array<RegExp | null> | null,
+  effectiveCwd?: string,
 ): boolean {
+  const hasPathPrefixes = (rule.allowedPathPrefixes?.length ?? 0) > 0
   if (looksLikePathToken(token)) {
     if (rule.allowPaths !== true) return false
-    if (rule.allowedPathPrefixes !== undefined && rule.allowedPathPrefixes.length > 0) {
-      const norm = resolve(token)
-      const matchedPrefix = rule.allowedPathPrefixes.some(prefix => {
-        const normPrefix = resolve(prefix)
-        return norm === normPrefix || norm.startsWith(`${normPrefix}/`)
-      })
-      if (!matchedPrefix) return false
+    if (hasPathPrefixes && !isPathAllowedByPrefixes(token, rule.allowedPathPrefixes!, effectiveCwd)) {
+      return false
+    }
+  } else if (hasPathPrefixes && rule.allowPaths === true) {
+    if (effectiveCwd !== undefined) {
+      if (!isPathAllowedByPrefixes(token, rule.allowedPathPrefixes!, effectiveCwd)) {
+        return false
+      }
+    } else if (
+      hasExistingPathTargetSync(resolve(token)) &&
+      !isPathAllowedByPrefixes(token, rule.allowedPathPrefixes!)
+    ) {
+      return false
     }
   }
   if (argRegexes !== null && argRegexes.length > 0) {
     if (!argRegexes.some(re => re !== null && re.test(token))) return false
+  }
+  return true
+}
+
+function areShortFlagSuffixesWithinPrefixes(
+  flag: string,
+  allowedPathPrefixes: readonly string[],
+  effectiveCwd?: string,
+): boolean {
+  for (let k = 2; k < flag.length; k += 1) {
+    const suffix = flag.slice(k)
+    const candidate = effectiveCwd !== undefined ? resolve(effectiveCwd, suffix) : resolve(suffix)
+    if (
+      (effectiveCwd !== undefined || hasExistingPathTargetSync(candidate)) &&
+      !isPathAllowedByPrefixes(suffix, allowedPathPrefixes, effectiveCwd)
+    ) {
+      return false
+    }
   }
   return true
 }
@@ -122,16 +199,18 @@ function matchCustomRemoteRule(
   args: readonly string[],
 ): BuiltinRemoteMatch {
   if (!matchesAllowedCommand(bin, [rule.command])) return { matched: false }
-  if (req.cwd !== undefined && rule.allowCustomCwd !== true) {
-    return {
-      matched: false,
-      denialCode: 'REMOTE_CUSTOM_CWD_FORBIDDEN',
-      denialReason: `远程规则 "${rule.id ?? rule.command}" 禁止自定义 cwd`,
-    }
-  }
+  const cwdCheck = validateCustomCwd(rule, req)
+  if (!cwdCheck.ok) return cwdCheck.match
+  const effectiveCwd = cwdCheck.effectiveCwd
 
   const allowedFlags = rule.allowedFlags !== undefined ? new Set(rule.allowedFlags) : null
   const deniedFlags = new Set(rule.deniedFlags ?? [])
+  const hasPathPrefixes = (rule.allowedPathPrefixes?.length ?? 0) > 0
+  const hasValueConstraints =
+    rule.allowPaths !== true ||
+    hasPathPrefixes ||
+    (rule.allowedArgPatterns?.length ?? 0) > 0 ||
+    rule.allowCustomCwd === true
   const argRegexes =
     rule.allowedArgPatterns?.map(pat => {
       try {
@@ -153,10 +232,30 @@ function matchCustomRemoteRule(
       if (GLOBAL_DENIED_REMOTE_FLAGS.has(flag) || deniedFlags.has(flag)) return { matched: false }
       if (allowedFlags !== null) {
         const directOk = allowedFlags.has(flag)
-        const bundleOk = inlineValue === undefined && isShortFlagBundleAllowed(tok, allowedFlags)
+        const bundleOk =
+          inlineValue === undefined && isShortFlagBundleAllowed(tok, allowedFlags, deniedFlags)
         if (!directOk && !bundleOk) return { matched: false }
+      } else if (flag.startsWith('-') && !flag.startsWith('--')) {
+        if (flag.length === 2) {
+          if (hasValueConstraints && !/^-[A-Za-z0-9]$/.test(flag)) return { matched: false }
+        } else if (flag.length > 2) {
+          if (hasDeniedShortFlag(flag, deniedFlags)) return { matched: false }
+          if (inlineValue !== undefined) return { matched: false }
+          if (!/^-[A-Za-z]+$/.test(flag)) {
+            if (hasValueConstraints) return { matched: false }
+          } else if (
+            hasPathPrefixes &&
+            rule.allowPaths === true &&
+            !areShortFlagSuffixesWithinPrefixes(flag, rule.allowedPathPrefixes!, effectiveCwd)
+          ) {
+            return { matched: false }
+          }
+        }
       }
-      if (inlineValue !== undefined && !validateCustomValueToken(inlineValue, rule, argRegexes)) {
+      if (
+        inlineValue !== undefined &&
+        !validateCustomValueToken(inlineValue, rule, argRegexes, effectiveCwd)
+      ) {
         return { matched: false }
       }
       continue
@@ -168,7 +267,7 @@ function matchCustomRemoteRule(
       continue
     }
 
-    if (!validateCustomValueToken(tok, rule, argRegexes)) return { matched: false }
+    if (!validateCustomValueToken(tok, rule, argRegexes, effectiveCwd)) return { matched: false }
   }
 
   if (!subcommandMatched) return { matched: false }
