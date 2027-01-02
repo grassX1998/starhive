@@ -414,6 +414,8 @@ export function createTaskOpHandlers(
             : {}),
           workspace,
           ...(input.orchestrator !== undefined ? { orchestrator: input.orchestrator } : {}),
+          ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
+          ...(input.accountPinned === true ? { accountPinned: true } : {}),
           createdAt: stamp,
           updatedAt: stamp,
           configRev: 0,

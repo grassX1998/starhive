@@ -198,6 +198,27 @@ export interface ChatManagerOptions {
     accountId: string
     currentLeaseExpiresAtMs?: number
   }) => Promise<{ action: 'ok' | 'hot_reloaded' | 'restart_required'; expiresAtMs: number }>
+  /** 回合前账号预检（当前绑定账号不可用时决定锁定拒绝或切换新账号）。 */
+  preflightTurnAccount?: (input: {
+    engine: 'agy' | 'codex'
+    accountId: string
+    accountPinned?: boolean
+  }) => {
+    action: 'keep' | 'switch' | 'blocked'
+    nextAccountId?: string
+    nextLabel?: string
+    previousLabel?: string
+    reason?: string
+  }
+  /** 429/401 启动期或零副作用回合失败处理与自动故障转移决策。 */
+  handleTurnAccountFailure?: (input: {
+    engine: 'agy' | 'codex'
+    accountId: string
+    accountPinned?: boolean
+    failureKind: 'rate_limit' | 'auth'
+    excludeAccountIds: readonly string[]
+    authRetriedSameAccount?: boolean
+  }) => Promise<import('../../accounts/clusterState.js').TurnAccountFailureDecision>
   /** 低误报卡死 Watchdog 配置（可选）。 */
   stallWatchdog?: StallWatchdogOptions
 }
@@ -240,6 +261,8 @@ export interface ChatManager {
   appendAndEmitEvent?(chatId: string, event: ChatStreamEvent): Promise<number>
   /** 读取对话内存态活跃度与卡死探测快照（0 磁盘 I/O）。 */
   getActivitySnapshot?(chatId: string): ChatActivitySnapshot | undefined
+  /** 统计当前节点上按订阅账号 ID 分组的活跃运行中会话数（0 磁盘 I/O，供 5s 心跳软并发上报）。 */
+  getActiveAccountSessionCounts?(): Record<string, number>
 }
 
 export interface PendingHostOp {
@@ -382,4 +405,7 @@ export interface ChatManagerOpsContext {
   handleLiveEvent: (runtime: ChatRuntime, seq: number, event: ChatStreamEvent) => void
   restartHostEngine?: (runtime: ChatRuntime) => Promise<boolean>
   ensureBorrowedTurnLease?: ChatManagerOptions['ensureBorrowedTurnLease']
+  preflightTurnAccount?: ChatManagerOptions['preflightTurnAccount']
+  onTurnSendStarted?: (chatId: string, body: unknown) => void
+  tryHandleSyncSendError?: (chatId: string, error: unknown) => Promise<boolean>
 }

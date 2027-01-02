@@ -124,6 +124,10 @@ export interface EngineRuntimePin {
   configRev?: number
   /** 可选：指定本次会话绑定的订阅账号 ID（agy / codex 订阅模式隔离）。 */
   accountId?: string
+  /** 可选：是否手动锁定指定订阅账号（为 true 时禁止自动切号）。 */
+  accountPinned?: boolean
+  /** 可选：本轮故障转移需排除的账号 ID 列表。 */
+  excludeAccountIds?: readonly string[]
   /** 可选：显式覆盖 agy 隔离 `.gemini` 目录（供跨机借用租约注入）。 */
   agyGeminiDir?: string
   /** 可选：显式覆盖 codex 账号 `auth.json` 路径（供跨机借用租约注入）。 */

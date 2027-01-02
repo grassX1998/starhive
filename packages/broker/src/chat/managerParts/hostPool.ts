@@ -80,6 +80,7 @@ export interface HostPoolDeps {
   clearChatsChanged: () => void
   cancelInFlightTasks?: () => Promise<void>
   onRuntimeDisposed?: (chatId: string) => void
+  onLiveEvent?: (chatId: string, event: ChatStreamEvent) => void
 }
 
 export interface ChatHostPool {
@@ -399,10 +400,9 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
 
   function handleLiveEvent(runtime: ChatRuntime, seq: number, event: ChatStreamEvent): void {
     emit(runtime.chatId, seq, event)
+    deps.onLiveEvent?.(runtime.chatId, event)
     if (event.type === 'usage' && event.turn !== undefined && options.onUsage !== undefined) {
-      void reportHostUsageEvent(deliveryDeps, runtime.chatId, seq, event, runtime.runtime).catch(error => {
-        logger.warn(`failed to report usage for ${runtime.chatId}: ${(error as Error).message}`)
-      })
+      void reportHostUsageEvent(deliveryDeps, runtime.chatId, seq, event, runtime.runtime).catch(error => { logger.warn(`failed to report usage for ${runtime.chatId}: ${(error as Error).message}`) })
     }
     if (event.type === 'turn_state') knownTurnStates.set(runtime.chatId, event.state)
     const activityDirty = observeChatActivityEvent(runtime, seq, event, now().getTime()).summaryDirty

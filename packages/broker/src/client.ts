@@ -72,6 +72,7 @@ export class BrokerClient {
   private webController: WebConfigController | null = null
   private peerStartPromise: Promise<void> | null = null
   private peerRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private accountHeartbeatTimer: ReturnType<typeof setInterval> | null = null
   private peerRetryAttempt = 0
   private ready = false
   private startupAutoUpdateScheduled = false
@@ -156,6 +157,14 @@ export class BrokerClient {
         if (this.localWebService === null) this.zh.directReleases?.handleUpdateFailed(this.deviceId, body)
         return runtimeRef?.fanoutUpdateFailed(body) ?? false
       },
+      onLocalAccountSnapshotsChanged: snapshots => {
+        if (this.stopping) return
+        const latest = this.metricsSampler?.latest()
+        if (latest !== undefined && snapshots.length > 0) {
+          runtimeRef?.fanoutMetrics(latest, this.lastTerminalReady, snapshots)
+        }
+        this.localWebService?.notifySelfSummaryChanged()
+      },
       getDirectReleaseToken: () => this.zh.directReleases?.getDirectToken(),
       getDirectReleaseApiBaseUrl: () => this.zh.directReleases?.getDirectApiBaseUrl(),
       getDirectReleaseFallbackProxyUrls: () => this.zh.directReleases?.getDirectFallbackProxyUrls(),
@@ -182,7 +191,8 @@ export class BrokerClient {
       onSampled: metrics => {
         const emit = (): void => {
           if (this.stopping) return
-          this.runtime.fanoutMetrics(metrics, this.lastTerminalReady)
+          const accounts = this.services.accountService?.buildLocalAccountSnapshotsSync()
+          this.runtime.fanoutMetrics(metrics, this.lastTerminalReady, accounts)
           this.localWebService?.notifySelfSummaryChanged()
           reportDeviceMetricsToFlowEngine(this.services.botManager, this.deviceId, metrics)
         }
@@ -258,6 +268,16 @@ export class BrokerClient {
       this.webController = this.localWebService
       this.runtime.setWebController(this.localWebService)
     }
+    this.activePeerPool?.addEventListener({
+      onDeviceChanged: summary => {
+        if (summary.deviceId !== this.deviceId && summary.accounts !== undefined) {
+          this.services.accountService?.onPeerAccountSnapshots(summary.deviceId, summary.accounts)
+        }
+      },
+      onPeerDisconnected: deviceId => {
+        this.services.accountService?.onPeerDisconnected(deviceId)
+      },
+    })
     this.services.deviceRuntime?.attachRemotePool()
     this.services.botManager?.attachRemotePool()
 
@@ -342,6 +362,7 @@ export class BrokerClient {
   buildLocalSummary(): DeviceSummary {
     const web = this.webController?.getConfig().config
     const metrics = this.metricsSampler?.latest()
+    const accounts = this.services.accountService?.buildLocalAccountSnapshotsSync()
     return buildBrokerLocalSummary({
       deviceId: this.deviceId, hostname: this.cfg.hostname, os: this.cfg.os, arch: this.cfg.arch,
       version: this.cfg.version, home: this.cfg.home,
@@ -350,6 +371,7 @@ export class BrokerClient {
       tailnet: this.lastTailnet, engines: this.services.engines, peerPort: this.peerPort,
       ...(metrics !== undefined ? { metrics } : {}),
       ...(this.lastTerminalReady !== undefined ? { terminalReady: this.lastTerminalReady } : {}),
+      ...(accounts !== undefined && accounts.length > 0 ? { accounts } : {}),
       ...(web !== undefined ? { web } : {}),
     })
   }
@@ -374,6 +396,17 @@ export class BrokerClient {
     this.cfg.logger.info(`starting broker in Zero-Hub mode as ${this.deviceId}`)
     startBrokerBackgroundServices(this.services, this.cfg.tmuxManaged, this.tmuxProbe, this.cfg.logger)
     this.metricsSampler.start()
+    if (this.services.accountService !== null && this.accountHeartbeatTimer === null) {
+      this.accountHeartbeatTimer = setInterval(() => {
+        if (this.stopping) return
+        const latest = this.metricsSampler.latest()
+        const accounts = this.services.accountService?.buildLocalAccountSnapshotsSync()
+        if (latest !== undefined && accounts !== undefined && accounts.length > 0) {
+          this.runtime.fanoutMetrics(latest, this.lastTerminalReady, accounts)
+        }
+      }, 5_000)
+      this.accountHeartbeatTimer.unref?.()
+    }
     if (this.cfg.meshOptions?.releaseAutoCheck === true) this.zh.directReleases?.start()
     if (this.cfg.root !== null && this.cfg.meshOptions?.controlSocket === true) {
       this.controlServer = new LocalControlServer({
@@ -491,6 +524,7 @@ export class BrokerClient {
     this.stopping = true
     this.ready = false
     this.metricsSampler.stop()
+    if (this.accountHeartbeatTimer !== null) { clearInterval(this.accountHeartbeatTimer); this.accountHeartbeatTimer = null }
     if (this.peerRetryTimer !== null) { clearTimeout(this.peerRetryTimer); this.peerRetryTimer = null }
     this.tailnetWatcher?.stop(); this.tailnetWatcher = null
     stopBrokerZeroHubServices(this.zh)

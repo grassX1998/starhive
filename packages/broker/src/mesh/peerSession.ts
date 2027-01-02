@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import {
   ChatSummaryChangeTracker,
+  type AccountRuntimeSnapshot,
   type BrokerEvtBody,
   type BrokerEvtOp,
   type BrokerFeature,
@@ -470,8 +471,16 @@ export class DeviceRuntime {
     }
   }
 
-  fanoutMetrics(metrics: Metrics, terminalReady?: boolean): void {
-    const body = terminalReady !== undefined ? { metrics, terminalReady } : { metrics }
+  fanoutMetrics(
+    metrics: Metrics,
+    terminalReady?: boolean,
+    accounts?: AccountRuntimeSnapshot[],
+  ): void {
+    const body: BrokerEvtBody<'metrics.update'> = {
+      metrics,
+      ...(terminalReady !== undefined ? { terminalReady } : {}),
+      ...(accounts !== undefined && accounts.length > 0 ? { accounts } : {}),
+    }
     for (const session of this.sessions) {
       if (session.isClosed || session.isLocal) continue
       session.sendEvent('metrics.update', body)

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
-import { nonEmptyStringSchema, timestampSchema } from '../common.js'
+const nonEmptyStringSchema = z.string().min(1)
+const timestampSchema = z.string().datetime()
 
 /** 首期纳入订阅账号池管理的引擎列表（仅限官方订阅模式：agy 与 codex）。 */
 export const SUBSCRIPTION_ACCOUNT_ENGINES = ['agy', 'codex'] as const

@@ -5,7 +5,8 @@ import {
   subscriptionAccountEngineSchema,
   subscriptionAccountIdSchema,
 } from './agentConfigSchemas/accounts.js'
-import { nonEmptyStringSchema } from './common.js'
+
+const nonEmptyStringSchema = z.string().min(1)
 
 /** agy 配额窗口作用域（codex 省略表示全账号）。 */
 export const QUOTA_WINDOW_SCOPES = ['gemini', '3p'] as const
@@ -87,3 +88,40 @@ export const accountRuntimeSnapshotMapSchema = z.record(
 )
 
 export type AccountRuntimeSnapshotMap = z.infer<typeof accountRuntimeSnapshotMapSchema>
+
+/** 心跳与设备摘要中携带的账号快照数组（上限 128 条）。 */
+export const accountRuntimeSnapshotListSchema = z.array(accountRuntimeSnapshotSchema).max(128)
+
+/**
+ * 内存无感归零单个配额窗口：凡 `resetsAtMs <= nowMs`，立即按 `usedPercent = 0` 返回新视图（不修改入参）。
+ */
+export function normalizeQuotaWindowAt(window: QuotaWindow, nowMs: number): QuotaWindow {
+  if (window.resetsAtMs !== undefined && window.resetsAtMs <= nowMs && window.usedPercent > 0) {
+    return { ...window, usedPercent: 0 }
+  }
+  return window
+}
+
+/** 内存无感归零整份 Quota 快照中的所有已过期窗口（不修改入参）。 */
+export function normalizeQuotaSnapshotAt(
+  snapshot: AccountQuotaSnapshot,
+  nowMs: number,
+): AccountQuotaSnapshot {
+  let changed = false
+  const windows = snapshot.windows.map(win => {
+    const next = normalizeQuotaWindowAt(win, nowMs)
+    if (next !== win) changed = true
+    return next
+  })
+  return changed ? { ...snapshot, windows } : snapshot
+}
+
+/** 内存无感归零单条账号运行态快照中的 Quota 窗口（不修改入参）。 */
+export function normalizeAccountRuntimeSnapshotAt(
+  snapshot: AccountRuntimeSnapshot,
+  nowMs: number,
+): AccountRuntimeSnapshot {
+  if (snapshot.quota === undefined) return snapshot
+  const nextQuota = normalizeQuotaSnapshotAt(snapshot.quota, nowMs)
+  return nextQuota === snapshot.quota ? snapshot : { ...snapshot, quota: nextQuota }
+}

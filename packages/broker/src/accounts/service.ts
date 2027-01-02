@@ -1,10 +1,12 @@
 import {
   isAccountSharedWithDevice,
+  normalizeAccountRuntimeSnapshotAt,
   type AccountLendBody,
   type AccountLendResponse,
   type AccountRevokeBody,
   type AccountRevokeReason,
   type AccountRevokeResponse,
+  type AccountRuntimeSnapshot,
   type AccountStatusBody,
   type AccountStatusResponse,
   type SubscriptionAccountConfig,
@@ -14,6 +16,16 @@ import {
 import { silentLogger, type Logger } from '../log.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import {
+  ClusterAccountSnapshotStore,
+  buildSelfAccountSnapshots,
+  coordinateTurnAccountFailure,
+  preflightTurnAccount,
+  selectAccountForRuntime,
+  type SelectedSubscriptionAccountRuntime,
+  type TurnAccountFailureDecision,
+  type TurnAccountPreflightResult,
+} from './clusterState.js'
+import {
   AccountLeaseClient,
   BORROWER_AGY_RESTART_THRESHOLD_MS,
   BORROWER_CODEX_HOT_RENEW_THRESHOLD_MS,
@@ -21,8 +33,12 @@ import {
   type EnsureAccountLeaseOptions,
   type MaterializedAccountLease,
 } from './leaseClient.js'
+import { HostQuotaProber, type HostQuotaProberOptions } from './quotaProber.js'
 import { HostAccountRefresher, type HostAccountRefresherOptions } from './refresher.js'
+import { AccountScheduler } from './scheduler.js'
 import { redactAccountSecrets } from './tokenCodec.js'
+
+export type { SelectedSubscriptionAccountRuntime }
 
 const REVOKE_NOTIFY_TIMEOUT_MS = 5_000
 
@@ -32,6 +48,11 @@ export interface AccountServicePeerTransport extends AccountLeasePeerTransport {
     body: AccountRevokeBody,
     timeoutMs: number,
   ): Promise<AccountRevokeResponse>
+  requestStatus?(
+    hostDeviceId: string,
+    body: AccountStatusBody,
+    timeoutMs: number,
+  ): Promise<AccountStatusResponse>
 }
 
 export interface AccountServiceOptions {
@@ -42,6 +63,8 @@ export interface AccountServiceOptions {
   resolveBinPath: (engine: SubscriptionAccountEngine) => string | null
   getProxyEnv?: () => Promise<Record<string, string>>
   getPeerTransport: () => AccountServicePeerTransport | null
+  getActiveAccountSessionCounts?: () => Record<string, number>
+  onLocalAccountSnapshotsChanged?: (snapshots: AccountRuntimeSnapshot[]) => void
   baseEnv?: Readonly<NodeJS.ProcessEnv>
   refresherOverrides?: Partial<
     Pick<
@@ -52,6 +75,19 @@ export interface AccountServiceOptions {
       | 'agyCmdTimeoutMs'
       | 'codexCmdTimeoutMs'
       | 'preRenewPollIntervalMs'
+    >
+  >
+  quotaProberOverrides?: Partial<
+    Pick<
+      HostQuotaProberOptions,
+      | 'fetchCodexWham'
+      | 'fetchCodexAppServerRateLimits'
+      | 'runAgyQuota'
+      | 'codexWhamTimeoutMs'
+      | 'codexAppServerTimeoutMs'
+      | 'agyCmdTimeoutMs'
+      | 'schedulerTickMs'
+      | 'forceDebounceMs'
     >
   >
   lendTimeoutMs?: number
@@ -75,19 +111,27 @@ export interface ResolvedBorrowedRuntimePin {
 }
 
 /**
- * 订阅账号租借与刷新协调服务（统一封装 Host Refresher 与 Borrower LeaseClient）：
- * - Host 侧：处理 `account.lend` / `account.status`（严格校验 sharedTo 白名单），维护单主刷新与活跃预续期，
- *   并在账号停用/取消共享/删除时主动广播 `account.revoke`；
- * - Borrower 侧：处理 `account.revoke`、按需借用短期凭据、NS2 变更即时 `unlent` 清理、
- *   以及回合前租约检查（codex 热覆写 / agy 平滑重建）。
+ * 订阅账号租借、单点 Quota 采集与多账号调度协调服务：
+ * - Host 侧：处理 `account.lend` / `account.status`，维护单主刷新、活跃预续期与单点 Quota 采集；
+ * - Borrower 侧：处理 `account.revoke`、按需借用短期凭据、NS2 变更即时 `unlent` 清理；
+ * - 集群调度侧：通过 5s 心跳聚合全集群 Quota 与 `activeSessions`，落地 3 条选号铁律与 429/401 故障转移。
  */
 export class AccountService {
   readonly selfDeviceId: string
   readonly refresher: HostAccountRefresher
+  readonly quotaProber: HostQuotaProber
   readonly leaseClient: AccountLeaseClient
+  readonly scheduler: AccountScheduler
+  readonly snapshots = new ClusterAccountSnapshotStore()
 
+  private readonly root: string
+  private readonly home: string | undefined
   private readonly getAccounts: () => readonly SubscriptionAccountConfig[]
   private readonly getPeerTransport: () => AccountServicePeerTransport | null
+  private readonly getActiveAccountSessionCounts: () => Record<string, number>
+  private readonly onLocalAccountSnapshotsChanged:
+    | ((snapshots: AccountRuntimeSnapshot[]) => void)
+    | undefined
   private readonly now: () => number
   private readonly logger: Logger
 
@@ -95,11 +139,17 @@ export class AccountService {
   private readonly activeBorrowers = new Map<string, Set<string>>()
   /** 上次观察到的本机宿主机账号快照，用于检测禁用/取消共享/删除变更。 */
   private prevHostAccounts = new Map<string, SubscriptionAccountConfig>()
+  /** 宿主机本机账号最近一次异步探测到的脱敏运行态缓存（供 5s 心跳纯内存零 I/O 读取）。 */
+  private readonly localHostStatusCache = new Map<string, AccountRuntimeSnapshot>()
 
   constructor(options: AccountServiceOptions) {
+    this.root = options.root
+    this.home = options.home
     this.selfDeviceId = options.selfDeviceId
     this.getAccounts = options.getAccounts
     this.getPeerTransport = options.getPeerTransport
+    this.getActiveAccountSessionCounts = options.getActiveAccountSessionCounts ?? (() => ({}))
+    this.onLocalAccountSnapshotsChanged = options.onLocalAccountSnapshotsChanged
     this.now = options.now ?? (() => Date.now())
     this.logger = options.logger ?? silentLogger
 
@@ -127,11 +177,49 @@ export class AccountService {
       logger: this.logger,
     })
 
+    this.scheduler = new AccountScheduler({
+      selfDeviceId: options.selfDeviceId,
+      getAccounts: options.getAccounts,
+      getClusterSnapshots: () => {
+        this.refreshSelfSnapshotsIntoStore()
+        return this.snapshots.getMap()
+      },
+      isDeviceOnline: deviceId =>
+        deviceId === this.selfDeviceId || (this.getPeerTransport()?.isOnline?.(deviceId) ?? false),
+      hasOfflineGraceLease: (account, nowMs) =>
+        this.leaseClient.hasCachedGraceLeaseSync(account, nowMs),
+      now: this.now,
+    })
+
+    this.quotaProber = new HostQuotaProber({
+      root: options.root,
+      ...(options.home !== undefined ? { home: options.home } : {}),
+      selfDeviceId: options.selfDeviceId,
+      getAccounts: options.getAccounts,
+      resolveBinPath: options.resolveBinPath,
+      refresher: this.refresher,
+      getActiveSessionCount: accountId => this.getActiveAccountSessionCounts()[accountId] ?? 0,
+      ...(options.getProxyEnv !== undefined ? { getProxyEnv: options.getProxyEnv } : {}),
+      ...(options.baseEnv !== undefined ? { baseEnv: options.baseEnv } : {}),
+      ...(options.quotaProberOverrides ?? {}),
+      onQuotaUpdated: (accountId, quota) => {
+        const acc = this.getAccounts().find(item => item.id === accountId)
+        this.scheduler.onQuotaRefreshed(accountId, quota, acc?.identityFingerprint, this.now())
+        const next = this.buildLocalAccountSnapshotsSync()
+        this.onLocalAccountSnapshotsChanged?.(next)
+      },
+      now: this.now,
+      ...(options.random !== undefined ? { random: options.random } : {}),
+      logger: this.logger,
+    })
+
     this.snapshotHostAccounts(this.getAccounts())
   }
 
   start(): void {
     this.refresher.startPreRenew()
+    this.quotaProber.start()
+    void this.refreshLocalHostStatusCache().catch(() => undefined)
     void this.leaseClient.reconcileWithAccounts(this.getAccounts()).catch(error => {
       this.logger.warn(`initial lease reconcile failed: ${redactAccountSecrets(String(error))}`)
     })
@@ -139,6 +227,7 @@ export class AccountService {
 
   stop(): void {
     this.refresher.stopPreRenew()
+    this.quotaProber.stop()
   }
 
   /** 处理远端 Peer 经 :8445 mTLS 发起的 `account.lend` 请求。 */
@@ -184,7 +273,7 @@ export class AccountService {
     }
   }
 
-  /** 处理远端 Peer 经 :8445 mTLS 发起的 `account.status` 请求。 */
+  /** 处理远端 Peer 经 :8445 mTLS 发起的 `account.status` 请求（支持 `forceQuotaRefresh` 单飞刷新）。 */
   async handlePeerStatus(
     peerDeviceId: string,
     body: AccountStatusBody,
@@ -199,7 +288,34 @@ export class AccountService {
         `设备 ${peerDeviceId} 无权查询账号 ${account.id} 状态`,
       )
     }
-    const snapshot = await this.refresher.getHostAccountStatus(account)
+    if (body.forceQuotaRefresh === true || body.rateLimitHitAtMs !== undefined) {
+      await this.quotaProber
+        .refreshQuota(account, {
+          force: body.forceQuotaRefresh === true,
+          urgent: true,
+          ...(body.rateLimitHitAtMs !== undefined
+            ? { rateLimitHitAtMs: body.rateLimitHitAtMs }
+            : {}),
+        })
+        .catch(error => {
+          this.logger.warn(
+            `force quota refresh for ${account.id} failed: ${redactAccountSecrets(String(error))}`,
+          )
+        })
+    }
+    const base = await this.refresher.getHostAccountStatus(account)
+    const quota = this.quotaProber.getQuotaSnapshot(account.id)
+    const activeSessions = this.getActiveAccountSessionCounts()[account.id] ?? 0
+    const snapshot: AccountRuntimeSnapshot = normalizeAccountRuntimeSnapshotAt(
+      {
+        ...base,
+        ...(quota !== undefined ? { quota } : {}),
+        activeSessions,
+      },
+      this.now(),
+    )
+    this.localHostStatusCache.set(account.id, snapshot)
+    this.snapshots.upsertDeviceSnapshot(this.selfDeviceId, snapshot)
     return { snapshot }
   }
 
@@ -254,6 +370,97 @@ export class AccountService {
     }
 
     this.snapshotHostAccounts(nextAccounts)
+    void this.refreshLocalHostStatusCache().catch(() => undefined)
+  }
+
+  /** 接收远端节点经 5s 心跳 / `/peer/info` 上报的账号运行态快照，实时驱动调度器与冷却解冻。 */
+  onPeerAccountSnapshots(
+    peerDeviceId: string,
+    list: readonly AccountRuntimeSnapshot[],
+  ): void {
+    if (peerDeviceId === this.selfDeviceId) return
+    const nowMs = this.now()
+    this.snapshots.replaceDeviceSnapshots(peerDeviceId, list)
+    for (const snap of list) {
+      this.scheduler.observeSnapshot(peerDeviceId, snap, nowMs)
+    }
+  }
+
+  /** 远端节点断线时立刻清零其活跃会话软并发计数。 */
+  onPeerDisconnected(peerDeviceId: string): void {
+    if (peerDeviceId === this.selfDeviceId) return
+    this.snapshots.markDeviceDisconnected(peerDeviceId)
+  }
+
+  /** 异步刷新本机托管账号的脱敏认证状态缓存。 */
+  async refreshLocalHostStatusCache(): Promise<void> {
+    const hosted = this.getAccounts().filter(item => item.hostDeviceId === this.selfDeviceId)
+    const hostedIds = new Set(hosted.map(item => item.id))
+    for (const id of [...this.localHostStatusCache.keys()]) {
+      if (!hostedIds.has(id)) this.localHostStatusCache.delete(id)
+    }
+    for (const acc of hosted) {
+      const snap = await this.refresher.getHostAccountStatus(acc).catch(() => null)
+      if (snap !== null) this.localHostStatusCache.set(acc.id, snap)
+    }
+    this.refreshSelfSnapshotsIntoStore()
+  }
+
+  /** 纯内存构造本节点需随 5s 心跳 / `/peer/info` 广播的轻量账号运行态快照数组。 */
+  buildLocalAccountSnapshotsSync(): AccountRuntimeSnapshot[] {
+    return this.refreshSelfSnapshotsIntoStore()
+  }
+
+  /** 统一选号与隔离路径解析（接入 `AgentConfigManager.resolve` 与 `resolveTuiEnv`）。 */
+  selectAccountForRuntime(input: {
+    engine: SubscriptionAccountEngine
+    preferredAccountId?: string
+    accountPinned?: boolean
+    excludeAccountIds?: readonly string[]
+  }): Promise<SelectedSubscriptionAccountRuntime> {
+    return selectAccountForRuntime(
+      {
+        root: this.root,
+        ...(this.home !== undefined ? { home: this.home } : {}),
+        selfDeviceId: this.selfDeviceId,
+        scheduler: this.scheduler,
+        quotaProber: this.quotaProber,
+        leaseClient: this.leaseClient,
+        now: this.now,
+        logger: this.logger,
+      },
+      input,
+    )
+  }
+
+  /** 回合前预检当前绑定账号健康状态。 */
+  preflightTurnAccount(input: {
+    engine: SubscriptionAccountEngine; accountId: string; accountPinned?: boolean
+  }): TurnAccountPreflightResult {
+    return preflightTurnAccount({ getAccounts: this.getAccounts, scheduler: this.scheduler }, input)
+  }
+
+  /** 429 / 401 启动期或零副作用回合失败处理与同引擎自动故障转移决策。 */
+  handleTurnAccountFailure(input: {
+    engine: SubscriptionAccountEngine; accountId: string; accountPinned?: boolean
+    failureKind: 'rate_limit' | 'auth'; excludeAccountIds: readonly string[]; authRetriedSameAccount?: boolean
+  }): Promise<TurnAccountFailureDecision> {
+    const transport = this.getPeerTransport()
+    return coordinateTurnAccountFailure(
+      {
+        selfDeviceId: this.selfDeviceId, getAccounts: this.getAccounts, scheduler: this.scheduler,
+        refresher: this.refresher, quotaProber: this.quotaProber, leaseClient: this.leaseClient,
+        ...(transport?.requestStatus !== undefined
+          ? { requestRemoteStatus: (hostId, body, timeoutMs) => transport.requestStatus!(hostId, body, timeoutMs) }
+          : {}),
+        onRemoteSnapshotReceived: (deviceId, snapshot) => {
+          this.snapshots.upsertDeviceSnapshot(deviceId, snapshot)
+          this.scheduler.observeSnapshot(deviceId, snapshot, this.now())
+        },
+        now: this.now, logger: this.logger,
+      },
+      input,
+    )
   }
 
   /** 响应设备吊销事件：清理来自被吊销 Host 的本地租约，并从活跃借用记录移除该设备。 */
@@ -388,6 +595,20 @@ export class AccountService {
       accountLeaseExpiresAtMs: lease.expiresAtMs,
       accountIsBorrowed: true,
     }
+  }
+
+  private refreshSelfSnapshotsIntoStore(): AccountRuntimeSnapshot[] {
+    const list = buildSelfAccountSnapshots({
+      selfDeviceId: this.selfDeviceId,
+      accounts: this.getAccounts(),
+      activeSessionCounts: this.getActiveAccountSessionCounts(),
+      localHostStatusCache: this.localHostStatusCache,
+      isCircuitBroken: id => this.refresher.isCircuitBroken(id),
+      getQuotaSnapshot: id => this.quotaProber.getQuotaSnapshot(id),
+      nowMs: this.now(),
+    })
+    this.snapshots.replaceDeviceSnapshots(this.selfDeviceId, list)
+    return list
   }
 
   private findHostedAccount(accountId: string): SubscriptionAccountConfig | undefined {

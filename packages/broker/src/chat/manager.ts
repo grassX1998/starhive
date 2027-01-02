@@ -23,6 +23,7 @@ import {
   type ChatMeta,
 } from './log.js'
 import { createChatHostPool } from './managerParts/hostPool.js'
+import { ChatTurnFailoverController } from './managerParts/accountFailover.js'
 import { createChatOpDispatcher } from './managerParts/ops.js'
 import { pruneOrphanReadonlyWorktrees } from './managerParts/readonlyWorktree.js'
 import { pruneEmptyChatDirs, pruneExpiredArchivedBackups } from './storage/archivedBackup.js'
@@ -134,6 +135,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
 
   let cancelInFlightTasks: () => Promise<void> = async () => undefined
   let clearStallWatchdogChat: (chatId: string) => void = () => undefined
+  let onLiveEventForFailover: (chatId: string, event: ChatStreamEvent) => void = () => undefined
   const hostPool = createChatHostPool({
     options,
     logger,
@@ -151,8 +153,31 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     notifyChatsChanged,
     clearChatsChanged: () => chatsChanged.clear(),
     cancelInFlightTasks: () => cancelInFlightTasks(),
-    onRuntimeDisposed: chatId => clearStallWatchdogChat(chatId),
+    onRuntimeDisposed: chatId => {
+      clearStallWatchdogChat(chatId)
+      failoverController.clearChat(chatId)
+    },
+    onLiveEvent: (chatId, event) => onLiveEventForFailover(chatId, event),
   })
+
+  const failoverController = new ChatTurnFailoverController({
+    root,
+    logger,
+    now,
+    getActiveAccountId: chatId => {
+      const rt = runtimes.get(chatId)?.runtime
+      return rt !== null && rt !== undefined && !('unavailable' in rt) ? rt.accountId : undefined
+    },
+    ...(options.handleTurnAccountFailure !== undefined
+      ? { handleTurnAccountFailure: options.handleTurnAccountFailure }
+      : {}),
+    appendAndEmitEvent: (chatId, event) => appendAndEmitEvent(chatId, event),
+    restartHostForAccountSwitch: chatId => hostPool.restartHostEngine(hostPool.runtimeFor(chatId)),
+    resendTurnBody: async retryBody => {
+      await dispatch('chat.send', retryBody)
+    },
+  })
+  onLiveEventForFailover = (chatId, event) => failoverController.observeLiveEvent(chatId, event)
 
   const { dispatch, subtaskHandlers, cancelAllInFlightTasks } = createChatOpDispatcher({
     root,
@@ -219,6 +244,11 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     ...(options.ensureBorrowedTurnLease !== undefined
       ? { ensureBorrowedTurnLease: options.ensureBorrowedTurnLease }
       : {}),
+    ...(options.preflightTurnAccount !== undefined
+      ? { preflightTurnAccount: options.preflightTurnAccount }
+      : {}),
+    onTurnSendStarted: (chatId, body) => failoverController.recordTurnSend(chatId, body),
+    tryHandleSyncSendError: (chatId, error) => failoverController.tryHandleSyncSendError(chatId, error),
   })
   cancelInFlightTasks = cancelAllInFlightTasks
 
@@ -245,6 +275,22 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
 
   function getActivitySnapshot(chatId: string) {
     return buildChatActivitySnapshot(runtimes.get(chatId), now().getTime())
+  }
+
+  function getActiveAccountSessionCounts(): Record<string, number> {
+    const counts: Record<string, number> = {}
+    for (const [chatId, rt] of runtimes) {
+      if (rt.stopping) continue
+      const active =
+        rt.starting !== null ||
+        rt.currentTurnId !== null ||
+        knownTurnStates.get(chatId) === 'running'
+      if (!active) continue
+      const resolved = rt.runtime
+      if (resolved === null || 'unavailable' in resolved || resolved.accountId === undefined) continue
+      counts[resolved.accountId] = (counts[resolved.accountId] ?? 0) + 1
+    }
+    return counts
   }
 
   async function sendSystemPrompt(input: SendSystemPromptInput): Promise<void> {
@@ -397,6 +443,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     syncWorktreeBranch,
     isHostAlive,
     getActivitySnapshot,
+    getActiveAccountSessionCounts,
     invalidateChatSummary,
     attachSubtaskLink: subtaskHandlers.attachSubtaskLink,
     updateSubtaskLinkSnapshot: subtaskHandlers.updateSubtaskLinkSnapshot,

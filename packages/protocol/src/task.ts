@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { subscriptionAccountIdSchema } from './agentConfigSchemas/accounts.js'
 
 import { filePathSchema, nonEmptyStringSchema, opaqueIdSchema, sourceTrustSchema } from './common.js'
 import { MAX_CHAT_TEXT_CHARS } from './constants.js'
@@ -192,6 +193,10 @@ export const taskCreateBodyObjectSchema = z
     stagingDrafts: z.array(flowStagingDraftSchema).max(20).optional(),
     /** 任务归属总控元信息（由 Bot / 跨设备调用方在 task.create 时原子写入，消除启动竞态）。 */
     orchestrator: taskOrchestratorRefSchema.optional(),
+    /** 可选：首选或指定订阅账号 ID（仅 agy / codex 订阅模式生效）。 */
+    accountId: subscriptionAccountIdSchema.optional(),
+    /** 可选：是否锁定指定订阅账号（为 true 时禁止自动故障转移切号）。 */
+    accountPinned: z.boolean().optional(),
     initialInput: taskInitialInputSchema.optional(),
     clientProto: chatClientProtoSchema.optional(),
   })

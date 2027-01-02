@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { subscriptionAccountIdSchema } from '../agentConfigSchemas/accounts.js'
 import { base64DataSchema, filePathSchema, nonEmptyStringSchema, opaqueIdSchema } from '../common.js'
 import {
   MAX_CHAT_ATTACHMENTS_PER_MESSAGE,
@@ -32,6 +33,10 @@ const chatCreateBodyObjectSchema = z
     cwd: filePathSchema,
     /** 省略时取该引擎默认模式（defaultChatModeFor）。 */
     mode: chatModeSchema.optional(),
+    /** 可选：指定订阅账号 ID（仅 agy / codex 订阅模式生效）。 */
+    accountId: subscriptionAccountIdSchema.optional(),
+    /** 可选：是否手动锁定指定账号（为 true 时禁止自动故障转移切号）。 */
+    accountPinned: z.boolean().optional(),
     /** gateway 按 Web 连接的 chat.v3 协商结果填入（broker 只读）。 */
     clientProto: chatClientProtoSchema.optional(),
   })

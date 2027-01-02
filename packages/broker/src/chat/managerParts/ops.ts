@@ -212,8 +212,19 @@ export function createChatOpDispatcher(
         )
       }
       await prepareBorrowedAccountBeforeSend(ctx, body.chatId)
+      ctx.onTurnSendStarted?.(body.chatId, body)
     }
-    const res = await forwardSend(body)
+    let res: Record<string, never>
+    try {
+      res = await forwardSend(body)
+    } catch (error) {
+      if (isRecord(body) && typeof body.chatId === 'string' && ctx.tryHandleSyncSendError !== undefined) {
+        if (await ctx.tryHandleSyncSendError(body.chatId, error)) res = {}
+        else throw error
+      } else {
+        throw error
+      }
+    }
     if (isRecord(body) && typeof body.chatId === 'string') {
       const cid = typeof body.clientMessageId === 'string' ? body.clientMessageId : ''
       const isInternal =

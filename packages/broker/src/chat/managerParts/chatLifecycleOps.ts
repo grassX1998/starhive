@@ -125,6 +125,10 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       baseSeq: 0,
       hostInstances: [],
       pendingNativeConfirms: [],
+      ...(typeof body.accountId === 'string' && body.accountId.length > 0
+        ? { accountId: body.accountId }
+        : {}),
+      ...(body.accountPinned === true ? { accountPinned: true } : {}),
       ...(body.cronScout === true ? { cronScout: true } : {}),
     }
     await ensureChatDir(root, chatId)

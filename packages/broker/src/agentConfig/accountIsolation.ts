@@ -1,7 +1,7 @@
-import { chmod, copyFile, cp, lstat, readdir, readlink, stat, symlink, unlink } from 'node:fs/promises'
-import { join, resolve as resolvePath } from 'node:path'
+import { resolve as resolvePath } from 'node:path'
 
 import type {
+  ChatEngine,
   EffectiveAgentConfig,
   SubscriptionAccountConfig,
   SubscriptionAccountEngine,
@@ -13,11 +13,28 @@ import {
   accountCodexAuthPath,
   accountCodexDir,
   assertValidAccountId,
-  ensurePrivateDirNoFollow,
   resolveHostAccountCredentialLocation,
 } from '../accounts/store.js'
+import type { SelectedSubscriptionAccountRuntime } from '../accounts/clusterState.js'
 import { redactAccountSecrets } from '../accounts/tokenCodec.js'
+import { AGY_GEMINI_DIR_ENV } from '../chat/adapters/agy/diagnostics.js'
 import type { EngineRuntimePin, EngineRuntimeUnavailable } from '../chat/contracts.js'
+import { AGY_FORCE_FILE_STORAGE_ENV } from '../shared/agyAuth.js'
+import {
+  hasAgyCredentialsInGeminiDir,
+  isExistingDirectory,
+  isRegularNonEmptyFile,
+  materializeCodexAccountHome,
+} from './accountIsolationFs.js'
+
+export { materializeCodexAccountHome }
+
+export type SubscriptionAccountSelector = (input: {
+  engine: SubscriptionAccountEngine
+  preferredAccountId?: string
+  accountPinned?: boolean
+  excludeAccountIds?: readonly string[]
+}) => Promise<SelectedSubscriptionAccountRuntime>
 
 export interface BorrowedAccountRuntimePin {
   accountId: string
@@ -45,27 +62,6 @@ export interface ResolvedCodexAccountIsolation {
   codexHomeDir?: string
   accountLeaseExpiresAtMs?: number
   accountIsBorrowed?: boolean
-}
-
-async function isRegularNonEmptyFile(filePath: string): Promise<boolean> {
-  const st = await stat(filePath).catch(() => null)
-  return st !== null && st.isFile() && st.size > 0
-}
-
-async function isExistingDirectory(dirPath: string): Promise<boolean> {
-  const st = await stat(dirPath).catch(() => null)
-  return st !== null && st.isDirectory()
-}
-
-async function hasAgyCredentialsInGeminiDir(geminiDir: string): Promise<boolean> {
-  for (const candidate of [
-    join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token'),
-    join(geminiDir, 'oauth_creds.json'),
-    join(geminiDir, 'google_accounts.json'),
-  ]) {
-    if (await isRegularNonEmptyFile(candidate)) return true
-  }
-  return false
 }
 
 function findAccount(
@@ -98,11 +94,12 @@ export async function resolveAgyAccountIsolation(input: {
   config: EffectiveAgentConfig | null
   pin?: EngineRuntimePin
   resolveBorrowedAccount?: BorrowedAccountResolver
+  selectAccount?: SubscriptionAccountSelector
 }): Promise<
   | { ok: true; value: ResolvedAgyAccountIsolation }
   | { ok: false; unavailable: EngineRuntimeUnavailable }
 > {
-  const { root, home, config, pin, resolveBorrowedAccount } = input
+  const { root, home, config, pin, resolveBorrowedAccount, selectAccount } = input
   if (pin?.agyGeminiDir !== undefined && pin.agyGeminiDir.trim().length > 0) {
     let validId: string | undefined
     if (pin.accountId !== undefined) {
@@ -120,6 +117,30 @@ export async function resolveAgyAccountIsolation(input: {
         ...leaseMetaFromPin(pin),
       },
     }
+  }
+
+  if (selectAccount !== undefined && (config?.accounts?.length ?? 0) > 0) {
+    const selected = await selectAccount({
+      engine: 'agy',
+      ...(pin?.accountId !== undefined ? { preferredAccountId: pin.accountId } : {}),
+      ...(pin?.accountPinned === true ? { accountPinned: true } : {}),
+      ...(pin?.excludeAccountIds !== undefined ? { excludeAccountIds: pin.excludeAccountIds } : {}),
+    })
+    if (selected.ok) {
+      return {
+        ok: true,
+        value: {
+          accountId: selected.accountId,
+          ...(selected.agyGeminiDir !== undefined ? { agyGeminiDir: selected.agyGeminiDir } : {}),
+          ...(selected.accountLeaseExpiresAtMs !== undefined
+            ? { accountLeaseExpiresAtMs: selected.accountLeaseExpiresAtMs }
+            : {}),
+          ...(selected.accountIsBorrowed === true ? { accountIsBorrowed: true } : {}),
+        },
+      }
+    }
+    if (selected.noConfiguredAccounts) return { ok: true, value: {} }
+    return { ok: false, unavailable: { reason: 'no-config', message: selected.reason } }
   }
 
   if (pin?.accountId !== undefined) {
@@ -246,96 +267,6 @@ export async function resolveAgyAccountIsolation(input: {
   return { ok: true, value: {} }
 }
 
-async function ensureLinkedEntry(
-  sourcePath: string,
-  linkPath: string,
-  isDirectory: boolean,
-): Promise<void> {
-  const existing = await lstat(linkPath).catch(err => {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
-    throw err
-  })
-  if (existing !== null) {
-    if (existing.isSymbolicLink()) {
-      const currentTarget = await readlink(linkPath).catch(() => null)
-      if (currentTarget === sourcePath) return
-      await unlink(linkPath).catch(() => undefined)
-    } else {
-      return
-    }
-  }
-  try {
-    await symlink(sourcePath, linkPath, isDirectory && process.platform === 'win32' ? 'junction' : undefined)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return
-    if (isDirectory) {
-      await cp(sourcePath, linkPath, { recursive: true, force: true })
-    } else {
-      await copyFile(sourcePath, linkPath)
-    }
-  }
-}
-
-async function syncAccountAuthLink(authJsonPath: string, linkPath: string): Promise<void> {
-  const hasSource = await isRegularNonEmptyFile(authJsonPath)
-  const existing = await lstat(linkPath).catch(err => {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
-    throw err
-  })
-  if (!hasSource) {
-    if (existing?.isSymbolicLink()) {
-      await unlink(linkPath).catch(() => undefined)
-    }
-    return
-  }
-  if (existing !== null) {
-    if (existing.isSymbolicLink()) {
-      const currentTarget = await readlink(linkPath).catch(() => null)
-      if (currentTarget === authJsonPath) return
-      await unlink(linkPath).catch(() => undefined)
-    } else if (existing.isFile()) {
-      await unlink(linkPath).catch(() => undefined)
-    }
-  }
-  try {
-    await symlink(authJsonPath, linkPath)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return
-    await copyFile(authJsonPath, linkPath)
-    await chmod(linkPath, 0o600).catch(() => undefined)
-  }
-}
-
-/**
- * 按 `(configRev, accountId)` 物化独立的 `CODEX_HOME`（`<rev>/codex-homes/<accountId>/`）：
- * - 软链共享的 `config.toml`、`instructions.md`、`.agents`、`model-catalog.json`（跳过 `auth.json`）；
- * - 独立软链该账号对应的 `auth.json`，保证多账号并发互不污染。
- */
-export async function materializeCodexAccountHome(input: {
-  revDir: string
-  baseConfigDir: string
-  accountId: string
-  authJsonPath: string
-}): Promise<string> {
-  const validId = assertValidAccountId(input.accountId)
-  const codexHomesRoot = join(resolvePath(input.revDir), 'codex-homes')
-  const targetHome = join(codexHomesRoot, validId)
-  await ensurePrivateDirNoFollow(codexHomesRoot, targetHome)
-
-  const entries = await readdir(input.baseConfigDir, { withFileTypes: true }).catch(() => [])
-  for (const entry of entries) {
-    if (entry.name === 'auth.json') continue
-    const src = join(input.baseConfigDir, entry.name)
-    const dst = join(targetHome, entry.name)
-    const isDir = entry.isDirectory()
-    if (!isDir && !entry.isFile() && !entry.isSymbolicLink()) continue
-    await ensureLinkedEntry(src, dst, isDir)
-  }
-
-  await syncAccountAuthLink(resolvePath(input.authJsonPath), join(targetHome, 'auth.json'))
-  return targetHome
-}
-
 /**
  * 解析 codex 订阅模式下本次会话应使用的独立 `CODEX_HOME`：
  * - 显式指定 `pin.accountId` 时按 `(configRev, accountId)` 物化独立目录；
@@ -349,11 +280,12 @@ export async function resolveCodexAccountIsolation(input: {
   baseConfigDir: string
   pin?: EngineRuntimePin
   resolveBorrowedAccount?: BorrowedAccountResolver
+  selectAccount?: SubscriptionAccountSelector
 }): Promise<
   | { ok: true; value: ResolvedCodexAccountIsolation }
   | { ok: false; unavailable: EngineRuntimeUnavailable }
 > {
-  const { root, home, config, revDir, baseConfigDir, pin, resolveBorrowedAccount } = input
+  const { root, home, config, revDir, baseConfigDir, pin, resolveBorrowedAccount, selectAccount } = input
   if (pin?.codexAuthJsonPath !== undefined && pin.codexAuthJsonPath.trim().length > 0) {
     if (pin.accountId === undefined) {
       return {
@@ -376,6 +308,39 @@ export async function resolveCodexAccountIsolation(input: {
     } catch (error) {
       return { ok: false, unavailable: { reason: 'no-config', message: (error as Error).message } }
     }
+  }
+
+  if (selectAccount !== undefined && (config.accounts?.length ?? 0) > 0) {
+    const selected = await selectAccount({
+      engine: 'codex',
+      ...(pin?.accountId !== undefined ? { preferredAccountId: pin.accountId } : {}),
+      ...(pin?.accountPinned === true ? { accountPinned: true } : {}),
+      ...(pin?.excludeAccountIds !== undefined ? { excludeAccountIds: pin.excludeAccountIds } : {}),
+    })
+    if (selected.ok) {
+      if (selected.codexAuthJsonPath === undefined) {
+        return { ok: false, unavailable: { reason: 'no-config', message: `无法解析 Codex 账号 ${selected.accountId} 凭据` } }
+      }
+      const codexHomeDir = await materializeCodexAccountHome({
+        revDir,
+        baseConfigDir,
+        accountId: selected.accountId,
+        authJsonPath: selected.codexAuthJsonPath,
+      })
+      return {
+        ok: true,
+        value: {
+          accountId: selected.accountId,
+          codexHomeDir,
+          ...(selected.accountLeaseExpiresAtMs !== undefined
+            ? { accountLeaseExpiresAtMs: selected.accountLeaseExpiresAtMs }
+            : {}),
+          ...(selected.accountIsBorrowed === true ? { accountIsBorrowed: true } : {}),
+        },
+      }
+    }
+    if (selected.noConfiguredAccounts) return { ok: true, value: {} }
+    return { ok: false, unavailable: { reason: 'no-config', message: selected.reason } }
   }
 
   if (pin?.accountId !== undefined) {
@@ -527,4 +492,63 @@ export async function resolveCodexAccountIsolation(input: {
     }
   }
   return { ok: true, value: {} }
+}
+
+/**
+ * 为 tmux TUI 会话（`resolveTuiEnv`）自动调度最优订阅账号并注入隔离环境变量：
+ * - `agy`：`ANTIGRAVITY_GEMINI_DIR` + `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`；
+ * - `codex`（订阅模式）：独立 `CODEX_HOME`。
+ */
+export async function resolveScheduledTuiAccountEnv(input: {
+  engine: ChatEngine
+  root: string
+  home: string | undefined
+  config: EffectiveAgentConfig | null
+  revDir: string | null
+  baseConfigDir: string | null
+  codexSubscriptionMode: boolean
+  resolveBorrowedAccount?: BorrowedAccountResolver
+  selectAccount?: SubscriptionAccountSelector
+}): Promise<Record<string, string>> {
+  if (input.config === null) return {}
+  if (input.engine === 'agy') {
+    const res = await resolveAgyAccountIsolation({
+      root: input.root,
+      home: input.home,
+      config: input.config,
+      ...(input.resolveBorrowedAccount !== undefined
+        ? { resolveBorrowedAccount: input.resolveBorrowedAccount }
+        : {}),
+      ...(input.selectAccount !== undefined ? { selectAccount: input.selectAccount } : {}),
+    })
+    if (res.ok && res.value.agyGeminiDir !== undefined) {
+      return {
+        [AGY_GEMINI_DIR_ENV]: res.value.agyGeminiDir,
+        [AGY_FORCE_FILE_STORAGE_ENV]: '1',
+      }
+    }
+    return {}
+  }
+  if (
+    input.engine === 'codex' &&
+    input.codexSubscriptionMode &&
+    input.revDir !== null &&
+    input.baseConfigDir !== null
+  ) {
+    const res = await resolveCodexAccountIsolation({
+      root: input.root,
+      home: input.home,
+      config: input.config,
+      revDir: input.revDir,
+      baseConfigDir: input.baseConfigDir,
+      ...(input.resolveBorrowedAccount !== undefined
+        ? { resolveBorrowedAccount: input.resolveBorrowedAccount }
+        : {}),
+      ...(input.selectAccount !== undefined ? { selectAccount: input.selectAccount } : {}),
+    })
+    if (res.ok && res.value.codexHomeDir !== undefined) {
+      return { CODEX_HOME: res.value.codexHomeDir }
+    }
+  }
+  return {}
 }
