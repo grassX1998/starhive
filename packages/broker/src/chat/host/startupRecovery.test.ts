@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { BrokerFeature } from '@starhive/protocol'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { silentLogger } from '../../log.js'
 import { createZeroHubTestNode, type ZeroHubTestNode } from '../../test/zeroHubTestHarness.js'
@@ -39,6 +39,8 @@ import {
   recoverAfterHostDeathInternal,
 } from '../managerParts/hostRuntimeDelivery.js'
 import { createChatRuntime } from '../managerParts/replay.js'
+import { schedulePendingHostOpTimeout } from '../managerParts/runtimeLifecycle.js'
+import type { PendingHostOp } from '../managerParts/types.js'
 
 const runtimeProvider: AgentRuntimeProvider = {
   async resolve(engine) {
@@ -1017,4 +1019,112 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     expect(runtime.activeToolSummary).toContain('npx playwright --version')
     expect(sentMessages.some(m => typeof m === 'object' && m !== null && (m as { t?: string }).t === 'welcome')).toBe(true)
   })
+
+  it.each([1, 5, 20])(
+    'schedulePendingHostOpTimeout 在定时器早于 deadlineMs %ims 触发时重挂定时器直至墙钟到期',
+    earlyMs => {
+      vi.useFakeTimers()
+      try {
+        let currentNow = 10_000
+        const effectiveTimeoutMs = 250
+        const deadlineMs = currentNow + effectiveTimeoutMs
+        const pendingOps = new Map<string, PendingHostOp>()
+        let expired = 0
+
+        const initialTimer = schedulePendingHostOpTimeout({
+          pendingOps,
+          id: 'op-early',
+          effectiveTimeoutMs,
+          deadlineMs,
+          onExpired: () => { expired += 1 },
+          now: () => currentNow,
+        })
+        const pending: PendingHostOp = { resolve: () => undefined, reject: () => undefined, timer: initialTimer }
+        pendingOps.set('op-early', pending)
+
+        currentNow = deadlineMs - earlyMs
+        vi.advanceTimersByTime(effectiveTimeoutMs)
+        expect(expired).toBe(0)
+        expect(pendingOps.has('op-early')).toBe(true)
+        expect(pending.timer).not.toBe(initialTimer)
+
+        currentNow = deadlineMs
+        vi.advanceTimersByTime(earlyMs)
+        expect(expired).toBe(1)
+        expect(pendingOps.has('op-early')).toBe(false)
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it('schedulePendingHostOpTimeout 在重挂补等窗口内收到响应并清理后不会误触发 onExpired', () => {
+    vi.useFakeTimers()
+    try {
+      let currentNow = 20_000
+      const effectiveTimeoutMs = 250
+      const deadlineMs = currentNow + effectiveTimeoutMs
+      const pendingOps = new Map<string, PendingHostOp>()
+      let expired = 0
+
+      const initialTimer = schedulePendingHostOpTimeout({
+        pendingOps,
+        id: 'op-settled',
+        effectiveTimeoutMs,
+        deadlineMs,
+        onExpired: () => { expired += 1 },
+        now: () => currentNow,
+      })
+      const pending: PendingHostOp = { resolve: () => undefined, reject: () => undefined, timer: initialTimer }
+      pendingOps.set('op-settled', pending)
+
+      currentNow = deadlineMs - 10
+      vi.advanceTimersByTime(effectiveTimeoutMs)
+      expect(expired).toBe(0)
+      expect(pending.timer).not.toBe(initialTimer)
+
+      pendingOps.delete('op-settled')
+      clearTimeout(pending.timer)
+      currentNow = deadlineMs + 50
+      vi.advanceTimersByTime(50)
+      expect(expired).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    { effectiveTimeoutMs: 250, jumpBackMs: 251 },
+    { effectiveTimeoutMs: 5_000, jumpBackMs: 1_500 },
+  ])(
+    'schedulePendingHostOpTimeout 在墙钟大幅回拨($jumpBackMs ms > grace)时按时触发 onExpired',
+    ({ effectiveTimeoutMs, jumpBackMs }) => {
+      vi.useFakeTimers()
+      try {
+        let currentNow = 30_000
+        const deadlineMs = currentNow + effectiveTimeoutMs
+        const pendingOps = new Map<string, PendingHostOp>()
+        let expired = 0
+
+        const timer = schedulePendingHostOpTimeout({
+          pendingOps,
+          id: 'op-ntp-back',
+          effectiveTimeoutMs,
+          deadlineMs,
+          onExpired: () => { expired += 1 },
+          now: () => currentNow,
+        })
+        pendingOps.set('op-ntp-back', { resolve: () => undefined, reject: () => undefined, timer })
+
+        currentNow = deadlineMs - jumpBackMs
+        vi.advanceTimersByTime(effectiveTimeoutMs)
+        expect(expired).toBe(1)
+        expect(pendingOps.has('op-ntp-back')).toBe(false)
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
 })
