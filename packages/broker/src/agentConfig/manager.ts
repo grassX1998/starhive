@@ -34,6 +34,7 @@ import type { SystemEngineProbe } from '../engines/system.js'
 import { silentLogger, type Logger } from '../log.js'
 import { replaceDirectorySafely } from '../shared/atomicFs.js'
 import { overlayLiveProviderProxy } from '../shared/providerProxy.js'
+import { resolveAgyAccountIsolation, resolveCodexAccountIsolation } from './accountIsolation.js'
 import { BlobError, collectBlobRefs, fetchBlobs, sha256Hex, type BlobChunk, type BlobGetter } from './blobs.js'
 import { listHostLlmModels, resolveDreamLlmRoute, resolveHostLlmRoute, type ResolvedHostLlmRoute } from './hostLlmRoute.js'
 import { describeError, redact, runModelConnectivityTest, sanitizeMessage } from './modelTest.js'
@@ -233,22 +234,12 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
   }
 
   function createBuiltinTaskMcp(): McpServer[] {
-    return [
-      {
-        id: 'builtin-starhive-tasks',
-        name: 'starhive-tasks',
-        transport: {
-          type: 'stdio',
-          command: process.execPath,
-          args: [join(root, 'current', 'main.mjs'), 'task-mcp'],
-        },
-        engines: {
-          agy: { enabled: true },
-          codex: { enabled: true },
-          dsh: { enabled: true },
-        },
-      },
-    ]
+    return [{
+      id: 'builtin-starhive-tasks',
+      name: 'starhive-tasks',
+      transport: { type: 'stdio', command: process.execPath, args: [join(root, 'current', 'main.mjs'), 'task-mcp'] },
+      engines: { agy: { enabled: true }, codex: { enabled: true }, dsh: { enabled: true } },
+    }]
   }
 
   async function doApply(body: AgentConfigApplyBody): Promise<AgentConfigAppliedBody> {
@@ -446,6 +437,8 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     if (engineConfig?.enabled === false) {
       return { unavailable: { reason: 'no-config', message: `${label} 已被 Agent 配置停用` } }
     }
+    const accountIso = await resolveAgyAccountIsolation({ root, home, config, ...(pin !== undefined ? { pin } : {}) })
+    if (!accountIso.ok) return { unavailable: accountIso.unavailable }
     pinRevAndEngine(rev, engine, installed.version)
     const proxy = options.system !== undefined ? await options.system.proxyEnv() : {}
     const extraPathDirs = options.system?.current?.(engine).extraPathDirs
@@ -468,6 +461,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       ...(engineConfig?.defaultModel !== undefined ? { model: engineConfig.defaultModel } : {}),
       ...(instructions.length > 0 ? { instructions } : {}),
       ...(config !== null ? { taskDeliveryBrief: renderTaskScopedSkillBriefs(engine) } : {}),
+      ...accountIso.value,
     }
   }
 
@@ -505,7 +499,16 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     pinRevAndEngine(resolvedRev, engine, installed.version)
     const targetDir = engineDir(resolvedRev, engine)
     const plugin = getBrokerAgentPlugin(engine)
-    await plugin.syncSubscriptionSymlinks?.(resolvedProvider.mode, targetDir, home)
+    const codexAccountIso =
+      engine === 'codex' && resolvedProvider.mode === 'subscription'
+        ? await resolveCodexAccountIsolation({
+            root, home, config, revDir: revDir(resolvedRev), baseConfigDir: targetDir, ...(pin !== undefined ? { pin } : {}),
+          })
+        : { ok: true as const, value: {} }
+    if (!codexAccountIso.ok) return { unavailable: codexAccountIso.unavailable }
+    if (codexAccountIso.value.codexHomeDir === undefined) {
+      await plugin.syncSubscriptionSymlinks?.(resolvedProvider.mode, targetDir, home)
+    }
     const base = buildEngineEnv(config, engine, secretValue)
     const models =
       resolvedProvider.mode === 'provider'
@@ -544,6 +547,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       ...(mergedPathDirs.length > 0 ? { extraPathDirs: mergedPathDirs } : {}),
       ...(base.model !== undefined ? { model: base.model } : {}),
       ...(models !== undefined ? { models } : {}),
+      ...codexAccountIso.value,
       taskDeliveryBrief: renderTaskScopedSkillBriefs(engine),
     }
   }
@@ -621,19 +625,9 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
   }
 
   return {
-    apply,
-    resolve: resolveRuntime,
-    resolveTuiEnv,
-    isPendingInitialSync: () => !secretsSynced,
-    scan,
-    scanBlobGet,
-    modelTest,
-    currentRev: () => currentRev,
-    currentConfig: () => currentConfig,
-    configDirFor: engineDir,
-    retainRev,
-    releaseRev,
-    waitForIdle,
+    apply, resolve: resolveRuntime, resolveTuiEnv, isPendingInitialSync: () => !secretsSynced,
+    scan, scanBlobGet, modelTest, currentRev: () => currentRev, currentConfig: () => currentConfig,
+    configDirFor: engineDir, retainRev, releaseRev, waitForIdle,
     listHostLlmModels: () => listHostLlmModels(currentConfig, secrets),
     resolveHostLlmRoute: selection => resolveHostLlmRoute(currentConfig, secrets, selection),
     resolveDreamLlmRoute: selection => resolveDreamLlmRoute(currentConfig, secrets, selection),

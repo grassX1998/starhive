@@ -155,15 +155,17 @@ class AgyEngineAdapter implements EngineAdapter {
     this.redactionGuard.checkSecrets(this.secretValues, options.cwd)
     this.mcpServers = buildAcpMcpCatalog(options.runtime.mcpServers)
     this.skills = await scanAgyDirectorySkills(options.runtime.configDir)
+    const agyGeminiDir = options.runtime.agyGeminiDir
     const { env: agyEnv, home: agyHome } = await buildAgyRuntimeEnv({
       runtimeEnv: options.runtime.env, planEnv: buildPlanEnv(options.chatId, options.planDir), fallbackHome: homedir(),
+      ...(agyGeminiDir !== undefined ? { geminiDir: agyGeminiDir } : {}),
     })
     const logDir = options.planDir !== undefined && options.planDir.length > 0 ? dirname(options.planDir) : undefined
     this.logFilePath = options.runtime.authMode !== 'provider' ? createAgyLogFilePath(logDir) : undefined
-    const args = await buildAgyLaunchArgs(
-      options.runtime.configDir, agyHome,
-      this.logFilePath !== undefined ? { logFilePath: this.logFilePath } : undefined,
-    )
+    const args = await buildAgyLaunchArgs(options.runtime.configDir, agyHome, {
+      ...(this.logFilePath !== undefined ? { logFilePath: this.logFilePath } : {}),
+      ...(agyGeminiDir !== undefined ? { geminiDir: agyGeminiDir } : {}),
+    })
     if (this.closed || this.closing || options.signal.aborted) {
       this.abortCleanup?.(); this.abortCleanup = null
       throw new Error('agy adapter closed before spawn')

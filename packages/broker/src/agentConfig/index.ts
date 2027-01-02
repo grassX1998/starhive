@@ -4,6 +4,13 @@ export {
   sha256Of,
 } from './manager.js'
 export type { AgentConfigManager, AgentConfigManagerOptions } from './manager.js'
+export {
+  materializeCodexAccountHome,
+  resolveAgyAccountIsolation,
+  resolveCodexAccountIsolation,
+  type ResolvedAgyAccountIsolation,
+  type ResolvedCodexAccountIsolation,
+} from './accountIsolation.js'
 export { listHostLlmModels, resolveDreamLlmRoute, resolveHostLlmRoute } from './hostLlmRoute.js'
 export type { ResolvedHostLlmRoute, SupportedHostLlmProtocol } from './hostLlmRoute.js'
 export { runModelConnectivityTest } from './modelTest.js'

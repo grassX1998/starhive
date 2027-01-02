@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { open, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { AGY_FORCE_FILE_STORAGE_ENV, shouldForceAgyFileStorage } from '../../../shared/agyAuth.js'
 import { isRecord } from '../shared/parse.js'
@@ -21,6 +21,9 @@ export const AGY_SCRUBBED_HOST_ENV_KEYS = [
 /** Antigravity CLI 禁用后台自更新的环境变量名与精确值（必须为 `'true'`）。 */
 export const AGY_DISABLE_AUTO_UPDATE_ENV = 'AGY_CLI_DISABLE_AUTO_UPDATE'
 export const AGY_DISABLE_AUTO_UPDATE_VALUE = 'true'
+
+/** Antigravity CLI 隔离 `.gemini` 目录的环境变量名（与 `--gemini-dir` 协同隔离多账号）。 */
+export const AGY_GEMINI_DIR_ENV = 'ANTIGRAVITY_GEMINI_DIR'
 
 /** 防无头环境弹出浏览器的固定 SSH_CLIENT 标记。 */
 export const AGY_HEADLESS_SSH_CLIENT = '127.0.0.1 0 0'
@@ -42,13 +45,15 @@ export function scrubAgyHostEnv(env: Readonly<NodeJS.ProcessEnv>): NodeJS.Proces
   return next
 }
 
-/** 构造加固后的 agy 子进程环境变量（宿主机 scrub + 禁自更新 + 无头 SSH_CLIENT + 全平台无头文件凭据）。 */
+/** 构造加固后的 agy 子进程环境变量（宿主机 scrub + 禁自更新 + 无头 SSH_CLIENT + 多账号隔离目录 + 文件凭据）。 */
 export async function buildAgyRuntimeEnv(input: {
   baseEnv?: Readonly<NodeJS.ProcessEnv>
   runtimeEnv: Readonly<Record<string, string>>
   planEnv: Readonly<Record<string, string>>
   fallbackHome: string
   platform?: NodeJS.Platform
+  /** 可选：账号隔离的 `.gemini` 目录（存在时注入 `ANTIGRAVITY_GEMINI_DIR` 并强制文件凭据存储）。 */
+  geminiDir?: string
 }): Promise<{ env: NodeJS.ProcessEnv; home: string }> {
   const env: NodeJS.ProcessEnv = {
     ...scrubAgyHostEnv(input.baseEnv ?? process.env),
@@ -58,7 +63,11 @@ export async function buildAgyRuntimeEnv(input: {
     SSH_CLIENT: AGY_HEADLESS_SSH_CLIENT,
   }
   const home = env.HOME ?? input.fallbackHome
-  if (await shouldForceAgyFileStorage(home, env, input.platform)) {
+  const trimmedGeminiDir = input.geminiDir?.trim()
+  if (trimmedGeminiDir !== undefined && trimmedGeminiDir.length > 0) {
+    env[AGY_GEMINI_DIR_ENV] = resolve(trimmedGeminiDir)
+    env[AGY_FORCE_FILE_STORAGE_ENV] = '1'
+  } else if (await shouldForceAgyFileStorage(home, env, input.platform)) {
     env[AGY_FORCE_FILE_STORAGE_ENV] = '1'
   }
   return { env, home }

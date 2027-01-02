@@ -396,15 +396,19 @@ export function resolveAgyAdditionalDirs(
   return dirs
 }
 
-/** 确保本机附件缓存目录存在并构造 `agy acp --disable-telemetry --add-dir ... [--log-file ...]` 启动参数列表。 */
+/** 确保本机附件缓存目录存在并构造 `agy acp --disable-telemetry [--gemini-dir ...] --add-dir ... [--log-file ...]` 启动参数列表。 */
 export async function buildAgyLaunchArgs(
   configDir: string,
   home: string = homedir(),
-  options?: { logFilePath?: string },
+  options?: { logFilePath?: string; geminiDir?: string },
 ): Promise<string[]> {
   const attachmentDir = resolve(home, CHAT_ATTACHMENT_DIR)
   await mkdir(attachmentDir, { recursive: true, mode: 0o700 }).catch(() => undefined)
   const args: string[] = [...AGY_ARGS]
+  const trimmedGeminiDir = options?.geminiDir?.trim()
+  if (trimmedGeminiDir !== undefined && trimmedGeminiDir.length > 0) {
+    args.push('--gemini-dir', resolve(trimmedGeminiDir))
+  }
   for (const dir of resolveAgyAdditionalDirs(configDir, home)) {
     args.push('--add-dir', dir)
   }

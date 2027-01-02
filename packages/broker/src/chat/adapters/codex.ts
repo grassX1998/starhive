@@ -247,7 +247,7 @@ class CodexEngineAdapter implements EngineAdapter {
 
     const childEnv: NodeJS.ProcessEnv = {
       ...process.env,
-      CODEX_HOME: options.runtime.configDir,
+      CODEX_HOME: options.runtime.codexHomeDir ?? options.runtime.configDir,
       ...options.runtime.env,
       ...buildPlanEnv(options.chatId, options.planDir),
     }
