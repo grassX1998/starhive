@@ -37,6 +37,7 @@ import {
 import { listActiveInplaceHolders } from '../storage/workspaceLease.js'
 import { computeUnifiedTaskDiff } from '../workspace/driver.js'
 import type { TaskArchiveInternalInput } from './taskArchive.js'
+import { isTaintedTaskSource } from './taskGovernance.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 export interface TaskWorkspaceOpHandlers {
@@ -54,6 +55,18 @@ export function createTaskWorkspaceOpHandlers(
   archiveTask: (input: TaskArchiveInternalInput) => Promise<TaskArchiveResponse>,
 ): TaskWorkspaceOpHandlers {
   const { root, now, notifyChatsChanged } = ctx
+
+  async function resolveEffectiveHighRiskPaths(
+    projectPath: string,
+    deliveryOverride: Parameters<typeof resolveEffectiveDeliveryPolicy>[1],
+  ): Promise<string[]> {
+    const [projectDefaults, nodeDefaults] = await Promise.all([
+      ctx.getProjectTaskDefaults?.(projectPath).then(d => d?.deliveryDefaults).catch(() => undefined) ??
+        Promise.resolve(undefined),
+      ctx.getNodeDeliveryDefaults?.().catch(() => undefined) ?? Promise.resolve(undefined),
+    ])
+    return resolveEffectiveDeliveryPolicy(projectDefaults, deliveryOverride, nodeDefaults).highRiskPaths
+  }
 
   async function handleProjectInspect(body: unknown): Promise<ProjectInspectResponse> {
     const parsed = projectInspectBodySchema.safeParse(body)
@@ -178,6 +191,50 @@ export function createTaskWorkspaceOpHandlers(
       throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
     }
     const repoRoot = meta.projectPath ?? resolve(meta.worktree.path)
+    const isExternalOrTainted = meta.triggerOrigin === 'external' || isTaintedTaskSource(meta)
+    const isGuardedAutoMerge =
+      parsed.data.autoMerge === true ||
+      (isExternalOrTainted && parsed.data.autoMerge !== false) ||
+      (meta.workspace?.autoMergeLocal === true && parsed.data.autoMerge !== false)
+    if (isGuardedAutoMerge) {
+      if (typeof ctx.git.diffBranch !== 'function') {
+        return {
+          merged: false,
+          reason: 'high_risk_paths',
+          message:
+            '无法扫描变更文件高危路径（Git diffBranch 能力不可用），为安全起见已阻止自动本地合并，请由用户确认后再合并。',
+        }
+      }
+      try {
+        const diff = await ctx.git.diffBranch({
+          root: meta.worktree.path,
+          baseRef: meta.worktree.baseBranch,
+        })
+        const changedPaths: string[] = []
+        for (const file of diff.files) {
+          changedPaths.push(file.path)
+          if (file.origPath !== undefined) changedPaths.push(file.origPath)
+        }
+        const highRiskPaths = await resolveEffectiveHighRiskPaths(repoRoot, meta.deliveryOverride)
+        const riskEval = evaluateHighRiskPaths(changedPaths, highRiskPaths)
+        if (riskEval.highRisk) {
+          const matchedPaths = [...new Set(riskEval.matches.map(m => m.path))]
+          return {
+            merged: false,
+            reason: 'high_risk_paths',
+            highRiskMatchedPaths: matchedPaths,
+            message: `命中高危路径（${matchedPaths.slice(0, 5).join('、')}${matchedPaths.length > 5 ? ` 等 ${matchedPaths.length} 个文件` : ''}），禁止自动本地合并，请由用户确认后再合并。`,
+          }
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        return {
+          merged: false,
+          reason: 'high_risk_paths',
+          message: `无法扫描变更文件高危路径（${msg.slice(0, 180)}），为安全起见已阻止自动本地合并，请由用户确认后再合并。`,
+        }
+      }
+    }
     const res = await ctx.git.mergeLocal({
       repoRoot,
       worktreePath: meta.worktree.path,
@@ -302,10 +359,10 @@ export function createTaskWorkspaceOpHandlers(
     }
     const projectPath = meta.projectPath ?? meta.cwd
     const copyPath = meta.workspace.rootPath
-    const isExternalTrigger = meta.triggerOrigin === 'external'
+    const isExternalOrTainted = meta.triggerOrigin === 'external' || isTaintedTaskSource(meta)
     const isGuardedAutoApply =
       parsed.data.autoApply === true ||
-      (isExternalTrigger && parsed.data.autoApply !== false) ||
+      (isExternalOrTainted && parsed.data.autoApply !== false) ||
       (meta.workspace.autoApplyCopy === true &&
         parsed.data.autoApply !== false &&
         parsed.data.overwriteConflicts !== true)
@@ -319,17 +376,11 @@ export function createTaskWorkspaceOpHandlers(
         const candidatePaths = diff.files
           .filter(file => filterSet === null || filterSet.has(file.path))
           .map(file => file.path)
-        const [projectDefaults, nodeDefaults] = await Promise.all([
-          ctx.getProjectTaskDefaults?.(projectPath).then(d => d?.deliveryDefaults).catch(() => undefined) ??
-            Promise.resolve(undefined),
-          ctx.getNodeDeliveryDefaults?.().catch(() => undefined) ?? Promise.resolve(undefined),
-        ])
-        const effectivePolicy = resolveEffectiveDeliveryPolicy(
-          projectDefaults,
+        const highRiskPaths = await resolveEffectiveHighRiskPaths(
+          projectPath,
           meta.deliveryOverride,
-          nodeDefaults,
         )
-        const riskEval = evaluateHighRiskPaths(candidatePaths, effectivePolicy.highRiskPaths)
+        const riskEval = evaluateHighRiskPaths(candidatePaths, highRiskPaths)
         if (riskEval.highRisk) {
           const matchedPaths = riskEval.matches.map(m => m.path)
           return {

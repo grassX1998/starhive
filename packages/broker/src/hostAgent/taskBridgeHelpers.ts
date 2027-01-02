@@ -20,6 +20,7 @@ import {
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta, readMissionLedger, withChatMetaLock, type ChatMeta, type TaskNotifyPolicy } from '../chat/log.js'
+import { isTaintedTaskSource } from '../chat/managerParts/taskGovernance.js'
 import { computeCopyWorkspaceDiff } from '../chat/storage/copyWorkspace.js'
 import type { ReconstructedChat } from '../chat/storage/state-reducer.js'
 import { computeUnifiedTaskDiff } from '../chat/workspace/driver.js'
@@ -190,6 +191,7 @@ export interface HostMergeTaskLocalInput {
   strategy?: TaskLocalMergeStrategy
   autoArchive?: boolean
   origin?: 'user' | 'event'
+  taintSources?: readonly string[]
 }
 
 export type LocalMergeGateResult =
@@ -454,12 +456,27 @@ export function evaluateEventTurnLocalMergeGate(input: {
   requestedStrategy?: TaskLocalMergeStrategy
   ownerCheck?: { allowed: boolean; reason?: string }
   liveVcsKind?: ProjectVcsKind
+  taintSources?: readonly string[]
 }): LocalMergeGateResult {
-  const { meta, origin, requestedStrategy, ownerCheck, liveVcsKind } = input
+  const { meta, origin, requestedStrategy, ownerCheck, liveVcsKind, taintSources } = input
   if (origin !== 'event') {
     return requestedStrategy !== undefined
       ? { allowed: true, strategy: requestedStrategy }
       : { allowed: true }
+  }
+  const normalizedTaints = taintSources?.map(s => s.trim()).filter(s => s.length > 0) ?? []
+  if (normalizedTaints.length > 0) {
+    return {
+      allowed: false,
+      reason: `安全拦截：当前后台事件 Turn 包含外部不可信/CI 失败污点来源（${normalizedTaints.join(', ')}），禁止自动执行本地合并，请交由用户确认`,
+    }
+  }
+  if (isTaintedTaskSource(meta)) {
+    return {
+      allowed: false,
+      reason:
+        '安全拦截：目标任务携带外部不可信来源污点，后台事件 Turn 禁止自动执行本地合并，请交由用户确认',
+    }
   }
   if (ownerCheck !== undefined && !ownerCheck.allowed) {
     return {

@@ -2,6 +2,7 @@ import type { HostAgentScope, TaskApplyCopyResponse, TaskDiffResponse, TaskRollb
 
 import { readChatMeta, type ChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
+import { isTaintedTaskSource } from '../chat/managerParts/taskGovernance.js'
 import { canAccessHostTask, isBotUiWorkspaceTask } from './botUiWorkspaceAuth.js'
 
 export interface HostTaskWorkspaceBridgeDeps {
@@ -35,6 +36,7 @@ export interface HostApplyTaskCopyInput {
   autoArchive?: boolean
   autoApply?: boolean
   origin?: 'user' | 'event'
+  taintSources?: readonly string[]
 }
 
 export interface HostRollbackTaskChangesInput {
@@ -56,9 +58,24 @@ export function evaluateEventTurnApplyCopyGate(input: {
   origin: 'user' | 'event'
   overwriteConflicts?: boolean
   ownerCheck?: { allowed: boolean; reason?: string }
+  taintSources?: readonly string[]
 }): ApplyCopyGateResult {
-  const { meta, origin, overwriteConflicts, ownerCheck } = input
+  const { meta, origin, overwriteConflicts, ownerCheck, taintSources } = input
   if (origin !== 'event') return { allowed: true }
+  const normalizedTaints = taintSources?.map(s => s.trim()).filter(s => s.length > 0) ?? []
+  if (normalizedTaints.length > 0) {
+    return {
+      allowed: false,
+      reason: `安全拦截：当前后台事件 Turn 包含外部不可信/CI 失败污点来源（${normalizedTaints.join(', ')}），禁止自动回写副本到主目录，请交由用户确认`,
+    }
+  }
+  if (isTaintedTaskSource(meta)) {
+    return {
+      allowed: false,
+      reason:
+        '安全拦截：目标任务携带外部不可信来源污点，后台事件 Turn 禁止自动回写副本到主目录，请交由用户确认',
+    }
+  }
   if (ownerCheck !== undefined && !ownerCheck.allowed) {
     return {
       allowed: false,
@@ -142,6 +159,7 @@ export async function applyTaskCopyImpl(
     origin,
     ...(input.overwriteConflicts !== undefined ? { overwriteConflicts: input.overwriteConflicts } : {}),
     ...(ownerCheck !== undefined ? { ownerCheck } : {}),
+    ...(input.taintSources !== undefined ? { taintSources: input.taintSources } : {}),
   })
   if (!gate.allowed) {
     return {

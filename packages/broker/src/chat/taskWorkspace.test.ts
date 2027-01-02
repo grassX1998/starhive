@@ -1586,4 +1586,96 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       await h.cleanup()
     }
   })
+
+  it('guards task.mergeLocal against high-risk paths for autoMerge/external/autoMergeLocal while allowing explicit manual override', async () => {
+    const brokerRoot = await makeDir('sh-broker-merge-hr-')
+    const wtRoot = await makeDir('sh-wt-merge-hr-')
+    const repo = await makeDir('sh-repo-merge-hr-')
+    await git(repo, ['init', '-b', 'main'])
+    await writeFile(join(repo, 'app.txt'), 'v1\n')
+    await git(repo, ['add', '.'])
+    await git(repo, ['commit', '-m', 'init'])
+
+    const h = createHarness(brokerRoot, wtRoot)
+    try {
+      const created = (await h.chat.dispatch('task.create', {
+        opId: 'op-local-hr',
+        projectPath: repo,
+        engine: 'agy',
+        workspaceMode: 'worktree',
+        branch: 'feat/local-high-risk',
+        autoMergeLocal: true,
+        clientProto: 3,
+      })) as TaskCreateResponse
+      const wtPath = created.worktree!.path
+      await mkdir(join(wtPath, '.github', 'workflows'), { recursive: true })
+      await writeFile(join(wtPath, '.github', 'workflows', 'ci.yml'), 'name: poisoned\n')
+      await git(wtPath, ['add', '.'])
+      await git(wtPath, ['commit', '-m', 'ci: touch workflow'])
+
+      // 1. autoMerge: true 必须拦截高危路径且不触发 autoArchive / 不改动主目录
+      const blockedAuto = (await h.chat.dispatch('task.mergeLocal', {
+        chatId: created.chatId,
+        strategy: 'ff-only',
+        autoArchive: true,
+        autoMerge: true,
+      })) as TaskMergeLocalResponse
+      expect(blockedAuto.merged).toBe(false)
+      expect(blockedAuto.reason).toBe('high_risk_paths')
+      expect(blockedAuto.highRiskMatchedPaths).toEqual(['.github/workflows/ci.yml'])
+      await expect(lstat(join(repo, '.github', 'workflows', 'ci.yml'))).rejects.toMatchObject({ code: 'ENOENT' })
+      expect((await lstat(wtPath)).isDirectory()).toBe(true)
+
+      // 2. 未显式传 autoMerge: false 时，因任务 autoMergeLocal=true 同样走高危拦截
+      const blockedImplicit = (await h.chat.dispatch('task.mergeLocal', {
+        chatId: created.chatId,
+        strategy: 'ff-only',
+      })) as TaskMergeLocalResponse
+      expect(blockedImplicit.merged).toBe(false)
+      expect(blockedImplicit.reason).toBe('high_risk_paths')
+
+      // 3. 即使关闭 autoMergeLocal，外部来源 triggerOrigin=external 默认仍受高危路径保护
+      await patchChatMeta(brokerRoot, created.chatId, {
+        triggerOrigin: 'external',
+        workspace: { ...created.workspace!, autoMergeLocal: false },
+      })
+      const blockedExternal = (await h.chat.dispatch('task.mergeLocal', {
+        chatId: created.chatId,
+        strategy: 'ff-only',
+      })) as TaskMergeLocalResponse
+      expect(blockedExternal.merged).toBe(false)
+      expect(blockedExternal.reason).toBe('high_risk_paths')
+
+      // 4. diffBranch 异常时 Fail-Closed 阻止自动合并
+      const origDiffBranch = h.gitMgr.diffBranch
+      ;(h.gitMgr as { diffBranch: typeof origDiffBranch }).diffBranch = async () => {
+        throw new Error('git diff boom')
+      }
+      try {
+        const failClosed = (await h.chat.dispatch('task.mergeLocal', {
+          chatId: created.chatId,
+          autoMerge: true,
+        })) as TaskMergeLocalResponse
+        expect(failClosed.merged).toBe(false)
+        expect(failClosed.reason).toBe('high_risk_paths')
+        expect(failClosed.message).toContain('git diff boom')
+      } finally {
+        ;(h.gitMgr as { diffBranch: typeof origDiffBranch }).diffBranch = origDiffBranch
+      }
+
+      // 5. 显式人工确认（autoMerge: false）可正常合并并归档
+      const manualOk = (await h.chat.dispatch('task.mergeLocal', {
+        chatId: created.chatId,
+        strategy: 'ff-only',
+        autoArchive: true,
+        autoMerge: false,
+      })) as TaskMergeLocalResponse
+      expect(manualOk.merged).toBe(true)
+      expect(manualOk.archived).toBe(true)
+      expect(await readFile(join(repo, '.github', 'workflows', 'ci.yml'), 'utf8')).toBe('name: poisoned\n')
+      await expect(lstat(wtPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      await h.cleanup()
+    }
+  })
 })

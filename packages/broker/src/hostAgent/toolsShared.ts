@@ -223,6 +223,7 @@ export interface HostToolsBackend {
     strategy?: TaskLocalMergeStrategy
     autoArchive?: boolean
     origin?: 'user' | 'event'
+    taintSources?: readonly string[]
   }): Promise<Record<string, unknown>>
   getTaskDiff?(input: {
     deviceId?: string
@@ -240,6 +241,7 @@ export interface HostToolsBackend {
     autoArchive?: boolean
     autoApply?: boolean
     origin?: 'user' | 'event'
+    taintSources?: readonly string[]
   }): Promise<TaskApplyCopyResponse>
   rollbackTaskChanges?(input: {
     deviceId?: string

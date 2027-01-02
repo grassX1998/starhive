@@ -16,6 +16,7 @@ import {
   taskCreateResponseSchema,
   taskDiffBodySchema,
   taskDiffResponseSchema,
+  taskMergeLocalBodySchema,
   taskMergeLocalResponseSchema,
   taskNonGitDiffResponseSchema,
   taskPromoteWorkspaceBodySchema,
@@ -127,12 +128,34 @@ describe('tasks.v2 protocol schemas & projections', () => {
     ).toBe(true)
 
     expect(
+      taskMergeLocalBodySchema.parse({
+        chatId: 'abc123def456',
+        strategy: 'ff-only',
+        autoArchive: true,
+        autoMerge: false,
+      }).autoMerge,
+    ).toBe(false)
+
+    expect(
       taskMergeLocalResponseSchema.parse({
         merged: false,
         reason: 'conflict',
         conflictFiles: ['src/a.ts'],
       }).reason,
     ).toBe('conflict')
+
+    expect(
+      taskMergeLocalResponseSchema.parse({
+        merged: false,
+        reason: 'high_risk_paths',
+        highRiskMatchedPaths: ['.github/workflows/ci.yml'],
+        message: '命中高危路径',
+      }),
+    ).toMatchObject({
+      merged: false,
+      reason: 'high_risk_paths',
+      highRiskMatchedPaths: ['.github/workflows/ci.yml'],
+    })
 
     expect(
       taskNonGitDiffResponseSchema.parse({

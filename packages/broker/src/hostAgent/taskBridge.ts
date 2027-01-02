@@ -497,6 +497,7 @@ export class HostTaskBridge {
       ...(input.strategy !== undefined ? { requestedStrategy: input.strategy } : {}),
       ...(ownerCheck !== undefined ? { ownerCheck } : {}),
       ...(liveVcs !== null ? { liveVcsKind: liveVcs.vcsKind } : {}),
+      ...(input.taintSources !== undefined ? { taintSources: input.taintSources } : {}),
     })
     if (!gate.allowed) {
       return { merged: false, reason: 'policy_denied', message: gate.reason }
@@ -505,6 +506,7 @@ export class HostTaskBridge {
       chatId: input.chatId,
       ...(gate.strategy !== undefined ? { strategy: gate.strategy } : {}),
       ...(input.autoArchive === true ? { autoArchive: true } : {}),
+      ...(origin === 'event' ? { autoMerge: true } : {}),
     })) as Record<string, unknown>
     if (res.archived === true) this.events.clearTask(input.chatId)
     this.invalidateStateBoardCache()

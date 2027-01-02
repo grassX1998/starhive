@@ -540,6 +540,7 @@ export function useTaskArchiveFlow({
           chatId: chat.chatId,
           strategy: 'ff-only',
           autoArchive: true,
+          autoMerge: false,
         }),
         ARCHIVE_SUBMIT_TIMEOUT_MS,
         '本地合并并归档请求超时',
